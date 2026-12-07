@@ -31,6 +31,8 @@ PROMPT_NAMES = (
 SUBMIT = re.compile(r"\b(submit_txt2img_upscale|submit_img2img|i2iHiresPrepare|submit)\s*(?:\(|$)")
 INLINE_CONFIG = re.compile(r"window\.gradio_config\s*=\s*")
 TASK_ID = re.compile(r"task\([a-zA-Z0-9_-]+\)")
+CANVAS_ID = re.compile(r"uuid_[0-9a-f]{32}")
+CANVAS_CLASSES = {"logical_image_background", "logical_image_foreground"}
 HOP_HEADERS = {
     "connection", "keep-alive", "transfer-encoding", "upgrade", "proxy-authenticate",
     "proxy-authorization", "te", "trailer", "content-length", "content-encoding",
@@ -78,6 +80,7 @@ class Workspace:
         self.component_names = {}
         self.img2img_hires = {}
         self.prompt_counter_events = set()
+        self.img2img_canvas_fields = {}
         self.fingerprint = None
         self.draft = {}
         self.results = {}
@@ -116,6 +119,19 @@ class Workspace:
             )
         if not generation:
             raise ValueError("No compatible Forge Generate buttons found")
+        canvas_fields = {
+            i: (props["elem_id"], role)
+            for i, component in components.items()
+            if CANVAS_ID.fullmatch((props := component["props"]).get("elem_id") or "")
+            for role in CANVAS_CLASSES.intersection(props.get("elem_classes") or ())
+        }
+        self.img2img_canvas_fields = {
+            i: canvas_fields[i]
+            for index, (kind, _) in generation.items()
+            if kind == "submit_img2img"
+            for i in deps[index]["inputs"]
+            if i in canvas_fields
+        }
         self.editable_fields = {
             i for i, component in components.items()
             if component.get("props", {}).get("interactive") is not False
@@ -123,7 +139,7 @@ class Workspace:
                 "textbox", "number", "slider", "checkbox", "checkboxgroup",
                 "dropdown", "radio", "image", "file", "imageeditor", "colorpicker",
             }
-        }
+        } | self.img2img_canvas_fields.keys()
         self.component_names = {
             component["props"]["elem_id"]: i
             for i, component in components.items()
@@ -160,12 +176,19 @@ class Workspace:
             [(i, deps[i]["inputs"], deps[i]["outputs"], kind)
              for i, kind in generation.items() if kind[0] != "i2iHiresPrepare"],
         ]
+        legacy_fingerprint = hashlib.sha256(json_bytes(signature)).hexdigest()
+        # Forge creates new DOM UUIDs every time it builds its canvases.
+        # Component IDs and canvas roles still describe the same slots.
+        signature[1] = [
+            (i, kind, canvas_fields[i][1] if i in canvas_fields else elem_id, label)
+            for i, kind, elem_id, label in signature[1]
+        ]
         fingerprint = hashlib.sha256(json_bytes(signature)).hexdigest()
-        if self.fingerprint != fingerprint:
-            self.fingerprint = fingerprint
+        if self.fingerprint not in {fingerprint, legacy_fingerprint}:
             self.draft = {}
             self.results = {}
             self.revision = 0
+        self.fingerprint = fingerprint
         self.deps, self.generation, self.fields, self.gallery_ids = deps, generation, fields | self.editable_fields, galleries
         self.hires_fields = {
             i for i in fields
@@ -336,11 +359,18 @@ class Workspace:
             _, controls = self.controlnet.get(dep["id"], ([], []))
             slots = [(position, mobile_prompts[component]) for position, component in enumerate(dep["inputs"])
                      if component in mobile_prompts]
-            if not controls and not slots:
+            canvas_slots = [
+                (position, *self.img2img_canvas_fields[component])
+                for position, component in enumerate(dep["inputs"])
+                if kind == "submit_img2img" and component in self.img2img_canvas_fields
+            ]
+            if not controls and not slots and not canvas_slots:
                 continue
             count = len(dep["inputs"])
             native_js = dep["js"]
             read_prompts = f"window.forgeMobileReadPrompts?.(args, {json.dumps(slots)}); " if slots else ""
+            if canvas_slots:
+                read_prompts += f"window.forgeMobileReadImg2imgCanvas?.(args, {json.dumps(canvas_slots)}); "
             if controls:
                 # Keep Forge's native callback arguments in their original positions.
                 dep["js"] = (

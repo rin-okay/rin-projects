@@ -59,6 +59,20 @@
         }
     };
 
+    // ForgeCanvas writes the image into a hidden LogicalImage textbox.
+    // Read it directly so Generate uses the current image even if Gradio
+    // has not applied the latest input event to its component props yet.
+    window.forgeMobileReadImg2imgCanvas = (args, slots) => {
+        for (const [position, id, role] of slots) {
+            const input = document.querySelector(`#${id}.${role} textarea`);
+            if (input) args[position] = input.value;
+        }
+        if (typeof get_tab_index === "function" && document.getElementById("mode_img2img")) {
+            const mode = get_tab_index("mode_img2img");
+            if (Number.isInteger(mode) && mode >= 0) args[1] = mode;
+        }
+    };
+
     // Forge invokes its hidden token buttons after a typing pause. Leave
     // native token counting available whenever the mobile workspace is closed.
     document.addEventListener("click", event => {
@@ -91,11 +105,13 @@
         if (!Object.keys(updates).length) return fieldSave;
         fieldSave = fieldSave.catch(() => {}).then(async () => {
             try {
+                const body = JSON.stringify({ fingerprint: fieldFingerprint, updates });
                 const response = await request(prefix + "/fields", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ fingerprint: fieldFingerprint, updates }),
-                    keepalive: true
+                    body,
+                    // Canvas data URLs easily exceed the browser's keepalive quota.
+                    keepalive: body.length <= 60 * 1024 && new TextEncoder().encode(body).byteLength <= 60 * 1024
                 });
                 if (!response.ok) throw new Error("Could not save Forge controls");
             } catch (error) {

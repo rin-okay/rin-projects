@@ -91,6 +91,41 @@ class CompanionIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(restored["components"][3]["props"]["value"])
         self.assertEqual(Workspace(self.workspace.path).draft["2"]["value"], "unsent edit")
 
+    async def test_img2img_canvas_is_saved_and_rebound_after_forge_restarts(self):
+        original = "uuid_" + "a" * 32
+        canvas = {"id": 6, "type": "textbox", "props": {
+            "elem_id": original, "elem_classes": ["logical_image_background"],
+            "label": "background", "interactive": False, "visible": False,
+        }}
+        self.config["components"].append(canvas)
+        self.config["dependencies"].append({
+            "id": 1, "backend_fn": True, "js": "submit_img2img",
+            "inputs": [1, 3, 2, 6], "outputs": [4, 5], "targets": [[11, "click"]],
+        })
+        configured = await (await self.client.get("/config")).json()
+        self.assertIn(f'[3, "{original}", "logical_image_background"]',
+                      configured["dependencies"][1]["js"])
+        self.assertTrue(any(dep["targets"] == [[6, "input"]] for dep in configured["dependencies"]))
+
+        image = "data:image/png;base64," + "A" * 100_000
+        fields = await self.client.post("/_forge_mobile/fields", json={
+            "fingerprint": self.workspace.fingerprint, "updates": {"6": image}})
+        self.assertEqual(fields.status, 204)
+        canvas["props"]["elem_id"] = "uuid_" + "b" * 32
+        restored = Workspace(self.workspace.path)
+        restored.configure(self.config)
+        browser_config = restored.config_for(copy.deepcopy(self.config), "http://phone:7862")
+        self.assertEqual(browser_config["components"][6]["props"]["value"], image)
+        self.assertIn(canvas["props"]["elem_id"], browser_config["dependencies"][1]["js"])
+
+        await self.client.get("/config")
+        replacement = "data:image/png;base64,BBBB"
+        joined = await self.client.post("/queue/join", json={
+            "fn_index": 1, "session_hash": "phone", "data": ["task(canvas)", 0, "prompt", replacement]})
+        self.assertEqual(joined.status, 200)
+        self.assertEqual(self.submissions[-1]["data"][3], replacement)
+        self.assertEqual(Workspace(self.workspace.path).draft["6"]["value"], replacement)
+
     async def test_prompts_are_saved_on_generate_instead_of_input(self):
         self.config["components"].extend([
             {"id": 6, "type": "textbox", "props": {"elem_id": "txt2img_neg_prompt"}},

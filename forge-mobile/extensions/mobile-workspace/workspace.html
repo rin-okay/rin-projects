@@ -1,4 +1,4 @@
-<section id="mobile-overlay" data-mobile-build="0.4.1" class="gradio-container" role="dialog" aria-modal="true" aria-label="Mobile workspace" hidden>
+<section id="mobile-overlay" data-mobile-build="0.4.2" class="gradio-container" role="dialog" aria-modal="true" aria-label="Mobile workspace" hidden>
   <header id="mobile-bar" class="mobile-bar">
     <div class="mobile-bar-clip">
       <div class="mobile-actions">
@@ -72,6 +72,7 @@
 
         <div id="mobile-generation-actions">
           <div id="mobile-running-actions" hidden>
+            <button type="button" class="gradio-button" id="mobile-pending-generation" disabled hidden></button>
             <button type="button" class="gradio-button" id="mobile-stop-generation">Stop</button>
             <button type="button" class="gradio-button" id="mobile-skip-generation">Skip</button>
           </div>
@@ -80,6 +81,13 @@
       </div>
       <button type="button" class="gradio-button" id="mobile-clone-prompt" hidden>Clone regular prompt</button>
       <span id="mobile-prompt-subtitle" aria-hidden="true" hidden></span>
+      <details id="mobile-jobs">
+        <summary id="mobile-jobs-summary">Queue · connecting</summary>
+        <div id="mobile-jobs-detail">
+          <p id="mobile-jobs-notice" role="status" hidden></p>
+          <ol id="mobile-jobs-list" aria-label="Mobile generation jobs"></ol>
+        </div>
+      </details>
       <progress id="mobile-generation-progress" max="1" aria-label="Generation progress" hidden></progress>
     </section>
     <div id="mobile-divider" role="separator" tabindex="0" aria-label="Workspace split" aria-description="Double-tap or press Enter to toggle the lock. Use arrow keys to resize." aria-orientation="horizontal" aria-controls="mobile-upper" aria-valuemin="24" aria-valuemax="76"><span aria-hidden="true"></span></div>

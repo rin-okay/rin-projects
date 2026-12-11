@@ -1,10 +1,14 @@
-# Forge Mobile Client v0.4.1
+# Forge Mobile Client v0.4.2
 
 A standalone companion on port 7862 with the mobile workspace from the HTML preview. Start Forge normally on 7860, then run this companion from its own directory.
 
 The IIB tab opens a separate instance of the installed Infinite Image Browsing frontend and fills the workspace below the mobile tabs.
 
 IIB must be enabled as an extension in the running Forge instance, so its frontend and native Send to controls are available through 7862. The companion uses Forge's IIB asset/API routes through its existing proxy. A separate standalone IIB service on 7861 alone does not provide Forge's native paste controls.
+
+## Queue status
+
+The mobile Queue summary shows submitting, queued, and running counts. Open it for recent completions and failures. The queue covers submissions through the companion and reconnects when the phone returns to the page. Companion restarts clear the queue history.
 
 ## Trace delays on 7862
 

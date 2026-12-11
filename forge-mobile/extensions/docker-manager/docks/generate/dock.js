@@ -86,6 +86,10 @@
 
     function generationState(ctx, tabName) {
         const controls = controlsFor(ctx, tabName);
+        if (document.getElementById("mobile-overlay")?.hidden === false) {
+            const state = window.forgeMobileJobs.status(tabName);
+            return state === "running" && ctx.isDisplayed(controls.interrupting) ? "stopping" : state;
+        }
         if (ctx.isDisplayed(controls.interrupting)) return "stopping";
         if (ctx.isDisplayed(controls.interrupt)) return "running";
         return "idle";
@@ -160,10 +164,14 @@
             const hires = findNativeHiresFixButton(ctx, tabName);
             ctx.shell.dataset.state = state;
 
-            generate.textContent = state === "idle" ? "Generate" : "Stop";
-            generate.title = state === "idle" ? "Generate using the current Forge tab" : "Interrupt the current generation";
-            generate.disabled = state === "stopping" || !(state === "idle" ? controls.generate : controls.interrupt);
-            skip.hidden = state === "idle";
+            const labels = { idle: "Generate", sending: "Submitting…", queued: "Queued",
+                working: "Working…", running: "Stop", stopping: "Stopping…" };
+            generate.textContent = labels[state];
+            generate.title = state === "idle" ? "Generate using the current Forge tab" :
+                state === "running" ? "Interrupt the current generation" : labels[state];
+            generate.setAttribute("aria-label", generate.title);
+            generate.disabled = !((state === "idle" && controls.generate) || (state === "running" && controls.interrupt));
+            skip.hidden = state !== "running" && state !== "stopping";
             skip.disabled = state !== "running" || !controls.skip;
 
             const icon = hires?.textContent?.match(/[★☆⭐✦✧✨][\uFE0E\uFE0F]?/u)?.[0];
@@ -193,7 +201,8 @@
         });
 
         skip.addEventListener("click", () => {
-            controlsFor(ctx, ctx.currentGenerationTab()).skip?.click();
+            const tabName = ctx.currentGenerationTab();
+            if (generationState(ctx, tabName) === "running") controlsFor(ctx, tabName).skip?.click();
             queueRefresh();
         });
 
@@ -204,7 +213,11 @@
         });
 
         ctx.onLifecycle(queueRefresh);
-        container._fdmGenerateCleanup = () => observer?.disconnect();
+        window.addEventListener("forge-mobile-jobs", queueRefresh);
+        container._fdmGenerateCleanup = () => {
+            observer?.disconnect();
+            window.removeEventListener("forge-mobile-jobs", queueRefresh);
+        };
         update();
     }
 

@@ -43,6 +43,7 @@ class CompanionIntegration(unittest.IsolatedAsyncioTestCase):
         self.workspace = Workspace(self.root / "workspace.json")
         self.config = forge_config()
         self.submissions = []
+        self.job_gates = None
 
         async def upstream(request):
             if request.path == "/config":
@@ -61,6 +62,16 @@ class CompanionIntegration(unittest.IsolatedAsyncioTestCase):
                                            "meta": {"_type": "gradio.FileData"}}, "caption": None}],
                                '{"index_of_first_image":0,"all_seeds":[42]}',
                            ]}}
+                if self.job_gates:
+                    started, finish = self.job_gates
+                    response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+                    await response.prepare(request)
+                    await started.wait()
+                    await response.write(b'data: {"msg":"process_starts","event_id":"event-1"}\n\n')
+                    await finish.wait()
+                    await response.write(("data: " + json.dumps(message) +
+                                          '\n\ndata: {"msg":"close_stream"}\n\n').encode())
+                    return response
                 return web.Response(text="data: " + json.dumps(message) +
                                     '\n\ndata: {"msg":"close_stream"}\n\n',
                                     content_type="text/event-stream")
@@ -203,6 +214,39 @@ class CompanionIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.submissions), 1)
         restored = await (await self.client.get("/config")).json()
         self.assertTrue(restored["components"][4]["props"]["value"])
+
+    async def test_job_updates_and_reconnect_do_not_require_gradio_subscriber(self):
+        started, finish = self.job_gates = (asyncio.Event(), asyncio.Event())
+        self.addCleanup(started.set)
+        self.addCleanup(finish.set)
+        page = await self.client.get("/")
+        self.assertIn('window.forgeMobileJobKinds={"0": "submit"}', await page.text())
+        stream = await self.client.get("/_forge_mobile/jobs")
+
+        async def snapshot(response):
+            line = await asyncio.wait_for(response.content.readline(), 2)
+            self.assertTrue(line.startswith(b"data: "), line)
+            self.assertEqual(await asyncio.wait_for(response.content.readline(), 2), b"\n")
+            return json.loads(line[6:])
+
+        try:
+            self.assertEqual(await snapshot(stream), [])
+            response = await self.client.post("/queue/join", json={
+                "fn_index": 0, "session_hash": "phone", "data": ["task(queue)", "prompt", False]})
+            self.assertEqual(response.status, 200)
+            self.assertEqual((await snapshot(stream))[0]["status"], "queued")
+            started.set()
+            self.assertEqual((await snapshot(stream))[0]["status"], "running")
+            stream.close()
+
+            async with self.client.get("/_forge_mobile/jobs") as reconnected:
+                self.assertEqual((await snapshot(reconnected))[0]["status"], "running")
+                finish.set()
+                self.assertEqual((await snapshot(reconnected))[0]["status"], "complete")
+        finally:
+            started.set()
+            finish.set()
+            stream.close()
 
     async def test_named_control_export_import(self):
         await self.client.get("/config")

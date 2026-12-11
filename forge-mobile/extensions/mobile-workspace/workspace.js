@@ -41,6 +41,7 @@
   const clonePrompt = byId('mobile-clone-prompt');
   const generationActions = byId('mobile-generation-actions');
   const runningActions = byId('mobile-running-actions');
+  const pendingButton = byId('mobile-pending-generation');
   const stopButton = byId('mobile-stop-generation');
   const skipButton = byId('mobile-skip-generation');
   const enableHiresPrompt = byId('mobile-enable-hires-prompt');
@@ -117,21 +118,60 @@
   }
 
   function syncGenerationActions() {
-    const visible = action => {
-      const button = byId(mountedMode + '_' + action);
+    const state = window.forgeMobileJobs.status(mountedMode);
+    const stopping = state === 'running' && (() => {
+      const button = byId(mountedMode + '_interrupting');
       return button && !button.hidden && getComputedStyle(button).display !== 'none';
-    };
-    const stopping = visible('interrupting');
-    const running = Boolean(stopping || visible('interrupt'));
-    generationActions.toggleAttribute('data-running', running);
-    runningActions.hidden = !running;
-    stopButton.disabled = Boolean(stopping);
-    skipButton.disabled = Boolean(stopping) || !visible('skip');
+    })();
+    const pending = { sending: 'Submitting…', queued: 'Queued', working: 'Working…' }[state];
+    generationActions.toggleAttribute('data-running', state !== 'idle');
+    runningActions.hidden = state === 'idle';
+    pendingButton.hidden = !pending;
+    if (pending) pendingButton.textContent = pending;
+    stopButton.hidden = skipButton.hidden = state !== 'running';
+    stopButton.disabled = stopping || !byId(mountedMode + '_interrupt');
+    skipButton.disabled = stopping || !byId(mountedMode + '_skip');
   }
 
+  let queueRenderKey;
+  function renderJobs() {
+    syncGenerationActions();
+    const { jobs, connected, pending, error } = window.forgeMobileJobs.snapshot();
+    const key = JSON.stringify([jobs, connected, pending, error]);
+    if (key === queueRenderKey) return;
+    queueRenderKey = key;
+    const running = jobs.filter(job => job.status === 'running');
+    const queued = jobs.filter(job => job.status === 'queued');
+    const recent = jobs.filter(job => !['queued', 'running'].includes(job.status)).reverse();
+    const sending = pending.filter(job => job.status === 'sending');
+    const queuedCount = queued.length + pending.length - sending.length;
+    const counts = [running.length && running.length + ' running',
+      queuedCount && queuedCount + ' queued', sending.length && sending.length + ' submitting'].filter(Boolean);
+    if (!connected) counts.push('reconnecting');
+    if (error) counts.push('check submission');
+    byId('mobile-jobs-summary').textContent = 'Queue · ' + (counts.join(' · ') || 'Idle');
+    const notice = byId('mobile-jobs-notice');
+    notice.textContent = error || (!connected ? 'Reconnecting. Job status may be out of date.' :
+      !jobs.length && !pending.length ? 'No jobs in this companion session.' : '');
+    notice.hidden = !notice.textContent;
+    const names = { submit: 'txt2img', submit_img2img: 'img2img',
+      submit_txt2img_upscale: 'txt2img Hires Fix', i2iHiresPrepare: 'img2img Hires Fix' };
+    const labels = { running: 'Running', queued: 'Queued', sending: 'Submitting',
+      failed: 'Failed', complete: 'Complete' };
+    byId('mobile-jobs-list').replaceChildren(...[...running, ...queued, ...pending, ...recent].map(job => {
+      const item = document.createElement('li');
+      item.textContent = (job.mode || names[job.kind] || 'Generation') + ' · ' + labels[job.status];
+      return item;
+    }));
+  }
+
+  window.addEventListener('forge-mobile-jobs', renderJobs);
   const generationObserver = new MutationObserver(syncGenerationActions);
-  stopButton.addEventListener('click', () => byId(mountedMode + '_interrupt')?.click());
-  skipButton.addEventListener('click', () => byId(mountedMode + '_skip')?.click());
+  for (const [button, action] of [[stopButton, 'interrupt'], [skipButton, 'skip']]) {
+    button.addEventListener('click', () => {
+      if (window.forgeMobileJobs.status(mountedMode) === 'running') byId(mountedMode + '_' + action)?.click();
+    });
+  }
 
   function mountControls() {
     const tab = nativeTab();

@@ -448,6 +448,8 @@ class Companion:
         self.pages = defaultdict(Page)
         self.reader = None
         self.join_lock = asyncio.Lock()
+        self.jobs_changed = asyncio.Event()
+        self.job_streams = set()
         self.config_lock = asyncio.Lock()
         self.http = None
         self.last_config = 0
@@ -607,6 +609,7 @@ class Companion:
                 page, index, task, self.workspace.fingerprint, archive_restore=archive_restore)
             if task:
                 self.tasks[task] = event_id
+                self.notify_jobs()
                 try:
                     self.workspace.capture(index, data, controlnet)
                 except OSError:
@@ -621,6 +624,7 @@ class Companion:
         if not event:
             return
         kind = message.get("msg")
+        previous_status = event.status
         if kind in {"process_starts", "progress", "process_generating"}:
             event.status = "running"
         if kind == "process_completed":
@@ -638,6 +642,8 @@ class Companion:
             event.status = "complete" if message.get("success") else "failed"
             event.finished = time.monotonic()
         self.pages[event.page].publish(message)
+        if event.task_id and event.status != previous_status:
+            self.notify_jobs()
 
     async def read_queue(self, headers):
         url = URL(self.upstream + "/queue/data").with_query(session_hash=self.session)
@@ -719,17 +725,52 @@ class Companion:
         except (ConnectionError, asyncio.CancelledError):
             return response
 
-    def state(self, request):
+    def jobs(self):
         jobs = [
             {"task_id": event.task_id, "status": event.status, "kind": self.workspace.generation[event.index][0]}
             for event in self.events.values()
             if event.task_id and event.fingerprint == self.workspace.fingerprint
             and event.index in self.workspace.generation
         ]
+        active = [job for job in jobs if job["status"] in {"queued", "running"}]
+        recent = [job for job in jobs if job["status"] in {"complete", "failed"}][-10:]
+        return active + recent
+
+    def notify_jobs(self):
+        self.jobs_changed.set()
+        self.jobs_changed = asyncio.Event()
+
+    async def close_job_streams(self, _app):
+        for task in self.job_streams.copy():
+            task.cancel()
+
+    async def stream_jobs(self, request):
+        response = web.StreamResponse(headers={
+            "Content-Type": "text/event-stream", "Cache-Control": "no-store",
+        })
+        await response.prepare(request)
+        task = asyncio.current_task()
+        self.job_streams.add(task)
+        try:
+            while True:
+                changed = self.jobs_changed
+                await response.write(b"data: " + json_bytes(self.jobs()) + b"\n\n")
+                while not changed.is_set():
+                    try:
+                        await asyncio.wait_for(changed.wait(), 15)
+                    except asyncio.TimeoutError:
+                        await response.write(b": keepalive\n\n")
+        except ConnectionError:
+            pass
+        finally:
+            self.job_streams.discard(task)
+        return response
+
+    def state(self, request):
         return web.json_response({
             "revision": self.workspace.revision,
             "results": file_urls(self.workspace.results, self.origin(request)),
-            "jobs": jobs[-20:],
+            "jobs": self.jobs(),
         }, headers={"Cache-Control": "no-store"})
 
     def patch_html(self, body, origin):
@@ -746,6 +787,7 @@ class Companion:
         page = body[:match.end()] + safe_config + body[end:]
         script = (
             f'<script>window.forgeMobileRevision={self.workspace.revision};</script>'
+            f'<script>window.forgeMobileJobKinds={json.dumps({i: kind for i, (kind, _) in self.workspace.generation.items()})};</script>'
             f'<script src="{PREFIX}/mobile.js?v={VERSION}"></script>'
             f'<script defer src="{PREFIX}/client-loader.js?v={VERSION}"></script>'
         )
@@ -761,6 +803,8 @@ class Companion:
             return web.FileResponse(HERE / "client-loader.js", headers={"Cache-Control": "no-store"})
         if path == PREFIX + "/state" and request.method == "GET":
             return self.state(request)
+        if path == PREFIX + "/jobs" and request.method == "GET":
+            return await self.stream_jobs(request)
         if path == PREFIX + "/controls":
             await self.ensure_config(request)
             if request.method == "GET":
@@ -880,6 +924,7 @@ def create_app(upstream, workspace):
             raise web.HTTPBadRequest(text=str(error)) from error
 
     app = web.Application(middlewares=[check_request], client_max_size=128 * 1024**2)
+    app.on_shutdown.append(companion.close_job_streams)
     app.cleanup_ctx.append(companion.lifecycle)
     app.router.add_route("*", "/{tail:.*}", companion.forward)
     return app

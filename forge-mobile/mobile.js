@@ -136,24 +136,160 @@
     window.addEventListener("online", () => flushFields().catch(console.warn));
     window.forgeMobileFlushFields = flushFields;
 
+    // Job status uses its own stream, independent of Gradio applying outputs.
+    const localJobs = new Map();
+    let jobs = [];
+    let jobsConnected = false;
+    let jobSource;
+    let lastSubmissionError = "";
+    const jobMode = kind => ["submit_img2img", "i2iHiresPrepare"].includes(kind) ? "img2img" : "txt2img";
+
+    window.forgeMobileJobs = {
+        status(mode) {
+            const running = jobs.find(job => job.status === "running" && jobMode(job.kind) === mode);
+            if (running) {
+                return jobsConnected && jobs.find(job => job.status === "running") === running
+                    && jobs.filter(job => job.status === "running").length === 1 ? "running" : "working";
+            }
+            if (jobs.some(job => job.status === "queued" && jobMode(job.kind) === mode)) return "queued";
+            const local = localJobs.get(mode);
+            return local?.accepted ? "queued" : local ? "sending" : "idle";
+        },
+        snapshot: () => ({
+            jobs, connected: jobsConnected, error: lastSubmissionError,
+            pending: [...localJobs.entries()].filter(([, entry]) => !entry.task || !jobs.some(job => job.task_id === entry.task))
+                .map(([mode, entry]) => ({mode, status: entry.accepted ? "queued" : "sending"})),
+        }),
+    };
+
+    function publishJobs() {
+        window.dispatchEvent(new Event("forge-mobile-jobs"));
+    }
+
+    function clearSubmission(mode, entry) {
+        if (localJobs.get(mode) !== entry) return;
+        clearTimeout(entry.timer);
+        localJobs.delete(mode);
+    }
+
+    function startSubmission(mode) {
+        const entry = {};
+        localJobs.set(mode, entry);
+        lastSubmissionError = "";
+        entry.timer = setTimeout(() => {
+            clearSubmission(mode, entry);
+            lastSubmissionError = "Forge did not start submitting the request.";
+            publishJobs();
+        }, 12000);
+        publishJobs();
+        return entry;
+    }
+
+    document.addEventListener("click", event => {
+        if (!mobileOpen()) return;
+        const button = event.target.closest?.("#txt2img_generate, #img2img_generate");
+        if (!button) return;
+        const mode = button.id.split("_")[0];
+        if (window.forgeMobileJobs.status(mode) !== "idle") {
+            event.stopImmediatePropagation();
+            event.preventDefault();
+            return;
+        }
+        startSubmission(mode);
+    }, true);
+
+    function connectJobs() {
+        jobSource?.close();
+        jobSource = null;
+        jobsConnected = false;
+        if (document.hidden) return;
+        const source = new EventSource(prefix + "/jobs");
+        jobSource = source;
+        source.onmessage = event => {
+            if (jobSource !== source) return;
+            const next = JSON.parse(event.data);
+            if (!Array.isArray(next)) return;
+            jobs = next;
+            jobsConnected = true;
+            for (const [mode, entry] of localJobs) {
+                if (jobs.some(job => job.task_id === entry.task)) clearSubmission(mode, entry);
+            }
+            publishJobs();
+        };
+        source.onerror = () => {
+            if (jobSource !== source) return;
+            jobsConnected = false;
+            publishJobs();
+        };
+    }
+
+    document.addEventListener("forge-mobile-ready", () => {
+        connectJobs();
+        document.addEventListener("visibilitychange", connectJobs);
+        window.addEventListener("pageshow", () => { if (!jobSource) connectJobs(); });
+        window.addEventListener("online", connectJobs);
+        window.addEventListener("pagehide", () => {
+            jobSource?.close();
+            jobSource = null;
+            jobsConnected = false;
+        });
+    }, { once: true });
+
     // Keep one readable stream alive for Gradio through a temporary phone disconnect.
     // Gradio 4.40 can otherwise resubmit a generation on its mobile error path.
     window.fetch = async (input, options) => {
         const url = new URL(input instanceof Request ? input.url : input, location.href);
         if (url.origin !== location.origin) return request(input, options);
         if (url.pathname === "/queue/join" && typeof options?.body === "string") {
-            await flushFields().catch(console.warn);
-            let task;
-            try { task = JSON.parse(options.body).data?.[0]; } catch { /* ordinary request */ }
+            let task, kind;
+            try {
+                const payload = JSON.parse(options.body);
+                task = payload.data?.[0];
+                kind = window.forgeMobileJobKinds?.[payload.fn_index];
+            } catch { /* ordinary request */ }
             if (typeof task === "string" && /^task\([\w-]+\)$/.test(task)) {
+                const mode = jobMode(kind);
+                let entry;
+                if (kind) {
+                    const existing = localJobs.get(mode);
+                    if (!existing || !existing.task) {
+                        entry = existing || startSubmission(mode);
+                        clearTimeout(entry.timer);
+                        entry.task = task;
+                    }
+                }
                 try {
-                    return await request(input, options);
+                    await flushFields().catch(console.warn);
+                    const response = await request(input, options).catch(async error => {
+                        if (options.signal?.aborted) throw error;
+                        await pause(500);
+                        return request(input, options);
+                    });
+                    if (entry && localJobs.get(mode) === entry) {
+                        if (!response.ok) {
+                            clearSubmission(mode, entry);
+                            lastSubmissionError = "Forge rejected the request (HTTP " + response.status + ").";
+                        } else {
+                            entry.accepted = true;
+                            entry.timer = setTimeout(() => {
+                                clearSubmission(mode, entry);
+                                lastSubmissionError = "Forge accepted the request, but its status is unavailable.";
+                                publishJobs();
+                            }, 15000);
+                        }
+                        publishJobs();
+                    }
+                    return response;
                 } catch (error) {
-                    if (options.signal?.aborted) throw error;
-                    await pause(500);
-                    return request(input, options);
+                    if (entry && localJobs.get(mode) === entry) {
+                        clearSubmission(mode, entry);
+                        if (!options.signal?.aborted) lastSubmissionError = "Submission unconfirmed. Check the queue before retrying.";
+                        publishJobs();
+                    }
+                    throw error;
                 }
             }
+            await flushFields().catch(console.warn);
         }
         if (url.pathname !== "/queue/data" || !url.searchParams.has("session_hash")) {
             return request(input, options);

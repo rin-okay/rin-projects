@@ -67,7 +67,13 @@ test("preview opens without native preview, preserves buttons, swipes, zooms and
     assert.equal(clicks,0);
     const dialog = body.firstChild, image = dialog.parts.img;
     assert.equal(image.src,"image0");
-    const touch = (type,id,x) => image["on"+type]({type,pointerId:id,button:0,clientX:x,clientY:50});
+    const touch = (type,id,x,timeStamp=0) => image["on"+type]({
+        type,pointerId:id,pointerType:"touch",button:0,clientX:x,clientY:50,timeStamp
+    });
+    touch("pointerdown",1,200);
+    touch("pointerup",1,200,600);
+    image.onclick();
+    assert.equal(dialog.open,true,"the release after a long press leaves the viewer open");
     touch("pointerdown",1,200);
     touch("pointerup",1,100);
     image.onclick();

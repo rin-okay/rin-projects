@@ -96,11 +96,21 @@
             return {cx:(a.clientX+b.clientX)/2, cy:(a.clientY+b.clientY)/2,
                 distance:Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY) || 1, x,y,scale};
         }
+        let pressStarted = 0;
+        let held = false;
+        image.oncontextmenu = () => { held = true; };
         image.onpointerdown = e => {
             if (e.button !== 0) return;
-            if (!points.size) { multi = false; dragged = false; }
+            if (!points.size) {
+                multi = false;
+                dragged = false;
+                held = false;
+                pressStarted = e.timeStamp;
+            }
             points.set(e.pointerId,e);
-            image.setPointerCapture(e.pointerId);
+            // Touch pointers already have implicit capture. Leave the native
+            // image callout free to handle a stationary press.
+            if (e.pointerType === "mouse") image.setPointerCapture(e.pointerId);
             if (points.size > 1) multi = true;
             gesture = measure();
         };
@@ -122,12 +132,13 @@
             if (!points.delete(e.pointerId)) return;
             if (e.type !== "pointerup") dragged = true;
             if (points.size) { gesture = measure(); return; }
+            if (e.pointerType === "touch" && e.timeStamp - pressStarted >= 450) held = true;
             const dx = e.clientX-gesture.cx, dy = e.clientY-gesture.cy;
             if (Math.hypot(dx,dy)>9) dragged = true;
             if (!multi && scale === 1 && e.type === "pointerup" && Math.abs(dx)>40 && Math.abs(dx)>Math.abs(dy))
                 step(dx<0 ? 1 : -1);
         };
-        image.onclick = () => { if (!multi && !dragged) close(); };
+        image.onclick = () => { if (!multi && !dragged && !held) close(); };
         document.body.append(dialog);
         dialog.showModal();
         show(index);

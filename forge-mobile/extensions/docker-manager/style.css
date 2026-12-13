@@ -302,7 +302,7 @@ button.fdm-refresh-button {
 #fm-image-viewer::backdrop { background: #09070a; }
 #fm-image-viewer img {
     display: block; width: 100%; height: 100%; object-fit: contain; touch-action: none;
-    user-select: none; -webkit-touch-callout: none; cursor: zoom-out;
+    user-select: none; -webkit-touch-callout: default; cursor: zoom-out;
 }
 #fm-image-viewer div {
     position: absolute; bottom: calc(36px + env(safe-area-inset-bottom, 0px)); left: 50%;

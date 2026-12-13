@@ -943,6 +943,7 @@
   D.mobile = { open, close, showTab: selectTab, isOpen: () => !overlay.hidden };
   D.extensions["mobile-workspace"].mounted = true;
   document.dispatchEvent(new Event('forge-mobile-ready'));
+  await open();
 })().catch(error => {
   console.error("Mobile workspace could not attach", error);
   window.MobileWorkspaceHost.notify("Mobile workspace could not attach to this Forge layout. See the browser console.");

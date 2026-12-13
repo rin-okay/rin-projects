@@ -1,4 +1,4 @@
-# Forge Mobile Client v0.4.6
+# Forge Mobile Client v0.4.7
 
 A standalone companion on port 7862 with the mobile workspace from the HTML preview. Start Forge normally on 7860, then run this companion from its own directory.
 
@@ -48,7 +48,7 @@ Setup installs missing bundled extensions and reuses matching existing copies. I
 2. Start Forge Neo and wait for its normal interface to load.
 3. Stop any older companion process using 7862.
 4. Double-click start-mobile.bat.
-5. Open http://YOUR-PC-IP:7862 on the iPhone, then choose Open mobile workspace.
+5. Open http://YOUR-PC-IP:7862 on the iPhone. The mobile workspace opens automatically. Choose Back to switch to the native view.
 
 The launcher creates its own .venv and installs its own Python dependencies. Python 3.10 or newer is required. The client targets Forge's Gradio 4.40.0 SSE interface.
 

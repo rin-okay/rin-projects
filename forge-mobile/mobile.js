@@ -59,6 +59,14 @@
         }
     };
 
+    // Forge's txt2img accordion mirrors a hidden Gradio checkbox. Read
+    // the visible switch first, including an explicit unchecked value.
+    window.forgeMobileReadHiresToggle = (args, [position, id, visibleId]) => {
+        const visible = visibleId && document.getElementById(visibleId);
+        const checkbox = visible || document.getElementById(id)?.querySelector('input[type="checkbox"]');
+        if (checkbox) args[position] = checkbox.checked;
+    };
+
     // ForgeCanvas writes the image into a hidden LogicalImage textbox.
     // Read it directly so Generate uses the current image even if Gradio
     // has not applied the latest input event to its component props yet.

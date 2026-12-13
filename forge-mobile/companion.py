@@ -343,7 +343,11 @@ class Workspace:
             self.component_names[name]: name for name in ("img2img_hr_prompt", "img2img_hr_neg_prompt")
             if name in self.component_names
         }
+        hires_checkbox = self.component_names.get("txt2img_hr-checkbox")
+        hires_value = updates.get(str(hires_checkbox), {}).get("value")
         for component in config["components"]:
+            if component["props"].get("elem_id") == "txt2img_hr" and isinstance(hires_value, bool):
+                component["props"]["open"] = hires_value
             name = prompt_ids.get(component["id"])
             if name and not component["props"].get("elem_id"):
                 component["props"]["elem_id"] = name
@@ -351,6 +355,10 @@ class Workspace:
             if props:
                 component["props"].update(file_urls(props, origin))
         mobile_prompts = {self.component_names[name]: name for name in PROMPT_NAMES if name in self.component_names}
+        automatic_hires = {
+            "submit": ("txt2img_hr-checkbox", "txt2img_hr-visible-checkbox"),
+            "submit_img2img": ("img2img_hires_fix_enable", None),
+        }
         for dep in config["dependencies"]:
             parent = self.generation.get(dep.get("trigger_after"))
             if (parent and parent[0] == "submit_txt2img_upscale"
@@ -384,11 +392,19 @@ class Workspace:
                 for position, component in enumerate(dep["inputs"])
                 if kind == "submit_img2img" and component in self.img2img_canvas_fields
             ]
-            if not controls and not slots and not canvas_slots:
+            hires_slot = None
+            if kind in automatic_hires:
+                name, visible_id = automatic_hires[kind]
+                component = self.component_names.get(name)
+                if component in dep["inputs"]:
+                    hires_slot = (dep["inputs"].index(component), name, visible_id)
+            if not controls and not slots and not canvas_slots and hires_slot is None:
                 continue
             count = len(dep["inputs"])
             native_js = dep["js"]
             read_prompts = f"window.forgeMobileReadPrompts?.(args, {json.dumps(slots)}); " if slots else ""
+            if hires_slot is not None:
+                read_prompts += f"window.forgeMobileReadHiresToggle?.(args, {json.dumps(hires_slot)}); "
             if canvas_slots:
                 read_prompts += f"window.forgeMobileReadImg2imgCanvas?.(args, {json.dumps(canvas_slots)}); "
             if controls:

@@ -122,11 +122,23 @@ test("unchanged job snapshots stay idle, revision changes and resume trigger pul
     };
     document.body = new Element();
     document.createElement = () => new Element();
-    document.getElementById = () => null;
+    const controls = {
+        "txt2img_hr-visible-checkbox": {checked:false},
+        "txt2img_hr-checkbox": {querySelector:()=>({checked:true})},
+        "img2img_hires_fix_enable": {querySelector:()=>({checked:false})}
+    };
+    document.getElementById = id => controls[id] || null;
     document.querySelector = () => ({dispatchEvent(){ pending = window.forgeMobilePull(0,[4]); }});
     vm.runInNewContext(load("mobile.js"),{window,document,AbortSignal,Event,CustomEvent,
         EventSource:class { constructor(){source=this;} close(){} },
         setTimeout(fn){timers.set(++id,fn);return id;},clearTimeout(n){timers.delete(n);} });
+    const args = [true, true];
+    window.forgeMobileReadHiresToggle(args,[0,"txt2img_hr-checkbox","txt2img_hr-visible-checkbox"]);
+    window.forgeMobileReadHiresToggle(args,[1,"img2img_hires_fix_enable",null]);
+    assert.deepEqual(args,[false,false]);
+    controls["txt2img_hr-visible-checkbox"].checked = true;
+    window.forgeMobileReadHiresToggle(args,[0,"txt2img_hr-checkbox","txt2img_hr-visible-checkbox"]);
+    assert.deepEqual(args,[true,false]);
     document.dispatchEvent(new Event("forge-mobile-ready"));
     await window.forgeMobilePull(0,[4]);
     const emit = () => source.onmessage({data:JSON.stringify({jobs:[],revision:server})});

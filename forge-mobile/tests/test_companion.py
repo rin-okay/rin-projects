@@ -104,6 +104,26 @@ class CompanionIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(restored["components"][3]["props"]["value"])
         self.assertEqual(Workspace(self.workspace.path).draft["2"]["value"], "unsent edit")
 
+    async def test_hires_toggle_wiring_for_regular_generate(self):
+        self.config["components"].extend([
+            {"id": 6, "type": "accordion", "props": {"elem_id": "txt2img_hr", "open": True}},
+            {"id": 7, "type": "checkbox", "props": {"elem_id": "img2img_hires_fix_enable"}},
+        ])
+        self.config["dependencies"].extend([
+            dict(id=1, backend_fn=True, js="submit_img2img", inputs=[1,7],
+                 outputs=[4,5], targets=[[11,"click"]]),
+            dict(id=2, backend_fn=True, js="submit_txt2img_upscale", inputs=[1,4,3,5,3],
+                 outputs=[4,5], targets=[[12,"click"]]),
+        ])
+        self.workspace.configure(self.config)
+        self.workspace.draft["3"] = {"value": False}
+        config = await (await self.client.get("/config")).json()
+        self.assertFalse(config["components"][6]["props"]["open"])
+        self.assertIn('[2, "txt2img_hr-checkbox", "txt2img_hr-visible-checkbox"]',
+                      config["dependencies"][0]["js"])
+        self.assertIn('[1, "img2img_hires_fix_enable", null]', config["dependencies"][1]["js"])
+        self.assertNotIn("forgeMobileReadHiresToggle", config["dependencies"][2]["js"])
+
     async def test_img2img_canvas_is_saved_and_rebound_after_forge_restarts(self):
         original = "uuid_" + "a" * 32
         canvas = {"id": 6, "type": "textbox", "props": {

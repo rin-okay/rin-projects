@@ -5,6 +5,7 @@
     "style.css"
   ],
   "scripts": [
+    "javascript/mobile-gallery.js",
     "javascript/dock-manager.js"
   ]
 }

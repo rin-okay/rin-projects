@@ -225,7 +225,7 @@
         return true;
     }
 
-    const api = window.ForgeMobileTrace = { start, stop, report: () => recent.map(row => ({ ...row })) };
+    const api = window.ForgeMobileTrace = { start, stop, get active() { return Boolean(capture); }, report: () => recent.map(row => ({ ...row })) };
     if (new URLSearchParams(location.search).get("forgeTrace") === "1") start();
     if (!bindToggle()) document.addEventListener("forge-mobile-ready", bindToggle, { once: true });
 })();

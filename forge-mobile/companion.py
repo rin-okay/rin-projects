@@ -290,7 +290,7 @@ class Workspace:
             self.select_tab("img2img_tabs_resize", data[23])
         self.save()
 
-    def complete(self, index, data):
+    def complete(self, index, data, source_count=None):
         dep = self.deps.get(index, {})
         outputs = dep.get("outputs", [])
         relevant = index in self.generation
@@ -301,6 +301,19 @@ class Workspace:
                 props = self.draft.setdefault(str(component), {})
                 apply_props(props, value)
                 controlnet_changed = True
+            if component in self.gallery_ids and isinstance(value, list):
+                self.results.get(str(component), {}).pop("selected_index", None)
+            if component in self.gallery_ids and isinstance(value, dict):
+                # Neo returns the original index even in insert mode. Its second,
+                # browser-driven callback cannot run while the phone is asleep.
+                images = value.get("value")
+                selected = value.get("selected_index")
+                if (self.generation.get(index, (None,))[0] == "submit_txt2img_upscale"
+                        and source_count and isinstance(images, list) and len(images) > source_count
+                        and type(selected) is int and 0 <= selected < source_count):
+                    value["selected_index"] = selected + 1
+                if isinstance(images, list) and "selected_index" not in value:
+                    self.results.get(str(component), {}).pop("selected_index", None)
             if relevant or component in self.gallery_ids:
                 if not relevant and not (isinstance(value, dict) and value.get("__type__") == "update"):
                     continue
@@ -339,6 +352,13 @@ class Workspace:
                 component["props"].update(file_urls(props, origin))
         mobile_prompts = {self.component_names[name]: name for name in PROMPT_NAMES if name in self.component_names}
         for dep in config["dependencies"]:
+            parent = self.generation.get(dep.get("trigger_after"))
+            if (parent and parent[0] == "submit_txt2img_upscale"
+                    and (dep.get("js") or "").strip() == "selected_gallery_index"
+                    and dep["outputs"] == [parent[1]]):
+                # Leave dependency IDs intact and avoid advancing the index twice.
+                dep["trigger_after"] = None
+                dep["targets"] = []
             if dep["id"] in self.prompt_counter_events:
                 dep["targets"] = [target for target in dep.get("targets", [])
                                   if target[0] not in mobile_prompts or target[1] not in {"input", "change", "key_up"}]
@@ -421,6 +441,7 @@ class Event:
     status: str = "queued"
     archive_restore: object = None
     finished: float = 0
+    source_count: int | None = None
 
 
 @dataclass
@@ -606,7 +627,9 @@ class Companion:
                                         headers=self.response_headers(response, request))
                 event_id = (await response.json())["event_id"]
             self.events[event_id] = Event(
-                page, index, task, self.workspace.fingerprint, archive_restore=archive_restore)
+                page, index, task, self.workspace.fingerprint, archive_restore=archive_restore,
+                source_count=len(data[1]) if (self.workspace.generation.get(index, (None,))[0]
+                    == "submit_txt2img_upscale" and len(data) > 1 and isinstance(data[1], list)) else None)
             if task:
                 self.tasks[task] = event_id
                 self.notify_jobs()
@@ -624,6 +647,7 @@ class Companion:
         if not event:
             return
         kind = message.get("msg")
+        previous_revision = self.workspace.revision
         previous_status = event.status
         if kind in {"process_starts", "progress", "process_generating"}:
             event.status = "running"
@@ -635,14 +659,14 @@ class Companion:
                         if self.input_archive and event.archive_restore is not None:
                             data = self.input_archive.apply_paste(event.index, data, event.archive_restore)
                             message["output"]["data"] = data
-                        self.workspace.complete(event.index, data)
+                        self.workspace.complete(event.index, data, event.source_count)
                     except OSError:
                         logging.exception("Could not save Forge's result")
             event.archive_restore = None
             event.status = "complete" if message.get("success") else "failed"
             event.finished = time.monotonic()
         self.pages[event.page].publish(message)
-        if event.task_id and event.status != previous_status:
+        if self.workspace.revision != previous_revision or (event.task_id and event.status != previous_status):
             self.notify_jobs()
 
     async def read_queue(self, headers):
@@ -754,7 +778,10 @@ class Companion:
         try:
             while True:
                 changed = self.jobs_changed
-                await response.write(b"data: " + json_bytes(self.jobs()) + b"\n\n")
+                snapshot = self.jobs()
+                if request.query.get("sync") == "1":
+                    snapshot = {"jobs": snapshot, "revision": self.workspace.revision}
+                await response.write(b"data: " + json_bytes(snapshot) + b"\n\n")
                 while not changed.is_set():
                     try:
                         await asyncio.wait_for(changed.wait(), 15)
@@ -767,6 +794,8 @@ class Companion:
         return response
 
     def state(self, request):
+        if request.query.get("since") == str(self.workspace.revision):
+            return web.Response(status=204, headers={"Cache-Control": "no-store"})
         return web.json_response({
             "revision": self.workspace.revision,
             "results": file_urls(self.workspace.results, self.origin(request)),
@@ -895,7 +924,10 @@ class Companion:
                     if self.input_archive and archive_restore is not None:
                         output["data"] = self.input_archive.apply_paste(index, output["data"], archive_restore)
                     self.workspace.restore_hires_on_load(index, output["data"])
+                    revision = self.workspace.revision
                     self.workspace.complete(index, output["data"])
+                    if self.workspace.revision != revision:
+                        self.notify_jobs()
                 return web.Response(body=json_bytes(output), status=upstream.status, headers=response_headers)
 
             response = web.StreamResponse(status=upstream.status, headers=response_headers)

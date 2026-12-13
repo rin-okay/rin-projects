@@ -1,10 +1,23 @@
-# Forge Mobile Client v0.4.2
+# Forge Mobile Client v0.4.3
 
 A standalone companion on port 7862 with the mobile workspace from the HTML preview. Start Forge normally on 7860, then run this companion from its own directory.
 
 The IIB tab opens a separate instance of the installed Infinite Image Browsing frontend and fills the workspace below the mobile tabs.
 
 IIB must be enabled as an extension in the running Forge instance, so its frontend and native Send to controls are available through 7862. The companion uses Forge's IIB asset/API routes through its existing proxy. A separate standalone IIB service on 7861 alone does not provide Forge's native paste controls.
+
+## Gallery and synchronization in v0.4.3
+
+Tap the main preview or a compact gallery thumbnail to open the mobile viewer.
+Swipe to change images, pinch to zoom, drag to pan, and tap the image or × to close.
+The full gallery strip selects an image. Save uses the current mode's native Forge save action.
+The native workspace retains Forge's lightbox.
+
+The PC selects inserted txt2img Hires Fix results at completion, even while the phone sleeps.
+The queue stream now announces result revisions. The client checks on resume and reconnect,
+and requests progress only while a job is running. Enable the performance logger to record
+touch diagnostics. Run the regression checks with `python -m unittest discover -s tests`
+and `node --test tests/*.test.cjs`.
 
 ## Queue status
 

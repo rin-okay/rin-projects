@@ -1,0 +1,134 @@
+const {test} = require("node:test");
+const assert = require("node:assert/strict");
+const {readFileSync} = require("node:fs");
+const vm = require("node:vm");
+const path = require("node:path");
+const load = file => readFileSync(path.join(__dirname,"..",file),"utf8");
+
+class Element extends EventTarget {
+    children = [];
+    dataset = {};
+    style = {};
+    isConnected = true;
+    clientWidth = 400;
+    clientHeight = 800;
+    get firstChild() { return this.children[0]; }
+    get lastChild() { return this.children.at(-1); }
+    getAttribute(name) { return this[name]; }
+    setAttribute(name,value) { this[name] = value; }
+    removeAttribute(name) { delete this[name]; }
+    append(...nodes) { for (const n of nodes) { n.parent = this; this.children.push(n); } }
+    remove() { this.isConnected = false; this.parent.children.splice(this.parent.children.indexOf(this),1); }
+    set innerHTML(html) {
+        this.parts = {img:new Element(),span:new Element(),button:Array.from({length:4},()=>new Element())};
+    }
+    querySelector(selector) { return this.parts?.[selector]; }
+    querySelectorAll(selector) { return this.parts[selector]; }
+    showModal() { this.open = true; }
+    close() { this.open = false; }
+    setPointerCapture() {}
+    toggleAttribute() {}
+}
+
+test("preview opens without native preview, preserves buttons, swipes, zooms and closes", () => {
+    const body = new Element(), container = new Element(), gallery = new Element();
+    let refresh, frame, clicks = 0, saves = 0;
+    const items = Array.from({length:8},(_,i) => {
+        const item = new Element(), img = new Element();
+        item.matches = () => i === 0;
+        img.src = "image"+i;
+        item.parts = {img};
+        item.click = () => clicks++;
+        return item;
+    });
+    gallery.querySelectorAll = selector => selector.endsWith("lg") ? items : [];
+    const window = {};
+    vm.runInNewContext(load("extensions/docker-manager/javascript/mobile-gallery.js"), {
+        window, document:{body,createElement:()=>new Element()},
+        MutationObserver:class { constructor(fn){refresh=fn;} observe(){} disconnect(){} },
+        ResizeObserver:class { observe(){} disconnect(){} },
+        requestAnimationFrame(fn){ frame=fn; return 1; }, cancelAnimationFrame(){}
+    });
+    const ctx = {getById:id=>id.startsWith("save_") ? {matches:()=>true,click:()=>saves++} : gallery,
+        currentGenerationTab:()=>"txt2img",onLifecycle(){},setVisible(){},requestPosition(){}};
+    window.ForgeMobileGallery.mount(container,ctx,true);
+    const [main,strip] = container.firstChild.children;
+    const buttons = [...strip.children];
+    for(let i=0;i<30;i++) { refresh(); frame(); }
+    assert.equal(buttons.length,8);
+    buttons.forEach((button,i)=>assert.equal(button,strip.children[i]));
+    main.onclick();
+    assert.equal(clicks,0);
+    const dialog = body.firstChild, image = dialog.parts.img;
+    assert.equal(image.src,"image0");
+    const touch = (type,id,x) => image["on"+type]({type,pointerId:id,button:0,clientX:x,clientY:50});
+    touch("pointerdown",1,200);
+    touch("pointerup",1,100);
+    image.onclick();
+    assert.equal(dialog.open,true);
+    assert.equal(image.src,"image1");
+    assert.equal(clicks,1);
+    touch("pointerdown",1,100);
+    touch("pointerdown",2,150);
+    touch("pointermove",2,200);
+    assert.match(image.style.transform,/scale\(2\)/);
+    touch("pointerup",2,200);
+    touch("pointerup",1,100);
+    image.onclick();
+    assert.equal(dialog.open,true);
+    dialog.parts.button[2].onclick();
+    assert.equal(saves,1);
+    touch("pointerdown",1,60);
+    touch("pointerup",1,60);
+    image.onclick();
+    refresh(); frame();
+    assert.equal(body.children.length,0);
+    container._fmCleanup();
+    const compact = new Element();
+    window.ForgeMobileGallery.mount(compact,ctx,false);
+    compact.firstChild.children[2].onclick();
+    assert.equal(body.firstChild.parts.img.src,"image2");
+    compact._fmCleanup();
+    assert.equal(body.children.length,0);
+});
+
+test("unchanged job snapshots stay idle, revision changes and resume trigger pulls", async () => {
+    const window = new EventTarget(), document = new EventTarget();
+    const calls = [], timers = new Map();
+    let source, id = 0, server = 0, pending;
+    window.forgeMobileRevision = 0;
+    window.confirm = () => true;
+    window.fetch = async url => {
+        calls.push(url);
+        return {ok:true,status:url.endsWith("="+server)?204:200,
+            json:async()=>({revision:server,jobs:[],results:{4:{value:["new"]}}})};
+    };
+    document.body = new Element();
+    document.createElement = () => new Element();
+    document.getElementById = () => null;
+    document.querySelector = () => ({dispatchEvent(){ pending = window.forgeMobilePull(0,[4]); }});
+    vm.runInNewContext(load("mobile.js"),{window,document,AbortSignal,Event,CustomEvent,
+        EventSource:class { constructor(){source=this;} close(){} },
+        setTimeout(fn){timers.set(++id,fn);return id;},clearTimeout(n){timers.delete(n);} });
+    document.dispatchEvent(new Event("forge-mobile-ready"));
+    await window.forgeMobilePull(0,[4]);
+    const emit = () => source.onmessage({data:JSON.stringify({jobs:[],revision:server})});
+    for(let i=0;i<10;i++) emit();
+    assert.equal(timers.size,0);
+    assert.equal(calls.length,1);
+    server++;
+    emit(); emit();
+    async function run() {
+        assert.equal(timers.size,1);
+        const [[k,fn]] = timers; timers.delete(k); fn(); return pending;
+    }
+    assert.equal((await run())[0].value[0],"new");
+    document.hidden = true;
+    document.dispatchEvent(new Event("visibilitychange"));
+    assert.equal(timers.size,0);
+    document.hidden = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await run();
+    assert.equal(calls.at(-1),"/_forge_mobile/state?since=1");
+    assert.equal(timers.size,0);
+});

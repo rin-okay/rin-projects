@@ -202,15 +202,21 @@
         jobSource?.close();
         jobSource = null;
         jobsConnected = false;
-        if (document.hidden) return;
-        const source = new EventSource(prefix + "/jobs");
+        if (document.hidden) {
+            updateGenerationProgress(null);
+            return;
+        }
+        const source = new EventSource(prefix + "/jobs?sync=1");
         jobSource = source;
         source.onmessage = event => {
             if (jobSource !== source) return;
-            const next = JSON.parse(event.data);
+            const snapshot = JSON.parse(event.data);
+            const next = snapshot.jobs;
             if (!Array.isArray(next)) return;
             jobs = next;
             jobsConnected = true;
+            renderJobStatus(jobs);
+            if (snapshot.revision !== revision) schedulePull();
             for (const [mode, entry] of localJobs) {
                 if (jobs.some(job => job.task_id === entry.task)) clearSubmission(mode, entry);
             }
@@ -218,6 +224,7 @@
         };
         source.onerror = () => {
             if (jobSource !== source) return;
+            updateGenerationProgress(null);
             jobsConnected = false;
             publishJobs();
         };
@@ -229,6 +236,7 @@
         window.addEventListener("pageshow", () => { if (!jobSource) connectJobs(); });
         window.addEventListener("online", connectJobs);
         window.addEventListener("pagehide", () => {
+            updateGenerationProgress(null);
             jobSource?.close();
             jobSource = null;
             jobsConnected = false;
@@ -384,7 +392,26 @@
         status.hidden = !message;
     }
 
+    function renderJobStatus(list) {
+        const ordered = list.slice().reverse();
+        const job = ordered.find((item) => item.status === "running") || ordered.find((item) => item.status === "queued");
+        const latest = list.at(-1);
+        updateGenerationProgress(job);
+        if (job) {
+            showStatus(job.status === "running" ? "Generating on the PC…" : "Queued on the PC…", job.status === "running");
+        } else if (latest?.status === "failed" && lastError !== latest.task_id) {
+            lastError = latest.task_id;
+            showStatus("Forge did not complete the last job");
+            setTimeout(() => { if (!busy && status?.textContent === "Forge did not complete the last job") showStatus(""); }, 5000);
+        } else if (latest?.status !== "failed") {
+            showStatus("");
+        }
+    }
+
+    let progressTimer;
     function updateGenerationProgress(job) {
+        clearTimeout(progressTimer);
+        if (document.hidden) job = null;
         const bar = document.getElementById("mobile-generation-progress");
         const task = job?.status === "running" ? job.task_id : null;
         const changed = task !== progressTask;
@@ -417,47 +444,57 @@
             else bar.removeAttribute("value");
         }).catch(() => {}).finally(() => {
             clearTimeout(timeout);
-            if (progressRequest === controller) progressRequest = null;
+            if (progressRequest === controller) {
+                progressRequest = null;
+                if (task === progressTask && !document.hidden)
+                    progressTimer = setTimeout(() => updateGenerationProgress(job), 1800);
+            }
         });
     }
 
-    // Called by an ordinary frontend-only Gradio event. Gradio applies these values
-    // to its own Gallery, generation-info textbox and other native outputs.
+    let triggerPull, pullTimer, pendingPull = false, retryDelay = 1000;
+    function schedulePull(delay = 80) {
+        pendingPull = true;
+        clearTimeout(pullTimer);
+        if (!triggerPull || busy || document.hidden) return;
+        pullTimer = setTimeout(() => {
+            if (!pendingPull || busy || document.hidden) return;
+            triggerPull();
+            // Gradio may still be applying the previous result and ignore the event.
+            if (pendingPull && !busy) schedulePull(1000);
+        }, delay);
+    }
+
     window.forgeMobilePull = async (root, outputs) => {
         if (!initialized) {
             initialized = true;
-            const trigger = () => {
-                if (document.hidden || busy) return;
+            triggerPull = () => {
                 const target = document.querySelector("gradio-app .gradio-container") ||
                     document.querySelector("gradio-app")?.shadowRoot?.querySelector(".gradio-container");
                 target?.dispatchEvent(new CustomEvent("gradio", {
                     detail: { id: root, event: "forge_mobile_pull" }
                 }));
             };
-            window.addEventListener("pageshow", trigger);
-            document.addEventListener("visibilitychange", trigger);
-            window.addEventListener("online", trigger);
-            setInterval(trigger, 1800);
+            const resume = () => { if (!document.hidden) schedulePull(); };
+            window.addEventListener("pageshow", resume);
+            document.addEventListener("visibilitychange", resume);
+            window.addEventListener("online", resume);
         }
-        if (busy) return [];
+        if (busy) { pendingPull = true; return []; }
+        pendingPull = false;
+        clearTimeout(pullTimer);
+        let delay = 80;
         busy = true;
         try {
-            const response = await request(prefix + "/state", { cache: "no-store" });
+            const response = await request(prefix + "/state?since=" + revision, { cache: "no-store", signal: AbortSignal.timeout(12000) });
             if (!response.ok) throw new Error("Could not pull workspace");
-            const state = await response.json();
-            const jobs = state.jobs.slice().reverse();
-            const job = jobs.find((item) => item.status === "running") || jobs.find((item) => item.status === "queued");
-            const latest = state.jobs.at(-1);
-            updateGenerationProgress(job);
-            if (job) {
-                showStatus(job.status === "running" ? "Generating on the PC…" : "Queued on the PC…", job.status === "running");
-            } else if (latest?.status === "failed" && lastError !== latest.task_id) {
-                lastError = latest.task_id;
-                showStatus("Forge did not complete the last job");
-                setTimeout(() => { if (!busy && status?.textContent === "Forge did not complete the last job") showStatus(""); }, 5000);
-            } else if (latest?.status !== "failed") {
-                showStatus("");
+            retryDelay = 1000;
+            if (response.status === 204) {
+                if (status?.textContent === "Reconnecting to the PC…") renderJobStatus(jobs);
+                return [];
             }
+            const state = await response.json();
+            if (!jobsConnected) renderJobStatus(state.jobs);
             const previous = savedResults;
             savedResults = state.results;
             if (state.revision === revision) return [];
@@ -469,11 +506,14 @@
                     : { __type__: "update" };
             });
         } catch {
-            updateGenerationProgress(null);
+            pendingPull = true;
+            delay = retryDelay;
+            retryDelay = Math.min(30000, retryDelay * 2);
             showStatus("Reconnecting to the PC…");
             return [];
         } finally {
             busy = false;
+            if (pendingPull) schedulePull(delay);
         }
     };
 })();

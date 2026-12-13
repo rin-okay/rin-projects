@@ -8,6 +8,7 @@
   const bar = overlay.querySelector('.mobile-tab-row');
   const scroll = overlay.querySelector('.mobile-settings-scroll');
   const key = 'forge-mobile-missed-taps-v2';
+  const enabled = () => Boolean(window.ForgeMobileTrace?.active);
   let pending;
   let latestTap;
 
@@ -25,6 +26,7 @@
   if (!Array.isArray(trace)) trace = [];
   let writeTimer;
   function flushTrace() {
+    if (!writeTimer) return;
     clearTimeout(writeTimer);
     writeTimer = null;
     try { localStorage.setItem(traceKey, JSON.stringify(trace)); } catch {}
@@ -43,10 +45,10 @@
     if (trace.length > 96) trace.splice(0, trace.length - 96);
     if (!writeTimer) writeTimer = setTimeout(flushTrace, 100);
   }
-  traceEvent('recorder ready');
+  if (enabled()) traceEvent('recorder ready');
   for (const type of ['touchstart','pointerdown','touchcancel','pointercancel','touchend','pointerup','click']) {
     window.addEventListener(type, event => {
-      if (!overlay.hidden) traceEvent(type, event);
+      if (enabled() && !overlay.hidden) traceEvent(type, event);
     }, { capture: true, passive: true });
   }
   window.addEventListener('pagehide', flushTrace);
@@ -58,6 +60,7 @@
   }
 
   function viewerOpen() {
+    if (document.getElementById('fm-image-viewer')?.open) return true;
     const viewer = document.getElementById('lightboxModal');
     return viewer && viewer.getClientRects().length
       && getComputedStyle(viewer).visibility !== 'hidden';
@@ -110,7 +113,7 @@
   window.addEventListener('pointerdown', event => {
     pending = null;
     latestTap = null;
-    if (overlay.hidden || viewerOpen() || !event.isPrimary) return;
+    if (!enabled() || overlay.hidden || viewerOpen() || !event.isPrimary) return;
     const expected = expectedControl(event.clientX, event.clientY);
     if (expected) pending = { expected, target: event.target, id: event.pointerId, x: event.clientX, y: event.clientY };
   }, { capture: true, passive: true });
@@ -135,7 +138,7 @@
   // A covering iframe receives its own events. Sample the tab row before
   // leaving the page as well, while its last visible layout is still available.
   function checkTabRow() {
-    if (overlay.hidden || viewerOpen()) return;
+    if (!enabled() || overlay.hidden || viewerOpen()) return;
     for (const button of bar.querySelectorAll('button')) {
       const r = button.getBoundingClientRect();
       if (!r.width || !r.height) continue;

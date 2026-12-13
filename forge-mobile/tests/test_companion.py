@@ -62,6 +62,8 @@ class CompanionIntegration(unittest.IsolatedAsyncioTestCase):
                                            "meta": {"_type": "gradio.FileData"}}, "caption": None}],
                                '{"index_of_first_image":0,"all_seeds":[42]}',
                            ]}}
+                if getattr(self, "hires_result", None):
+                    message["output"]["data"][0] = self.hires_result
                 if self.job_gates:
                     started, finish = self.job_gates
                     response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
@@ -247,6 +249,46 @@ class CompanionIntegration(unittest.IsolatedAsyncioTestCase):
             started.set()
             finish.set()
             stream.close()
+
+    async def test_sleeping_phone_insert_and_revision_stream(self):
+        self.config["dependencies"].extend([
+            dict(id=1, backend_fn=True, js="submit_txt2img_upscale", inputs=[1,4,3,5],
+                 outputs=[4,5], targets=[[11,"click"]]),
+            dict(id=2, backend_fn=True, js="selected_gallery_index", inputs=[3],
+                 outputs=[4], targets=[], trigger_after=1)
+        ])
+        self.hires_result = dict(__type__="update", selected_index=1,
+                                 value=["first","source","enhanced","other"])
+        config = await (await self.client.get("/config")).json()
+        self.assertIsNone(config["dependencies"][2]["trigger_after"])
+        stream = await self.client.get("/_forge_mobile/jobs?sync=1")
+        try:
+            async def next_event():
+                line = await asyncio.wait_for(stream.content.readline(), 2)
+                await stream.content.readline()
+                return json.loads(line[6:])
+            self.assertEqual((await next_event())["revision"], 0)
+            response = await self.client.post("/queue/join", json=dict(
+                fn_index=1, session_hash="sleeping", data=["task(hires)", ["first","source","other"],1,"{}"]))
+            self.assertEqual(response.status, 200)
+            self.assertEqual((await next_event())["jobs"][0]["status"], "queued")
+            self.assertEqual((await next_event())["revision"], 1)
+            self.assertEqual(Workspace(self.workspace.path).results["4"]["selected_index"], 2)
+            state = await (await self.client.get("/_forge_mobile/state?since=0")).json()
+            self.assertEqual(state["results"]["4"]["selected_index"], 2)
+            self.assertEqual((await self.client.get("/_forge_mobile/state?since=1")).status, 204)
+        finally:
+            stream.close()
+
+    async def test_replace_img2img_and_new_batch(self):
+        w = self.workspace
+        w.configure(self.config)
+        for kind, count in [("submit_txt2img_upscale", 2), ("i2iHiresPrepare", 1)]:
+            w.generation[0] = (kind, 4)
+            w.complete(0,[dict(__type__="update",value=["a","b"],selected_index=1)],count)
+            self.assertEqual(w.results["4"]["selected_index"], 1)
+        w.complete(0, [["new"]])
+        self.assertNotIn("selected_index",w.results["4"])
 
     async def test_named_control_export_import(self):
         await self.client.get("/config")

@@ -10,7 +10,7 @@
         dialog.innerHTML = `<img draggable="false" alt="Gallery preview">
           <div><button type="button" aria-label="Previous image">‹</button>
           <span aria-live="polite"></span><button type="button" aria-label="Next image">›</button>
-          <button type="button">Save</button><button type="button" aria-label="Close preview">×</button></div>`;
+          <button type="button" class="fm-viewer-save" aria-live="polite">Save</button><button type="button" aria-label="Close preview">×</button></div>`;
         const image = dialog.querySelector("img");
         const [prev, next, favorite, exit] = dialog.querySelectorAll("button");
         const count = dialog.querySelector("span");
@@ -26,6 +26,7 @@
             index = (i + entries.length) % entries.length;
             const entry = entries[index];
             if (image.getAttribute("src") !== entry.src) {
+                clearSave();
                 image.src = entry.src;
                 scale = 1;
                 x = y = 0;
@@ -35,8 +36,18 @@
             prev.disabled = next.disabled = entries.length < 2;
             if (select) entry.select();
         }
+        let saveTimer, observer;
+        function clearSave() {
+            clearTimeout(saveTimer);
+            observer?.disconnect();
+            observer = null;
+            favorite.textContent = "Save";
+            favorite.disabled = false;
+            delete favorite.dataset.state;
+        }
         function close() {
             if (viewer?.owner !== owner || !dialog.isConnected) return;
+            clearSave();
             viewer = null;
             dialog.close();
             dialog.remove();
@@ -50,7 +61,29 @@
         const step = delta => show(index + delta, true);
         prev.onclick = () => step(-1);
         next.onclick = () => step(1);
-        favorite.onclick = save;
+        favorite.onclick = () => {
+            if (favorite.disabled) return;
+            clearSave();
+            const {button, log} = save();
+            function feedback(state, label) {
+                clearSave();
+                favorite.dataset.state = state;
+                favorite.textContent = label;
+                saveTimer = setTimeout(clearSave, 1000);
+            }
+            if (!button || button.disabled) return feedback("error", "Unavailable");
+            favorite.disabled = true;
+            favorite.dataset.state = "pending";
+            favorite.textContent = "Saving…";
+            if (log) {
+                observer = new MutationObserver(() => {
+                    if (/\bSaved\s*:/i.test(log.textContent)) feedback("saved", "✓ Saved");
+                });
+                observer.observe(log, {childList:true, subtree:true, characterData:true});
+            }
+            saveTimer = setTimeout(() => feedback("unknown", "Unverified"), 8000);
+            button.click();
+        };
         exit.onclick = close;
         dialog.oncancel = event => { event.preventDefault(); close(); };
         dialog.onkeydown = event => {
@@ -122,7 +155,8 @@
         let preview, gallery, frame, lastMode, selected = 0, entries = [], lastRepair;
         const save = () => {
             const node = ctx.getById("save_"+lastMode);
-            (node?.matches("button") ? node : node?.querySelector("button"))?.click();
+            return {button: node?.matches("button") ? node : node?.querySelector("button"),
+                log: ctx.getById("html_log_"+lastMode)};
         };
         if (full) {
             root.className = prefix + "-root";

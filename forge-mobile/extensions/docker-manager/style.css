@@ -305,7 +305,7 @@ button.fdm-refresh-button {
     user-select: none; -webkit-touch-callout: none; cursor: zoom-out;
 }
 #fm-image-viewer div {
-    position: absolute; bottom: max(12px,env(safe-area-inset-bottom)); left: 50%;
+    position: absolute; bottom: calc(36px + env(safe-area-inset-bottom, 0px)); left: 50%;
     transform: translateX(-50%); display: flex; align-items: center; gap: 4px;
     background: #19111ee6; padding: 4px; border-radius: 14px; white-space: nowrap;
 }
@@ -315,3 +315,25 @@ button.fdm-refresh-button {
 }
 #fm-image-viewer button[aria-label] { font-size: 26px; }
 #fm-image-viewer span { padding: 0 6px; font: 14px system-ui; }
+
+#fm-image-viewer .fm-viewer-save {
+    width: clamp(96px, 27vw, 124px); height: 52px; padding: 0;
+    background: #724582; font: 600 17px system-ui;
+}
+#fm-image-viewer .fm-viewer-save[data-state="pending"] { opacity: 1; background: #543460; }
+#fm-image-viewer .fm-viewer-save[data-state="saved"] { background: #21654f; }
+#fm-image-viewer .fm-viewer-save:is([data-state="error"], [data-state="unknown"]) {
+    background: #844421; font-size: 14px;
+}
+@media (prefers-reduced-motion: no-preference) {
+    #fm-image-viewer .fm-viewer-save:active { transform: scale(.94); }
+    #fm-image-viewer .fm-viewer-save[data-state="saved"] { animation: fm-save-pop 320ms ease-out; }
+}
+@keyframes fm-save-pop {
+    0% { transform: scale(.94); }
+    45% { transform: scale(1.07); }
+    100% { transform: scale(1); }
+}
+@media (max-width: 350px) {
+    #fm-image-viewer span { padding: 0 2px; font-size: 12px; }
+}

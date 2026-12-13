@@ -32,7 +32,7 @@ class Element extends EventTarget {
 
 test("preview opens without native preview, preserves buttons, swipes, zooms and closes", () => {
     const body = new Element(), container = new Element(), gallery = new Element();
-    let refresh, frame, clicks = 0, saves = 0;
+    let confirmSave, refresh, frame, clicks = 0, saves = 0;
     const items = Array.from({length:8},(_,i) => {
         const item = new Element(), img = new Element();
         item.matches = () => i === 0;
@@ -42,14 +42,20 @@ test("preview opens without native preview, preserves buttons, swipes, zooms and
         return item;
     });
     gallery.querySelectorAll = selector => selector.endsWith("lg") ? items : [];
+    const log = new Element();
     const window = {};
     vm.runInNewContext(load("extensions/docker-manager/javascript/mobile-gallery.js"), {
         window, document:{body,createElement:()=>new Element()},
-        MutationObserver:class { constructor(fn){refresh=fn;} observe(){} disconnect(){} },
+        setTimeout, clearTimeout,
+        MutationObserver:class {
+            constructor(fn){this.fn=fn;}
+            observe(target){if(target===log) confirmSave=this.fn; else refresh=this.fn;}
+            disconnect(){}
+        },
         ResizeObserver:class { observe(){} disconnect(){} },
         requestAnimationFrame(fn){ frame=fn; return 1; }, cancelAnimationFrame(){}
     });
-    const ctx = {getById:id=>id.startsWith("save_") ? {matches:()=>true,click:()=>saves++} : gallery,
+    const ctx = {getById:id=>id.startsWith("html_log_") ? log : id.startsWith("save_") ? {matches:()=>true,click:()=>saves++} : gallery,
         currentGenerationTab:()=>"txt2img",onLifecycle(){},setVisible(){},requestPosition(){}};
     window.ForgeMobileGallery.mount(container,ctx,true);
     const [main,strip] = container.firstChild.children;
@@ -77,7 +83,12 @@ test("preview opens without native preview, preserves buttons, swipes, zooms and
     image.onclick();
     assert.equal(dialog.open,true);
     dialog.parts.button[2].onclick();
+    dialog.parts.button[2].onclick();
     assert.equal(saves,1);
+    assert.equal(dialog.parts.button[2].dataset.state,"pending");
+    log.textContent = "Saved: image.png";
+    confirmSave();
+    assert.equal(dialog.parts.button[2].textContent,"✓ Saved");
     touch("pointerdown",1,60);
     touch("pointerup",1,60);
     image.onclick();

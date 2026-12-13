@@ -1,4 +1,4 @@
-# Forge Mobile Client v0.4.3
+# Forge Mobile Client v0.4.4
 
 A standalone companion on port 7862 with the mobile workspace from the HTML preview. Start Forge normally on 7860, then run this companion from its own directory.
 
@@ -11,6 +11,7 @@ IIB must be enabled as an extension in the running Forge instance, so its fronte
 Tap the main preview or a compact gallery thumbnail to open the mobile viewer.
 Swipe to change images, pinch to zoom, drag to pan, and tap the image or × to close.
 The full gallery strip selects an image. Save uses the current mode's native Forge save action.
+The viewer toolbar sits 36 CSS pixels above the bottom safe area. Save pulses green when Forge reports success.
 The native workspace retains Forge's lightbox.
 
 The PC selects inserted txt2img Hires Fix results at completion, even while the phone sleeps.

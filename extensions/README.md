@@ -4,6 +4,7 @@ Forge Neo extensions, maintained in `rin-projects`. Each listed project is indep
 
 | Extension | Purpose | Get it |
 | --- | --- | --- |
+| Forge Sigma Reset v0.1.2 | Prompt-only scheduler rewinds and skips, with absolute img2img denoising-strength targets. | [Guide and plots](forge-sigma-reset/README.md) · [ZIP](forge-sigma-reset-v0.1.2.zip) |
 | CFG Scheduler v1.4 | Prompt-based CFG changes over sampling steps, with separate base and Hires Fix schedules. | [Guide](CFG-SCHEDULER.md) · [ZIP](forge-cfg-scheduler-v1.4.zip) |
 | [Img2img Hires Fix v2.2.1](../forge-mobile/forge-neo-extensions/img2img-hires-fix/) | Automatic second pass and a gallery action for selected img2img results. Also bundled with Forge Mobile. | [Source folder](../forge-mobile/forge-neo-extensions/img2img-hires-fix/) |
 | [Gallery Restore](forge-gallery-restore/) | Recover gallery results and generation settings after mobile browser interruptions; includes img2img source restore support. | [Source](forge-gallery-restore/) · [ZIP](forge-gallery-restore.zip) |

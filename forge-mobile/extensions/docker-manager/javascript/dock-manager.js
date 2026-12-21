@@ -2,7 +2,7 @@
     "use strict";
 
     const EXT = "forge-dock-manager";
-    const SHELL_CLASS = "fdm-dock-shell";
+    const SHELL_CLASS = "fm-fdm-dock-shell";
     const EDGE_GAP = 10;
     const TAP_WINDOW = 330;
 
@@ -163,7 +163,7 @@
             if (select) return select;
         }
 
-        const selects = [...document.querySelectorAll("#mobile-docker-panel .fdm-native-dock-select")];
+        const selects = [...document.querySelectorAll("#mobile-docker-panel .fm-fdm-native-dock-select")];
         return selects.find((select) => isDisplayed(select)) || selects[0] || null;
     }
 
@@ -174,7 +174,7 @@
             if (select) return select;
         }
 
-        const selects = [...document.querySelectorAll("#mobile-docker-panel .fdm-native-width-select")];
+        const selects = [...document.querySelectorAll("#mobile-docker-panel .fm-fdm-native-width-select")];
         return selects.find((select) => isDisplayed(select)) || selects[0] || null;
     }
 
@@ -182,7 +182,7 @@
         const docks = [...registry.values()];
         const validIds = new Set(docks.map((dock) => dock.id));
 
-        for (const select of document.querySelectorAll("#mobile-docker-panel .fdm-native-dock-select")) {
+        for (const select of document.querySelectorAll("#mobile-docker-panel .fm-fdm-native-dock-select")) {
             const previous = select.value;
             select.replaceChildren();
 
@@ -460,8 +460,8 @@
         anchoredCanvas = Number.isFinite(size?.width) && size.width >= 32
             && Number.isFinite(size?.height) && size.height >= 32 ? size : undefined;
         workspace.style.minWidth = anchoredCanvas ? anchoredCanvas.width + "px" : "";
-        if (anchoredCanvas) workspace.style.setProperty("--fdm-anchor-height", anchoredCanvas.height + "px");
-        else workspace.style.removeProperty("--fdm-anchor-height");
+        if (anchoredCanvas) workspace.style.setProperty("--fm-fdm-anchor-height", anchoredCanvas.height + "px");
+        else workspace.style.removeProperty("--fm-fdm-anchor-height");
         workspace.parentElement.classList.toggle("mobile-docks-anchored", Boolean(anchoredCanvas));
     }
 
@@ -608,7 +608,7 @@
         const bottom = Math.max(g.bottomGap, g.viewport.height - bottomEdge + g.viewport.top);
 
         shell.style.width = `${g.width}px`;
-        if (shell.dataset.compact === "true") shell.style.setProperty("--fdm-compact-width", shell.style.width);
+        if (shell.dataset.compact === "true") shell.style.setProperty("--fm-fdm-compact-width", shell.style.width);
         shell.style.top = "auto";
         shell.style.bottom = `${workspace ? g.viewport.height - bottomEdge : bottom}px`;
         if (hasFreePosition(instance) && Number.isFinite(instance.position.x)) {
@@ -791,8 +791,8 @@
 
     function installLockCheckboxListeners() {
         for (const input of lockCheckboxInputs()) {
-            if (input.dataset.fdmLockBound === "true") continue;
-            input.dataset.fdmLockBound = "true";
+            if (input.dataset.fmFdmLockBound === "true") continue;
+            input.dataset.fmFdmLockBound = "true";
             input.addEventListener("change", () => setDocksLocked(input.checked));
         }
         syncLockCheckboxes();
@@ -833,7 +833,7 @@
         stack.push(instance);
         stack.forEach((dock, index) => {
             dock.stackOrder = index + 1;
-            dock.shell.style.setProperty("--fdm-stack-order", 1000 + index + 1);
+            dock.shell.style.setProperty("--fm-fdm-stack-order", 1000 + index + 1);
         });
     }
 
@@ -987,7 +987,7 @@
         shell.setAttribute("aria-label", definition.name || dockId);
 
         const handle = document.createElement("div");
-        handle.className = "fdm-dock-handle";
+        handle.className = "fm-fdm-dock-handle";
         handle.tabIndex = 0;
         handle.setAttribute("role", "button");
         handle.setAttribute(
@@ -997,20 +997,20 @@
         handle.title = "Drag to move · double tap to bring to front · triple tap to close";
 
         const content = document.createElement("div");
-        content.className = "fdm-dock-content";
+        content.className = "fm-fdm-dock-content";
 
         if (workspace) {
             const header = document.createElement("div");
             header.className = "mobile-dock-head";
             const title = document.createElement("span");
-            title.className = "fdm-field-label";
+            title.className = "fm-fdm-field-label";
             title.textContent = definition.name || dockId;
             header.append(title, handle);
             shell.append(header, content);
         } else {
             shell.append(handle, content);
         }
-        (workspace || document.body).appendChild(shell);
+        workspace.appendChild(shell);
 
         const instance = {
             dockId,
@@ -1096,7 +1096,7 @@
     }
 
     async function openDock(dockId, requestedWidth, options = {}) {
-        if (!demoEnabled) return null;
+        if (!workspace) return null;
         if (!dockId) return;
         readRegistry();
 
@@ -1210,7 +1210,7 @@
                 });
                 if (instance && Number.isSafeInteger(item.stack_order) && item.stack_order > 0) {
                     instance.stackOrder = item.stack_order;
-                    instance.shell.style.setProperty("--fdm-stack-order", 1000 + instance.stackOrder);
+                    instance.shell.style.setProperty("--fm-fdm-stack-order", 1000 + instance.stackOrder);
                 }
                 restoredDockIds.add(dockId);
             }
@@ -1464,7 +1464,7 @@
     const nativeChanges = new MutationObserver(records => {
         if (!instances.size) return;
         for (const { target } of records) {
-            if (target instanceof Element && !target.closest(".fdm-dock-shell") &&
+            if (target instanceof Element && !target.closest(".fm-fdm-dock-shell") &&
                 target.closest("#tabs, [id^='txt2img_'], [id^='img2img_']")) {
                 queueLifecycle();
                 return;

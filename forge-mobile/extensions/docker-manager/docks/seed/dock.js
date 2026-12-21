@@ -116,7 +116,7 @@
         field.className = `fm-seed-field ${className}`;
 
         const label = document.createElement("span");
-        label.className = "fm-seed-label fdm-field-label";
+        label.className = "fm-seed-label fm-fdm-field-label";
         label.textContent = labelText;
 
         const input = document.createElement("input");
@@ -144,7 +144,7 @@
         extraCheckbox.type = "checkbox";
         extraCheckbox.className = "fm-seed-extra-checkbox";
         const extraText = document.createElement("span");
-        extraText.className = "fdm-field-label";
+        extraText.className = "fm-fdm-field-label";
         extraText.textContent = "Extra";
         extraCheckbox.setAttribute("aria-label", "Enable seed variation");
         extraLabel.append(extraCheckbox, extraText);
@@ -159,7 +159,7 @@
         const strengthRow = document.createElement("div");
         strengthRow.className = "fm-seed-strength-row fm-seed-optional";
         const strengthLabel = document.createElement("span");
-        strengthLabel.className = "fm-seed-label fdm-field-label";
+        strengthLabel.className = "fm-seed-label fm-fdm-field-label";
         strengthLabel.textContent = "Variation strength";
         const strengthRange = document.createElement("input");
         strengthRange.className = "fm-seed-strength-range";

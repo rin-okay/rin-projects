@@ -2,25 +2,25 @@
    Half: sampler/scheduler row, denoise row.
    Full: sampler/scheduler/denoise on one row. */
 
-.fdm-dock-shell[data-dock-id="hires-lite"] .fdm-dock-content {
+.fm-fdm-dock-shell[data-dock-id="hires-lite"] .fm-fdm-dock-content {
     gap: 0;
 }
 
-.fdm-dock-shell[data-dock-id="hires-lite"] .fdm-hires-lite-layout {
+.fm-fdm-dock-shell[data-dock-id="hires-lite"] .fm-fdm-hires-lite-layout {
     display: grid;
     width: 100%;
     min-width: 0;
-    gap: var(--fdm-content-gap, 7px) var(--fdm-gap, 7px);
+    gap: var(--fm-fdm-content-gap, 7px) var(--fm-fdm-gap, 7px);
 }
 
-.fdm-dock-shell[data-dock-id="hires-lite"] .fdm-hires-lite-field {
+.fm-fdm-dock-shell[data-dock-id="hires-lite"] .fm-fdm-hires-lite-field {
     display: flex;
     flex-direction: column;
     gap: 4px;
     min-width: 0;
 }
 
-.fdm-dock-shell[data-dock-id="hires-lite"] .fdm-hires-lite-label {
+.fm-fdm-dock-shell[data-dock-id="hires-lite"] .fm-fdm-hires-lite-label {
     color: var(--body-text-color-subdued, var(--body-text-color, inherit));
     font: inherit;
     font-size: 12px;
@@ -29,8 +29,8 @@
     white-space: nowrap;
 }
 
-.fdm-dock-shell[data-dock-id="hires-lite"] .fdm-hires-lite-select,
-.fdm-dock-shell[data-dock-id="hires-lite"] .fdm-hires-lite-number {
+.fm-fdm-dock-shell[data-dock-id="hires-lite"] .fm-fdm-hires-lite-select,
+.fm-fdm-dock-shell[data-dock-id="hires-lite"] .fm-fdm-hires-lite-number {
     min-width: 0;
     min-height: 36px;
     margin: 0;
@@ -47,18 +47,18 @@
     font-size: 13px;
 }
 
-.fdm-dock-shell[data-dock-id="hires-lite"] .fdm-hires-lite-select {
+.fm-fdm-dock-shell[data-dock-id="hires-lite"] .fm-fdm-hires-lite-select {
     width: 100%;
     text-overflow: ellipsis;
 }
 
-.fdm-dock-shell[data-dock-id="hires-lite"] .fdm-hires-lite-select:focus,
-.fdm-dock-shell[data-dock-id="hires-lite"] .fdm-hires-lite-number:focus {
+.fm-fdm-dock-shell[data-dock-id="hires-lite"] .fm-fdm-hires-lite-select:focus,
+.fm-fdm-dock-shell[data-dock-id="hires-lite"] .fm-fdm-hires-lite-number:focus {
     border-color: var(--input-border-color-focus, var(--border-color-accent, currentColor));
     outline: none;
 }
 
-.fdm-dock-shell[data-dock-id="hires-lite"] .fdm-hires-lite-denoise-control {
+.fm-fdm-dock-shell[data-dock-id="hires-lite"] .fm-fdm-hires-lite-denoise-control {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 56px;
     gap: 7px;
@@ -66,7 +66,7 @@
     min-width: 0;
 }
 
-.fdm-dock-shell[data-dock-id="hires-lite"] .fdm-hires-lite-range {
+.fm-fdm-dock-shell[data-dock-id="hires-lite"] .fm-fdm-hires-lite-range {
     width: 100%;
     min-width: 0;
     margin: 0;
@@ -74,7 +74,7 @@
     accent-color: var(--button-primary-background-fill, currentColor);
 }
 
-.fdm-dock-shell[data-dock-id="hires-lite"] .fdm-hires-lite-number {
+.fm-fdm-dock-shell[data-dock-id="hires-lite"] .fm-fdm-hires-lite-number {
     width: 56px;
     text-align: center;
 }
@@ -82,33 +82,33 @@
 /* HALF
    row 1: Sampler | Scheduler
    row 2: Denoise */
-.fdm-dock-shell[data-dock-id="hires-lite"][data-width="half"] .fdm-hires-lite-layout {
+.fm-fdm-dock-shell[data-dock-id="hires-lite"][data-width="half"] .fm-fdm-hires-lite-layout {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 }
 
-.fdm-dock-shell[data-dock-id="hires-lite"][data-width="half"] .fdm-hires-lite-sampler-field {
+.fm-fdm-dock-shell[data-dock-id="hires-lite"][data-width="half"] .fm-fdm-hires-lite-sampler-field {
     grid-column: 1;
     grid-row: 1;
 }
 
-.fdm-dock-shell[data-dock-id="hires-lite"][data-width="half"] .fdm-hires-lite-scheduler-field {
+.fm-fdm-dock-shell[data-dock-id="hires-lite"][data-width="half"] .fm-fdm-hires-lite-scheduler-field {
     grid-column: 2;
     grid-row: 1;
 }
 
-.fdm-dock-shell[data-dock-id="hires-lite"][data-width="half"] .fdm-hires-lite-denoise-field {
+.fm-fdm-dock-shell[data-dock-id="hires-lite"][data-width="half"] .fm-fdm-hires-lite-denoise-field {
     grid-column: 1 / -1;
     grid-row: 2;
 }
 
 /* FULL
    one row: Sampler | Scheduler | Denoise */
-.fdm-dock-shell[data-dock-id="hires-lite"][data-width="full"] .fdm-hires-lite-layout {
+.fm-fdm-dock-shell[data-dock-id="hires-lite"][data-width="full"] .fm-fdm-hires-lite-layout {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(180px, 1.35fr);
     align-items: end;
 }
 
 /* Core label mode support. */
-.fdm-dock-shell[data-dock-id="hires-lite"][data-labels="false"] .fdm-hires-lite-field {
+.fm-fdm-dock-shell[data-dock-id="hires-lite"][data-labels="false"] .fm-fdm-hires-lite-field {
     gap: 0;
 }

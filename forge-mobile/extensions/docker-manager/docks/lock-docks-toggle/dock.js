@@ -6,7 +6,7 @@
     function mount(container, ctx) {
         const button = document.createElement("button");
         button.type = "button";
-        button.className = "fdm-lock-docks-toggle-button tool secondary";
+        button.className = "fm-fdm-lock-docks-toggle-button tool secondary";
         container.append(button);
 
         let observer = null;

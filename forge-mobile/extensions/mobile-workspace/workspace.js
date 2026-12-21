@@ -361,7 +361,7 @@
     divider.title = view.locked ? 'Double-tap to unlock split' : 'Double-tap to lock split';
   }
 
-  const galleryDockSelector = '.fdm-dock-shell:is([data-dock-id="gallery"], [data-dock-id="full-gallery-preview"])';
+  const galleryDockSelector = '.fm-fdm-dock-shell:is([data-dock-id="gallery"], [data-dock-id="full-gallery-preview"])';
 
   function fitGalleryTrack() {
     let height = 0;
@@ -375,7 +375,7 @@
   const galleryResizeObserver = new ResizeObserver(fitGalleryTrack);
 
   function renderDocks() {
-    canvas.querySelector('.mobile-empty').hidden = Boolean(canvas.querySelector('.fdm-dock-shell'));
+    canvas.querySelector('.mobile-empty').hidden = Boolean(canvas.querySelector('.fm-fdm-dock-shell'));
     galleryResizeObserver.disconnect();
     for (const dock of canvas.querySelectorAll(galleryDockSelector)) {
       galleryResizeObserver.observe(dock, { box: 'border-box' });

@@ -158,10 +158,15 @@ class MobileExtensions:
             path = (self.root / tail.removeprefix("extensions/")).resolve()
             if not path.is_relative_to(self.root) or not path.is_file():
                 raise web.HTTPNotFound()
-            if path.suffix == ".js" and "docks" in path.relative_to(self.root).parts:
-                # Accept the original custom-dock registration format in this isolated client.
-                source = path.read_text(encoding="utf-8").replace("window.ForgeDockManager", "window.ForgeMobileDockManager")
-                return web.Response(text=source, content_type="application/javascript",
+            if path.suffix in {".js", ".css"} and "docks" in path.relative_to(self.root).parts:
+                # Keep legacy custom docks working with the mobile manager's classes.
+                source = path.read_text(encoding="utf-8")
+                source = re.sub(r"(?<![\w-])fdm-", "fm-fdm-", source)
+                source = source.replace("--fdm-", "--fm-fdm-")
+                if path.suffix == ".js":
+                    source = source.replace("window.ForgeDockManager", "window.ForgeMobileDockManager")
+                media_type = "application/javascript" if path.suffix == ".js" else "text/css"
+                return web.Response(text=source, content_type=media_type,
                                     headers={"Cache-Control": "no-cache"})
             return web.FileResponse(path, headers={"Cache-Control": "no-cache"})
         return None

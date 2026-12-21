@@ -43,7 +43,7 @@
         if (node.closest("#tabs > .tab-nav button")) return "native-tab";
         if (node.closest(".fm-seed-tool")) return "seed-dock-button";
         if (node.closest("[id^='generation_info_']")) return "generation-info";
-        if (node.closest(".fdm-dock-shell")) return "dock-control";
+        if (node.closest(".fm-fdm-dock-shell")) return "dock-control";
         return node.closest("textarea, input, select")?.localName || "control";
     }
 

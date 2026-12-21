@@ -67,21 +67,21 @@
 
     function mount(container, ctx) {
         const row = document.createElement("div");
-        row.className = "fdm-simple-row fdm-cfg-row";
+        row.className = "fm-fdm-simple-row fm-fdm-cfg-row";
 
         const label = document.createElement("span");
-        label.className = "fdm-simple-label fdm-field-label";
+        label.className = "fm-fdm-simple-label fm-fdm-field-label";
         label.textContent = "CFG";
 
         const slider = document.createElement("input");
         slider.type = "range";
-        slider.className = "fdm-simple-slider fdm-cfg-slider";
+        slider.className = "fm-fdm-simple-slider fm-fdm-cfg-slider";
         slider.setAttribute("aria-label", "CFG Scale");
 
         const number = document.createElement("input");
         number.type = "number";
         number.inputMode = "decimal";
-        number.className = "fdm-simple-number fdm-cfg-number";
+        number.className = "fm-fdm-simple-number fm-fdm-cfg-number";
         number.setAttribute("aria-label", "CFG Scale value");
 
         row.append(label, slider, number);

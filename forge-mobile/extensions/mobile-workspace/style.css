@@ -171,7 +171,7 @@ body.mobile-active #lightboxModal { z-index: 11000 !important; }
 #mobile-overlay #quicksettings { display: flex; flex-wrap: wrap; padding: 0; }
 #mobile-overlay #quicksettings > * { min-width: min(150px, 100%); }
 #mobile-overlay #quicksettings > button { min-width: 36px; align-self: end; }
-button.gradio-button.fdm-close-all[data-confirming] {
+button.gradio-button.fm-fdm-close-all[data-confirming] {
   background: #f6a04d;
   border-color: #f6a04d;
   color: #251509;
@@ -224,7 +224,7 @@ body:has(#mobile-overlay:not([hidden], [data-active-tab="iib"], [data-prompt-key
 .mobile-lower.mobile-docks-anchored { overflow: hidden; }
 .mobile-docks-anchored > #mobile-canvas {
   position: absolute; inset: auto auto 0 0; width: 100%;
-  height: max(100%, var(--fdm-anchor-height));
+  height: max(100%, var(--fm-fdm-anchor-height));
 }
 #mobile-canvas {
   flex: 1; min-height: 0; position: relative; isolation: isolate;
@@ -245,28 +245,28 @@ body:has(#mobile-overlay:not([hidden], [data-active-tab="iib"], [data-prompt-key
 .mobile-tiles { display: grid; grid-template: 13px 13px / 21px 21px; gap: 3px; margin: auto; }
 .mobile-tiles i { border: 1px solid #87668c; border-radius: 3px; background: #2a1e2d; }
 .mobile-tiles i:first-child { grid-row: span 2; }
-#mobile-canvas .fdm-dock-shell { padding-top: 2.5px; overflow: hidden; background: #171218; border-color: #3b2a3f; }
-#mobile-canvas .fdm-dock-content { min-height: 0; overflow: auto; overscroll-behavior: contain; }
-#mobile-canvas .fdm-dock-shell:is([data-dock-id="gallery"], [data-dock-id="full-gallery-preview"]) {
+#mobile-canvas .fm-fdm-dock-shell { padding-top: 2.5px; overflow: hidden; background: #171218; border-color: #3b2a3f; }
+#mobile-canvas .fm-fdm-dock-content { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+#mobile-canvas .fm-fdm-dock-shell:is([data-dock-id="gallery"], [data-dock-id="full-gallery-preview"]) {
   max-height: none !important;
 }
-#mobile-canvas .fdm-dock-shell[data-compact="true"] {
-  width: var(--fdm-compact-width, 12.5%) !important;
+#mobile-canvas .fm-fdm-dock-shell[data-compact="true"] {
+  width: var(--fm-fdm-compact-width, 12.5%) !important;
   height: 64px !important;
   padding: 3px !important;
   gap: 3px;
 }
-#mobile-canvas .fdm-dock-shell[data-compact="true"] .fdm-dock-content { flex: 1 1 0; }
-#mobile-canvas .fdm-dock-shell[data-compact="true"] .fdm-dock-handle { min-width: 0; }
-#mobile-canvas .fdm-dock-shell[data-compact="true"] .fdm-dock-handle::before { max-width: 100%; }
-#mobile-canvas .fdm-dock-shell[data-compact="true"] .fdm-field-label {
+#mobile-canvas .fm-fdm-dock-shell[data-compact="true"] .fm-fdm-dock-content { flex: 1 1 0; }
+#mobile-canvas .fm-fdm-dock-shell[data-compact="true"] .fm-fdm-dock-handle { min-width: 0; }
+#mobile-canvas .fm-fdm-dock-shell[data-compact="true"] .fm-fdm-dock-handle::before { max-width: 100%; }
+#mobile-canvas .fm-fdm-dock-shell[data-compact="true"] .fm-fdm-field-label {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-#mobile-canvas .fdm-dock-shell[data-compact="true"] .fdm-dock-content button {
+#mobile-canvas .fm-fdm-dock-shell[data-compact="true"] .fm-fdm-dock-content button {
   width: 100%; height: 100%; min-width: 0; min-height: 0; padding-inline: 0;
 }
 .mobile-dock-head { display: flex; align-items: center; min-height: 11.5px; gap: 5px; color: #f2e8f0; font-size: 11px; line-height: 1; }
-.mobile-dock-head .fdm-dock-handle { flex: 1; min-width: 24px; }
+.mobile-dock-head .fm-fdm-dock-handle { flex: 1; min-width: 24px; }
 /* Gradio's fixed queue notices can span the navigation row on a phone. */
 body.mobile-active .toast-wrap {
   top: auto !important;
@@ -290,7 +290,7 @@ body.mobile-active #toast { z-index: 4000; pointer-events: none; }
   #mobile-upper { --mobile-content-inset: 9px; }
   .mobile-tab-row button { font-size: 13px; }
 }
-#mobile-canvas .fdm-dock-shell { position: absolute; }
+#mobile-canvas .fm-fdm-dock-shell { position: absolute; }
 #mobile-canvas { overflow: hidden; }
 #mobile-overlay[data-active-tab="iib"] #mobile-layout { grid-template-rows: minmax(0, 1fr); }
 #mobile-overlay[data-active-tab="iib"] :is(#mobile-divider, .mobile-lower) { display: none; }
@@ -431,7 +431,7 @@ button.tutorial-clear { position:fixed; z-index:20000; right:calc(16px + env(saf
 }
 
 /* Preview palette and Docker tokens from Rin Theme blob 858c369ac987e7146840db08b268fcca22fd0c7f. */
-:root, .gradio-container, .fdm-dock-shell {
+:root, .gradio-container, .fm-fdm-dock-shell {
   --body-background-fill: #0d0b0c !important;
   --body-text-color: #f2e8f0 !important;
   --body-text-color-subdued: #aa98a8 !important;
@@ -489,17 +489,17 @@ button.tutorial-clear { position:fixed; z-index:20000; right:calc(16px + env(saf
   background: #a864b2 !important;
   border-color: #a864b2 !important;
 }
-.fdm-dock-shell input[type="range"] { accent-color: #b665b5; }
-.fdm-dock-shell input[type="checkbox"] { accent-color: #9356a0; }
-.fdm-dock-shell :is(input[type="number"], input[type="text"], select),
-.gradio-container .fdm-manager-accordion :is(select, input[type="number"]) {
+.fm-fdm-dock-shell input[type="range"] { accent-color: #b665b5; }
+.fm-fdm-dock-shell input[type="checkbox"] { accent-color: #9356a0; }
+.fm-fdm-dock-shell :is(input[type="number"], input[type="text"], select),
+.gradio-container .fm-fdm-manager-accordion :is(select, input[type="number"]) {
   background: #100d11 !important;
   border-color: #3b2a3f !important;
   color: #f2e8f0 !important;
   border-radius: 0px !important;
 }
-.fdm-dock-shell :is(input[type="number"], input[type="text"], select):focus,
-.gradio-container .fdm-manager-accordion select:focus {
+.fm-fdm-dock-shell :is(input[type="number"], input[type="text"], select):focus,
+.gradio-container .fm-fdm-manager-accordion select:focus {
   border-color: #805187 !important;
 }
 
@@ -538,7 +538,7 @@ button.tutorial-clear { position:fixed; z-index:20000; right:calc(16px + env(saf
 #mobile-overlay #mobile-prompt .generate-box { min-width: 0 !important; width: 100%; }
 #mobile-overlay .mobile-options { display: flex; flex-direction: column; gap: 10px; }
 #mobile-overlay .mobile-options :is(select, button, input) { max-width: 100%; }
-#mobile-overlay .fdm-close-all[data-confirming],
+#mobile-overlay .fm-fdm-close-all[data-confirming],
 #mobile-overlay button[data-confirming] { background: #a75b21; border-color: #ed9c4f; }
 #mobile-overlay #mobile-tab-iib:disabled { opacity: .35; cursor: default; }
 #mobile-overlay #mobile-lora-browser .extra-page-prompts { display: none !important; }

@@ -1,20 +1,20 @@
 /* Forge Dock Manager v1.1 — generic dock shell. */
 
-.fdm-registry-host {
+.fm-fdm-registry-host {
     display: none !important;
 }
 
-.fdm-dock-shell {
-    --fdm-gap: 7px;
-    --fdm-content-gap: 7px;
+.fm-fdm-dock-shell {
+    --fm-fdm-gap: 7px;
+    --fm-fdm-content-gap: 7px;
 
     position: fixed;
-    z-index: var(--fdm-stack-order, 1000);
+    z-index: var(--fm-fdm-stack-order, 1000);
     display: flex;
     flex-direction: column;
     box-sizing: border-box;
     padding: 6px 7px 7px;
-    gap: var(--fdm-gap);
+    gap: var(--fm-fdm-gap);
 
     border-width: var(--button-border-width, 1px);
     border-style: solid;
@@ -29,11 +29,11 @@
     touch-action: manipulation;
 }
 
-.fdm-dock-shell[data-module-visible="false"] {
+.fm-fdm-dock-shell[data-module-visible="false"] {
     display: none !important;
 }
 
-.fdm-dock-shell[data-dragging="true"] {
+.fm-fdm-dock-shell[data-dragging="true"] {
     z-index: 1100;
     transition: none !important;
     border-color: var(--input-border-color-focus, var(--border-color-accent, var(--border-color-primary, currentColor)));
@@ -42,7 +42,7 @@
         0 12px 30px rgba(0, 0, 0, 0.32);
 }
 
-.fdm-dock-handle {
+.fm-fdm-dock-handle {
     display: flex;
     align-items: center;
     justify-content: center;
@@ -57,7 +57,7 @@
     outline: none;
 }
 
-.fdm-dock-handle::before {
+.fm-fdm-dock-handle::before {
     content: "";
     display: block;
     width: 42px;
@@ -67,16 +67,16 @@
     opacity: 0.72;
 }
 
-.fdm-dock-handle:focus-visible::before {
+.fm-fdm-dock-handle:focus-visible::before {
     background: var(--border-color-accent, var(--input-border-color-focus, currentColor));
     opacity: 1;
 }
 
-.fdm-dock-shell[data-dragging="true"] .fdm-dock-handle {
+.fm-fdm-dock-shell[data-dragging="true"] .fm-fdm-dock-handle {
     cursor: grabbing;
 }
 
-.fdm-dock-shell[data-dragging="true"] .fdm-dock-handle::before {
+.fm-fdm-dock-shell[data-dragging="true"] .fm-fdm-dock-handle::before {
     width: 58px;
     background: var(--input-border-color-focus, var(--border-color-accent, var(--border-color-primary, currentColor)));
     opacity: 1;
@@ -85,81 +85,81 @@
 
 /* Global dock lock: preserve a tiny visual separator while removing nearly all
    movement-handle real estate. The handle becomes non-interactive until unlocked. */
-.fdm-dock-shell[data-locked="true"] {
+.fm-fdm-dock-shell[data-locked="true"] {
     padding-top: 3px;
     gap: 3px;
 }
 
-.fdm-dock-shell[data-locked="true"] .fdm-dock-handle {
+.fm-fdm-dock-shell[data-locked="true"] .fm-fdm-dock-handle {
     margin: 0;
     cursor: pointer;
 }
 
-.fdm-dock-shell[data-locked="true"] .fdm-dock-handle::before {
+.fm-fdm-dock-shell[data-locked="true"] .fm-fdm-dock-handle::before {
     width: 28px;
     height: 1px;
     opacity: 0.28;
 }
 
-.fdm-dock-shell[data-locked="true"][data-dragging="true"] {
+.fm-fdm-dock-shell[data-locked="true"][data-dragging="true"] {
     border-color: var(--block-border-color, var(--border-color-primary, currentColor));
     box-shadow: var(--block-shadow, none);
 }
 
-.fdm-dock-content {
+.fm-fdm-dock-content {
     display: flex;
     flex-direction: column;
-    gap: var(--fdm-content-gap);
+    gap: var(--fm-fdm-content-gap);
     width: 100%;
     min-width: 0;
 }
 
 /* Keep the manager itself structurally native to Forge/Gradio. */
-.fdm-manager-accordion {
+.fm-fdm-manager-accordion {
     min-width: min(18rem, 100%) !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .fdm-dock-shell,
-    .fdm-dock-shell * {
+    .fm-fdm-dock-shell,
+    .fm-fdm-dock-shell * {
         scroll-behavior: auto !important;
     }
 }
 
 /* Generic dock label visibility. Dock modules opt in by applying
-   .fdm-field-label to labels that can be removed in compact mode. */
-.fdm-dock-shell[data-labels="false"] .fdm-field-label {
+   .fm-fdm-field-label to labels that can be removed in compact mode. */
+.fm-fdm-dock-shell[data-labels="false"] .fm-fdm-field-label {
     display: none !important;
 }
 
 /* Dock registry refresh lives beside the Dock dropdown and inherits Gradio styling. */
-.fdm-manager-dock-row {
+.fm-fdm-manager-dock-row {
     align-items: flex-end;
 }
 
-.fdm-refresh-button {
+.fm-fdm-refresh-button {
     flex: 0 0 46px !important;
     min-width: 46px !important;
     max-width: 46px !important;
     align-self: flex-end;
 }
 
-.fdm-refresh-button button,
-button.fdm-refresh-button {
+.fm-fdm-refresh-button button,
+button.fm-fdm-refresh-button {
     min-width: 46px !important;
     width: 46px !important;
 }
 
 /* Native Dock selector. This deliberately avoids Gradio's custom combobox so
    Safari/iOS can use its own select UI without focus-zoom/listbox positioning. */
-.fdm-native-dock-host,
-.fdm-native-width-host {
+.fm-fdm-native-dock-host,
+.fm-fdm-native-width-host {
     flex: 1 1 auto !important;
     min-width: 0 !important;
 }
 
-.fdm-native-dock-field,
-.fdm-native-width-field {
+.fm-fdm-native-dock-field,
+.fm-fdm-native-width-field {
     display: flex;
     flex-direction: column;
     width: 100%;
@@ -168,8 +168,8 @@ button.fdm-refresh-button {
     box-sizing: border-box;
 }
 
-.fdm-native-dock-field > label,
-.fdm-native-width-field > label {
+.fm-fdm-native-dock-field > label,
+.fm-fdm-native-width-field > label {
     color: var(--block-label-text-color, var(--body-text-color-subdued, inherit));
     font: inherit;
     font-size: var(--block-label-text-size, 14px);
@@ -177,8 +177,8 @@ button.fdm-refresh-button {
     line-height: var(--line-sm, 1.25);
 }
 
-.fdm-native-dock-select,
-.fdm-native-width-select {
+.fm-fdm-native-dock-select,
+.fm-fdm-native-width-select {
     width: 100%;
     min-width: 0;
     min-height: 40px;
@@ -198,34 +198,34 @@ button.fdm-refresh-button {
     line-height: 1.25;
 }
 
-.fdm-native-dock-select:focus,
-.fdm-native-width-select:focus {
+.fm-fdm-native-dock-select:focus,
+.fm-fdm-native-width-select:focus {
     border-color: var(--input-border-color-focus, var(--border-color-accent, currentColor));
     outline: none;
 }
 
-.fdm-native-dock-select:disabled,
-.fdm-native-width-select:disabled {
+.fm-fdm-native-dock-select:disabled,
+.fm-fdm-native-width-select:disabled {
     opacity: 0.5;
 }
 
 /* iOS Safari normally focus-zooms text controls below ~16px. Keep this native
    selector at a focus-safe size on phones while leaving desktop typography alone. */
 @media (max-width: 900px) {
-    .fdm-native-dock-select,
-.fdm-native-width-select {
+    .fm-fdm-native-dock-select,
+.fm-fdm-native-width-select {
         font-size: 16px !important;
     }
 }
 
 
 /* Development hot-reload control. */
-.fdm-full-refresh-button {
+.fm-fdm-full-refresh-button {
     width: 100%;
 }
 
 /* Shared Save and Standalone Hires Fix dock layout. */
-.fdm-dock-shell:is([data-dock-id="standalone-hiresfix"], [data-dock-id="save-favorite"]) {
+.fm-fdm-dock-shell:is([data-dock-id="standalone-hiresfix"], [data-dock-id="save-favorite"]) {
     width: max-content !important;
     min-width: 0 !important;
     max-width: none !important;
@@ -233,22 +233,22 @@ button.fdm-refresh-button {
     min-height: 0 !important;
     aspect-ratio: auto !important;
     padding: 4px 5px 5px !important;
-    --fdm-gap: 4px;
-    --fdm-content-gap: 0px;
+    --fm-fdm-gap: 4px;
+    --fm-fdm-content-gap: 0px;
 }
 
-.fdm-dock-shell:is([data-dock-id="standalone-hiresfix"], [data-dock-id="save-favorite"]) .fdm-dock-handle {
+.fm-fdm-dock-shell:is([data-dock-id="standalone-hiresfix"], [data-dock-id="save-favorite"]) .fm-fdm-dock-handle {
     width: 100%;
     min-width: 44px;
     height: 6px;
     flex-basis: 6px;
 }
 
-.fdm-dock-shell:is([data-dock-id="standalone-hiresfix"], [data-dock-id="save-favorite"]) .fdm-dock-handle::before {
+.fm-fdm-dock-shell:is([data-dock-id="standalone-hiresfix"], [data-dock-id="save-favorite"]) .fm-fdm-dock-handle::before {
     width: 28px;
 }
 
-.fdm-dock-shell:is([data-dock-id="standalone-hiresfix"], [data-dock-id="save-favorite"]) .fdm-dock-content {
+.fm-fdm-dock-shell:is([data-dock-id="standalone-hiresfix"], [data-dock-id="save-favorite"]) .fm-fdm-dock-content {
     width: auto;
     min-width: 0;
     min-height: 0;
@@ -256,7 +256,7 @@ button.fdm-refresh-button {
     gap: 0;
 }
 
-.fdm-dock-shell:is([data-dock-id="standalone-hiresfix"], [data-dock-id="save-favorite"]) .fdm-image-action-button {
+.fm-fdm-dock-shell:is([data-dock-id="standalone-hiresfix"], [data-dock-id="save-favorite"]) .fm-fdm-image-action-button {
     width: auto;
     height: auto;
     min-width: 44px;
@@ -281,15 +281,15 @@ button.fdm-refresh-button {
     -webkit-tap-highlight-color: transparent;
 }
 
-.fdm-dock-shell:is([data-dock-id="standalone-hiresfix"], [data-dock-id="save-favorite"]) .fdm-image-action-button:hover:not(:disabled),
-.fdm-dock-shell:is([data-dock-id="standalone-hiresfix"], [data-dock-id="save-favorite"]) .fdm-image-action-button:focus:not(:disabled) {
+.fm-fdm-dock-shell:is([data-dock-id="standalone-hiresfix"], [data-dock-id="save-favorite"]) .fm-fdm-image-action-button:hover:not(:disabled),
+.fm-fdm-dock-shell:is([data-dock-id="standalone-hiresfix"], [data-dock-id="save-favorite"]) .fm-fdm-image-action-button:focus:not(:disabled) {
     background: var(--button-secondary-background-fill-hover, var(--button-secondary-background-fill, transparent));
     border-color: var(--button-secondary-border-color-hover, var(--button-secondary-border-color, currentColor));
     color: var(--button-secondary-text-color-hover, var(--button-secondary-text-color, inherit));
     outline: none;
 }
 
-.fdm-dock-shell:is([data-dock-id="standalone-hiresfix"], [data-dock-id="save-favorite"]) .fdm-image-action-button:disabled {
+.fm-fdm-dock-shell:is([data-dock-id="standalone-hiresfix"], [data-dock-id="save-favorite"]) .fm-fdm-image-action-button:disabled {
     opacity: 0.5;
     cursor: default;
 }

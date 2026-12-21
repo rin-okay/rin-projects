@@ -5,6 +5,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from aiohttp import web
@@ -337,12 +338,20 @@ class ExtensionDiscovery(unittest.IsolatedAsyncioTestCase):
             (dock / "dock.json").write_text(json.dumps({
                 "id": "custom", "name": "Custom", "default_width": "half", "allowed_widths": ["half"]}))
             (dock / "dock.js").write_text("window.ForgeDockManager.registerDock({id:'custom'});")
-            (dock / "style.css").write_text(".custom {}")
+            (dock / "style.css").write_text(".fdm-dock-shell { gap: var(--fdm-gap); }")
             manager = MobileExtensions(root / "extensions", {"mobile-docks": {"docks": []}})
             registry = manager.registry()
             self.assertEqual(registry["docks"][0]["id"], "custom")
             self.assertIn("/_forge_mobile/extensions/docker-manager/docks/custom/dock.js",
                           registry["docks"][0]["script_url"])
+            request = SimpleNamespace(method="GET")
+            for key, expected in [
+                ("script", "window.ForgeMobileDockManager.registerDock"),
+                ("style", ".fm-fdm-dock-shell { gap: var(--fm-fdm-gap); }"),
+            ]:
+                url = registry["docks"][0][key + "_url"]
+                response = await manager.handle(request, url.removeprefix("/_forge_mobile/"))
+                self.assertIn(expected, response.text)
             manager.values["mobile-docks"] = {"docks": [{"dock_id": "custom"}]}
             manager.save()
             self.assertEqual(MobileExtensions(manager.root, manager.defaults).values, manager.values)

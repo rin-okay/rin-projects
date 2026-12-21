@@ -44,9 +44,9 @@
     };
 
     H.createDockPanel = () => {
-        const panel = el("div", { id: "mobile-docker-panel", class: "mobile-options fdm-manager-accordion" });
-        const select = el("select", { class: "fdm-native-dock-select", "aria-label": "Dock" });
-        const width = el("select", { class: "fdm-native-width-select", "aria-label": "Width" });
+        const panel = el("div", { id: "mobile-docker-panel", class: "mobile-options fm-fdm-manager-accordion" });
+        const select = el("select", { class: "fm-fdm-native-dock-select", "aria-label": "Dock" });
+        const width = el("select", { class: "fm-fdm-native-width-select", "aria-label": "Width" });
         width.append(new Option("Half", "half"), new Option("Full", "full"));
         const button = (title, click) => {
             const node = el("button", { type: "button", class: "gradio-button" }, title);

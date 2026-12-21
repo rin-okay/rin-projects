@@ -1,11 +1,11 @@
 /* CFG Dock v1
    Reference layout for very small, single-control docks. */
 
-.fdm-dock-shell[data-dock-id="cfg"] .fdm-dock-content {
+.fm-fdm-dock-shell[data-dock-id="cfg"] .fm-fdm-dock-content {
     gap: 0;
 }
 
-.fdm-dock-shell[data-dock-id="cfg"] .fdm-simple-row {
+.fm-fdm-dock-shell[data-dock-id="cfg"] .fm-fdm-simple-row {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) 56px;
     align-items: center;
@@ -14,7 +14,7 @@
     min-width: 0;
 }
 
-.fdm-dock-shell[data-dock-id="cfg"] .fdm-simple-label {
+.fm-fdm-dock-shell[data-dock-id="cfg"] .fm-fdm-simple-label {
     color: var(--body-text-color-subdued, var(--body-text-color, inherit));
     font: inherit;
     font-size: 12px;
@@ -23,7 +23,7 @@
     white-space: nowrap;
 }
 
-.fdm-dock-shell[data-dock-id="cfg"] .fdm-simple-slider {
+.fm-fdm-dock-shell[data-dock-id="cfg"] .fm-fdm-simple-slider {
     width: 100%;
     min-width: 0;
     margin: 0;
@@ -31,7 +31,7 @@
     accent-color: var(--button-primary-background-fill, currentColor);
 }
 
-.fdm-dock-shell[data-dock-id="cfg"] .fdm-simple-number {
+.fm-fdm-dock-shell[data-dock-id="cfg"] .fm-fdm-simple-number {
     width: 56px;
     min-width: 0;
     min-height: 34px;
@@ -52,13 +52,13 @@
     text-align: center;
 }
 
-.fdm-dock-shell[data-dock-id="cfg"] .fdm-simple-number:focus {
+.fm-fdm-dock-shell[data-dock-id="cfg"] .fm-fdm-simple-number:focus {
     border-color: var(--input-border-color-focus, var(--border-color-accent, currentColor));
     outline: none;
 }
 
-/* The core Labels option hides .fdm-field-label. When hidden, the slider
+/* The core Labels option hides .fm-fdm-field-label. When hidden, the slider
    automatically consumes the released column. */
-.fdm-dock-shell[data-dock-id="cfg"][data-labels="false"] .fdm-simple-row {
+.fm-fdm-dock-shell[data-dock-id="cfg"][data-labels="false"] .fm-fdm-simple-row {
     grid-template-columns: minmax(0, 1fr) 56px;
 }

@@ -2,23 +2,20 @@
     "use strict";
 
     const DOCK_ID = "hide-all-docks";
-    const HIDDEN_CLASS = "fdm-hidden-by-hide-all-dock";
-
-    function allDockShells() {
-        return [...document.querySelectorAll("#mobile-canvas .fdm-dock-shell")];
-    }
+    const HIDDEN_CLASS = "fm-fdm-hidden-by-hide-all-dock";
 
     function mount(container, ctx) {
+        const canvas = ctx.shell.parentElement;
         const button = document.createElement("button");
         button.type = "button";
-        button.className = "fdm-hide-all-docks-button tool secondary";
+        button.className = "fm-fdm-hide-all-docks-button tool secondary";
         button.textContent = "🙈";
         button.title = "Hide all other docks";
         button.setAttribute("aria-label", "Hide all other docks");
         container.append(button);
 
         let hidden = false;
-        let bodyObserver = null;
+        let canvasObserver = null;
 
         function updateButton() {
             button.dataset.mode = hidden ? "restore" : "hide";
@@ -29,20 +26,20 @@
 
         function hideOtherDock(shell) {
             if (!hidden || !shell || shell === ctx.shell) return;
-            if (!shell.classList?.contains("fdm-dock-shell") || !shell.closest("#mobile-canvas")) return;
+            if (!shell.classList?.contains("fm-fdm-dock-shell") || shell.parentElement !== canvas) return;
             shell.classList.add(HIDDEN_CLASS);
         }
 
         function hideAllOthers() {
             hidden = true;
-            for (const shell of allDockShells()) hideOtherDock(shell);
+            for (const shell of canvas.children) hideOtherDock(shell);
             updateButton();
             ctx.requestPosition();
         }
 
         function restoreAll() {
             hidden = false;
-            for (const shell of document.querySelectorAll(`.${HIDDEN_CLASS}`)) {
+            for (const shell of canvas.querySelectorAll(`:scope > .${HIDDEN_CLASS}`)) {
                 shell.classList.remove(HIDDEN_CLASS);
             }
             updateButton();
@@ -50,20 +47,17 @@
         }
 
         function observeNewDocks() {
-            bodyObserver?.disconnect();
-            bodyObserver = new MutationObserver((mutations) => {
+            canvasObserver?.disconnect();
+            canvasObserver = new MutationObserver((mutations) => {
                 if (!hidden) return;
                 for (const mutation of mutations) {
                     for (const node of mutation.addedNodes || []) {
                         if (!(node instanceof Element)) continue;
-                        if (node.matches?.(".fdm-dock-shell")) hideOtherDock(node);
-                        for (const shell of node.querySelectorAll?.(".fdm-dock-shell") || []) {
-                            hideOtherDock(shell);
-                        }
+                        hideOtherDock(node);
                     }
                 }
             });
-            bodyObserver.observe(document.body, { childList: true, subtree: true });
+            canvasObserver.observe(canvas, { childList: true });
         }
 
         button.addEventListener("click", () => {
@@ -75,8 +69,8 @@
         updateButton();
 
         container._fdmHideAllDocksCleanup = () => {
-            bodyObserver?.disconnect();
-            bodyObserver = null;
+            canvasObserver?.disconnect();
+            canvasObserver = null;
             restoreAll();
         };
     }

@@ -42,7 +42,7 @@
         for (const id of explicitIds) {
             const candidate = ctx.getById(id);
             const button = candidate?.tagName === "BUTTON" ? candidate : candidate?.querySelector?.("button");
-            if (button && !button.closest(".fdm-dock-shell")) return button;
+            if (button && !button.closest(".fm-fdm-dock-shell")) return button;
         }
 
         let best = null;
@@ -51,7 +51,7 @@
 
         for (const scope of scopes) {
             for (const button of scope.querySelectorAll?.("button") || []) {
-                if (seen.has(button) || button.closest(".fdm-dock-shell")) continue;
+                if (seen.has(button) || button.closest(".fm-fdm-dock-shell")) continue;
                 seen.add(button);
 
                 const text = normalizeControlText(button);
@@ -79,7 +79,7 @@
     function mount(container, ctx) {
         const button = document.createElement("button");
         button.type = "button";
-        button.className = "fdm-image-action-button fdm-standalone-hiresfix-button";
+        button.className = "fm-fdm-image-action-button fm-fdm-standalone-hiresfix-button";
         button.textContent = "✨";
         button.title = "Run Hires Fix on the current gallery image";
         button.setAttribute("aria-label", button.title);

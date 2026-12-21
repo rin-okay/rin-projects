@@ -50,7 +50,7 @@
 
         for (const id of explicitIds) {
             const button = ctx.getById(id);
-            if (button && button.tagName === "BUTTON" && !button.closest(".fdm-dock-shell")) return button;
+            if (button && button.tagName === "BUTTON" && !button.closest(".fm-fdm-dock-shell")) return button;
         }
 
         let best = null;
@@ -59,7 +59,7 @@
 
         for (const scope of scopes) {
             for (const button of scope.querySelectorAll?.("button") || []) {
-                if (seen.has(button) || button.closest(".fdm-dock-shell")) continue;
+                if (seen.has(button) || button.closest(".fm-fdm-dock-shell")) continue;
                 seen.add(button);
 
                 const text = normalizeControlText(button);
@@ -107,20 +107,20 @@
 
     function mount(container, ctx) {
         const main = document.createElement("div");
-        main.className = "fdm-generate-main";
+        main.className = "fm-fdm-generate-main";
 
         const generate = createButton(
-            "fdm-generate-primary",
+            "fm-fdm-generate-primary",
             "Generate",
             "Generate using the current Forge tab",
         );
         const secondary = createButton(
-            "fdm-generate-secondary",
+            "fm-fdm-generate-secondary",
             "✨️",
             "Run Hires Fix on the current gallery image",
         );
 
-        const skip = createButton("fdm-generate-secondary fdm-generate-skip", "Skip", "Skip the current generation");
+        const skip = createButton("fm-fdm-generate-secondary fm-fdm-generate-skip", "Skip", "Skip the current generation");
         main.append(generate, skip, secondary);
         container.append(main);
 

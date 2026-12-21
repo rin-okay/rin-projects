@@ -161,3 +161,46 @@ test("unchanged job snapshots stay idle, revision changes and resume trigger pul
     assert.equal(calls.at(-1),"/_forge_mobile/state?since=1");
     assert.equal(timers.size,0);
 });
+
+test("mobile Hide / Restore touches only docks on its own canvas", () => {
+    const makeShell = (classes) => ({classList: Object.assign(new Set(classes), {
+        contains(value) { return this.has(value); },
+        remove(value) { this.delete(value); }
+    })});
+    const hidden = "fm-fdm-hidden-by-hide-all-dock";
+    const native = makeShell(["fdm-dock-shell", "fdm-hidden-by-hide-all-dock"]);
+    const toggle = makeShell(["fm-fdm-dock-shell"]);
+    const gallery = makeShell(["fm-fdm-dock-shell"]);
+    const canvas = {
+        children: [toggle, gallery],
+        querySelectorAll: () => canvas.children.filter(shell => shell.classList.has(hidden))
+    };
+    toggle.parentElement = gallery.parentElement = canvas;
+    let click, registration, onMutation;
+    const button = {dataset: {}, setAttribute() {}, addEventListener(type, callback) { click = callback; }};
+    vm.runInNewContext(load("extensions/docker-manager/docks/hide-all-docks/dock.js"), {
+        window: {ForgeMobileDockManager: {registerDock(dock) { registration = dock; }}},
+        document: {createElement: () => button},
+        Element: Object,
+        MutationObserver: class {
+            constructor(callback) { onMutation = callback; }
+            observe(target) { assert.equal(target, canvas); }
+            disconnect() {}
+        }
+    });
+    const container = {append() {}};
+    registration.mount(container, {shell: toggle, requestPosition() {}});
+    click();
+    assert.equal(gallery.classList.has(hidden), true);
+    assert.equal(toggle.classList.has(hidden), false);
+    const opened = makeShell(["fm-fdm-dock-shell"]);
+    opened.parentElement = canvas;
+    canvas.children.push(opened);
+    onMutation([{addedNodes: [opened]}]);
+    assert.equal(opened.classList.has(hidden), true);
+    registration.unmount(container);
+    assert.equal(gallery.classList.has(hidden), false);
+    assert.equal(opened.classList.has(hidden), false);
+    assert.deepEqual([...native.classList], ["fdm-dock-shell", "fdm-hidden-by-hide-all-dock"]);
+    assert.equal(gallery.classList.has("fdm-dock-shell"), false);
+});

@@ -24,7 +24,7 @@
     function mount(container, ctx) {
         const button = document.createElement("button");
         button.type = "button";
-        button.className = "fdm-image-action-button fdm-save-favorite-button";
+        button.className = "fm-fdm-image-action-button fm-fdm-save-favorite-button";
         button.textContent = "💾";
         button.title = "Save current gallery image";
         button.setAttribute("aria-label", "Save current gallery image");

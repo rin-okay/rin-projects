@@ -188,10 +188,10 @@
 
     function createField(labelText, control, className) {
         const field = document.createElement("label");
-        field.className = `fdm-hires-lite-field ${className}`;
+        field.className = `fm-fdm-hires-lite-field ${className}`;
 
         const label = document.createElement("span");
-        label.className = "fdm-hires-lite-label fdm-field-label";
+        label.className = "fm-fdm-hires-lite-label fm-fdm-field-label";
         label.textContent = labelText;
 
         field.append(label, control);
@@ -200,32 +200,32 @@
 
     function mount(container, ctx) {
         const layout = document.createElement("div");
-        layout.className = "fdm-hires-lite-layout";
+        layout.className = "fm-fdm-hires-lite-layout";
 
         const sampler = document.createElement("select");
-        sampler.className = "fdm-hires-lite-select fdm-hires-lite-sampler";
+        sampler.className = "fm-fdm-hires-lite-select fm-fdm-hires-lite-sampler";
         sampler.setAttribute("aria-label", "Hires sampler");
 
         const scheduler = document.createElement("select");
-        scheduler.className = "fdm-hires-lite-select fdm-hires-lite-scheduler";
+        scheduler.className = "fm-fdm-hires-lite-select fm-fdm-hires-lite-scheduler";
         scheduler.setAttribute("aria-label", "Hires scheduler");
 
         const denoiseWrap = document.createElement("div");
-        denoiseWrap.className = "fdm-hires-lite-denoise-control";
+        denoiseWrap.className = "fm-fdm-hires-lite-denoise-control";
         const denoise = document.createElement("input");
         denoise.type = "range";
-        denoise.className = "fdm-hires-lite-range";
+        denoise.className = "fm-fdm-hires-lite-range";
         denoise.setAttribute("aria-label", "Hires denoise strength");
         const denoiseNumber = document.createElement("input");
         denoiseNumber.type = "number";
         denoiseNumber.inputMode = "decimal";
-        denoiseNumber.className = "fdm-hires-lite-number";
+        denoiseNumber.className = "fm-fdm-hires-lite-number";
         denoiseNumber.setAttribute("aria-label", "Hires denoise strength value");
         denoiseWrap.append(denoise, denoiseNumber);
 
-        const samplerField = createField("Sampler", sampler, "fdm-hires-lite-sampler-field");
-        const schedulerField = createField("Scheduler", scheduler, "fdm-hires-lite-scheduler-field");
-        const denoiseField = createField("Denoise", denoiseWrap, "fdm-hires-lite-denoise-field");
+        const samplerField = createField("Sampler", sampler, "fm-fdm-hires-lite-sampler-field");
+        const schedulerField = createField("Scheduler", scheduler, "fm-fdm-hires-lite-scheduler-field");
+        const denoiseField = createField("Denoise", denoiseWrap, "fm-fdm-hires-lite-denoise-field");
 
         layout.append(samplerField, schedulerField, denoiseField);
         container.append(layout);

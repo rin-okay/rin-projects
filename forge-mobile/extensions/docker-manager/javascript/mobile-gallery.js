@@ -151,7 +151,7 @@
     }
 
     function mount(container, ctx, full) {
-        const prefix = full ? "fdm-full-gallery-preview" : "fdm-gallery";
+        const prefix = full ? "fm-fdm-full-gallery-preview" : "fm-fdm-gallery";
         const root = full ? document.createElement("div") : container;
         function make(tag, suffix, title) {
             const el = document.createElement(tag);

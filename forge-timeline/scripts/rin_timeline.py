@@ -11,6 +11,7 @@ from pathlib import Path
 import secrets
 import threading
 import tempfile
+import time
 import traceback
 from contextlib import closing, nullcontext
 from uuid import uuid4
@@ -851,6 +852,83 @@ def forge_panels(data):
         queue_lock.release()
 
 
+# One bounded CPU cache shared by consecutive jobs under Forge's queue lock.
+# Only a continuation can read it. Never retain a model or a CUDA tensor here.
+_TEXT_CACHE = {}
+_TEXT_LIMIT = 32 * 1024 * 1024
+
+
+def sdxl_sizes(model, texts, vector, opts, torch):
+    # Neo SDXL concatenates six 256-wide embeddings after pooled CLIP-G.
+    w,h=texts.width or 1024,texts.height or 1024
+    dims=(h,w,opts.sdxl_crop_top,opts.sdxl_crop_left,h,w)
+    values=[model.embedder(torch.Tensor([v])) for v in dims]
+    return torch.flatten(torch.cat(values)).unsqueeze(0).repeat(vector.shape[0],1).to(vector)
+
+
+class ContinuationText:
+    """Request-local prompt parser adapter. Neo still resolves every schedule."""
+    def __init__(self, model, opts, torch, extras, cache, reuse, stats):
+        self.model,self.opts,self.torch=model,opts,torch
+        self.extras,self.cache,self.reuse,self.stats=extras,cache,reuse,stats
+
+    def get_learned_conditioning(self, texts):
+        model,torch=self.model,self.torch
+        key=(tuple(texts),texts.is_negative_prompt)
+        entry=self.cache.get(key) if self.reuse else None
+        if entry is not None:
+            cross,pooled,device,metadata=entry
+            pooled=pooled.to(device)
+            sizes=sdxl_sizes(model,texts,pooled,self.opts,torch)
+            self.extras.update(metadata)
+            self.stats['hits']+=1
+            return dict(crossattn=cross.to(device),vector=torch.cat([pooled,sizes],dim=1))
+
+        self.stats['encodes']+=1
+        result=model.get_learned_conditioning(texts)
+        if (not isinstance(result,dict) or set(result)!={'crossattn','vector'}
+                or set(self.extras)-{'Emphasis'} or len(self.cache)>=16):
+            return result
+        cross,vector=result['crossattn'],result['vector']
+        if vector.ndim!=2 or vector.shape[1]!=2816 or cross.device!=vector.device:
+            return result
+        size=sum(t.numel()*t.element_size() for t in (cross,vector))
+        used=sum(t.numel()*t.element_size() for item in self.cache.values() for t in item[:2])
+        if size+used>_TEXT_LIMIT:return result
+        # Refuse to cache if the installed Neo uses a different geometry layout.
+        sizes=sdxl_sizes(model,texts,vector,self.opts,torch)
+        if sizes.shape!=vector[:,1280:].shape or not torch.equal(vector[:,1280:],sizes):
+            return result
+        self.cache[key]=(cross.detach().to('cpu',copy=True),vector[:,:1280].detach().to('cpu',copy=True),
+                         vector.device,dict(self.extras))
+        return result
+
+
+def text_adapter(p,model,torch,shared,processing,reuse,stats):
+    import weakref
+    try:
+        if (type(model).__name__!='StableDiffusionXL' or
+                model.get_learned_conditioning.__module__!='backend.diffusion_engine.sdxl'
+                or any(type(script).__name__!='ControlNetForForgeOfficial'
+                       for script in getattr(getattr(p,'scripts',None),'alwayson_scripts',()))):
+            return model
+        opts=shared.opts
+        clip=model.forge_objects.clip.patcher
+        extras=processing.args.dynamic_args.last_extra_generation_params
+        nets=tuple(sorted((name,tuple(tuple(v.items) for v in values)) for name,values in p.extra_network_data.items()))
+        if any(name!='lora' for name,_ in nets):return model
+        signature=(weakref.ref(model),weakref.ref(clip),clip.patches_uuid,model.current_lora_hash,nets,
+                   opts.CLIP_stop_at_last_layers,opts.emphasis,opts.comma_padding_backtrack,
+                   opts.sdxl_zero_neg,opts.sdxl_crop_left,opts.sdxl_crop_top)
+        if signature!=_TEXT_CACHE.get('signature'):
+            _TEXT_CACHE.clear()
+            _TEXT_CACHE.update(signature=signature,entries={})
+        return ContinuationText(model,opts,torch,extras,_TEXT_CACHE['entries'],reuse,stats)
+    except (AttributeError,TypeError,ValueError):
+        # Unsupported model/Neo version: preserve the native encoding path.
+        return model
+
+
 def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
     import torch
     from modules import processing, shared, sd_samplers, images
@@ -861,8 +939,63 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
 
     parts=[(route,c['cfg_scale']),*((route or {}).get('parts',[]))]
 
+    phases={}
+    stats=dict(hits=0,encodes=0)
+    continuation=bool(parent or (route and route.get('source')))
+    memory={}
+    def mark(name):
+        nonlocal last
+        now=time.perf_counter()
+        phases[name]=round((now-last)*1000)
+        last=now
+        if continuation and getattr(torch,'cuda',None) and torch.cuda.is_available():
+            try:
+                device=shared.device
+                if device.type=='cuda':
+                    memory[name]=torch.cuda.mem_get_info(device)[0]//1048576
+            except (RuntimeError,AttributeError,TypeError):
+                pass
+
+    def report_phases():
+        if continuation:
+            print('[Timeline] continuation',c['width'],'x',c['height'],
+                  'upscaler',route.get('upscaler') if route else None,
+                  'text',stats,'ms',phases,'free MiB',memory,flush=True)
+
     class Request(processing.StableDiffusionProcessingTxt2Img):
+        def get_conds_with_caching(self,function,*args,**kwargs):
+            if (forge_job or getattr(function,'__module__','')!='modules.prompt_parser' or
+                    function.__name__ not in ('get_learned_conditioning','get_multicond_learned_conditioning')):
+                return super().get_conds_with_caching(function,*args,**kwargs)
+            def parse(model,*a,**kw):
+                adapter=text_adapter(self,model,torch,shared,processing,continuation,stats)
+                return function(adapter,*a,**kw)
+            return super().get_conds_with_caching(parse,*args,**kwargs)
+
+        def close(self):
+            # Neo's sampler and CFG wrapper refer to each other and to this
+            # request. Drop conditioning and request references on every exit.
+            sampler=getattr(self,'sampler',None)
+            if sampler is not None:
+                sampler.sampler_extra_args=None
+                sampler.p=None
+                wrapper=getattr(sampler,'model_wrap_cfg',None)
+                if wrapper is not None:
+                    wrapper.p=None
+                    wrapper.sampler=None
+            if getattr(self,'timeline_control',None):
+                script,_=self.timeline_control
+                script.current_params={}
+                # These two tracking closures otherwise retain each other,
+                # the input pixels and any traceback from failed preparation.
+                script.__dict__.pop('process',None)
+                script.__dict__.pop('timeline_process_error',None)
+                self.scripts.__dict__.pop('process',None)
+                self.timeline_control=None
+            super().close()
+
         def setup_conds(self, *args, **kwargs):
+            mark("setup")
             original=self.cfg_scale
             try:
                 if original==1:
@@ -870,6 +1003,7 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
                 return super().setup_conds(*args, **kwargs)
             finally:
                 self.cfg_scale=original
+                mark("conditioning")
 
         def sample(self, conditioning, unconditional_conditioning, **unused):
             sd = self.sd_model
@@ -895,6 +1029,10 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
                 source=torch.nn.functional.interpolate(base['x'].to(initial),size=initial.shape[-2:],**latent_upscale_options(shared,route['upscaler']))
             elif base or (route and route['image']):
                 source=source_latent(route,c,sd,initial,processing,shared)
+                # Match Neo's pixel hires transition after VAE encoding.
+                from modules import devices
+                devices.torch_gc()
+            mark("source")
             gate=None
             if getattr(self,'timeline_control',None):
                 original_control=getattr(sd.forge_objects.unet,'controlnet_linked_list',None)
@@ -909,8 +1047,10 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
                     window=control_window(route['control'],c['steps'])
                 if getattr(self,'modified_noise',None) is not None:
                     initial,self.modified_noise=self.modified_noise,None
+            mark("adapters")
             @torch.no_grad()
             def segment(model, x, sigmas, extra_args=None, callback=None, disable=None, eta=1., s_noise=1.):
+                mark("sampler_prepare")
                 schedule = sigmas.detach().cpu().clone()
                 if len(schedule) != c['steps']+1:
                     raise ValueError('Unexpected sigma schedule length')
@@ -930,9 +1070,10 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
                         break
                     extra_args=dict(extra_args or {},cond_scale=cfg)
                     active_seed=restore_noise(rng,previous,part)
+                    step_count=0
                     def noise(a,b):
                         sample=self.rng.next()
-                        return sample*cap if cap<1 and step.count==len(path)-1 else sample
+                        return sample*cap if cap<1 and step_count==len(path)-1 else sample
                     strength=part['strength'] if part else 1
                     points=part['points'] if part else list(range(offset,stop+1))
                     def value(pos):
@@ -969,11 +1110,11 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
                     def report(d):callback(dict(d,i=d['i']+offset))
                     def advance(i):progress(offset+i)
                     def step(m,*args,**kwargs):
-                        if gate is not None:gate_control(gate,window,points[step.count])
-                        m.step=offset+step.count
-                        step.count+=1
+                        nonlocal step_count
+                        if gate is not None:gate_control(gate,window,points[step_count])
+                        m.step=offset+step_count
+                        step_count+=1
                         return native(m,*args,**kwargs)
-                    step.count=0
                     count,latent,preview=walk(step,model,x,path,0,len(path)-1,extra_args,report,
                             noise if c['sampler_name']=='Euler a' else None,pause,advance,eta,s_noise)
                     end=offset+count
@@ -997,6 +1138,7 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
             finally:
                 if gate is not None:gate.timestep_range=None
                 self.sampler.func = native
+                mark("sampling")
 
     with (nullcontext() if forge_job else queue_lock):
         if not forge_job:shared.state.begin(job='Timeline')
@@ -1008,9 +1150,16 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
                     attach_panels(p,route.get('panels') or dict(scripts={}),route.get('control'))
                 p.outpath_samples = shared.opts.outdir_txt2img_samples
                 p.outpath_grids = shared.opts.outdir_txt2img_grids
-                import time
-                started=time.perf_counter()
-                output = processing.process_images(p)
+                started=last=time.perf_counter()
+                if not continuation and not forge_job:_TEXT_CACHE.clear()
+                try:
+                    output = processing.process_images(p)
+                    mark('decode_post')
+                except Exception:
+                    mark('failed')
+                    raise
+                finally:
+                    report_phases()
                 result['processing_ms']=round((time.perf_counter()-started)*1000,2)
                 if 'x' not in result or not output.images or shared.state.interrupted:
                     raise RuntimeError('Forge interrupted sampling or returned no image')

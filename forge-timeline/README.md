@@ -20,7 +20,7 @@ During an active run, gallery navigation is browse-only until paused. Existing m
 independent; individual gallery removal does not delete them. New still keeps
 the previous gallery visible until the first preview of the new seed arrives.
 Older gallery entries without a saved snapshot, or images whose Forge latent
-has expired, are image-only and cannot restore a timeline. Browser uses the whole workspace. The Tags button folds the prompt action chips to enlarge the editor and remembers its setting. On touch devices the focused prompt takes the available viewport until Done.
+has expired, are image-only and cannot restore a timeline. Browser uses the whole workspace. The Tags button folds the prompt action chips to enlarge the editor and remembers its setting. On touch devices the prompt takes the available viewport only when the on-screen keyboard actually reduces it; dismissing the keyboard restores the dock even if the prompt is still focused.
 
 **Phone saving — fixed (user confirmed).** Preview and lightbox continue to use the original metadata-bearing WebP.
 

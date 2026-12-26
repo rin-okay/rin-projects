@@ -51,6 +51,32 @@ function testWorkflow(text=testSample){
 }
 ;(async()=>{
  if(masterText('positive')||stages.length!==1||config.img2imgImage||viewerSamples.length)throw Error('Demo content at startup')
+ // Simulate iOS focus without keyboard, delayed opening, dismissal without
+ // blur, browser chrome, pinch zoom and a browser resizing both viewports.
+ const baseline={width:0,height:0}
+ const keyboard=(props={})=>detectPromptKeyboard(baseline,{width:390,height:740,visualHeight:740,scale:1,touch:true,focused:true,...props})
+ if(keyboard({focused:false})||keyboard()||keyboard({visualHeight:680}))throw Error('False keyboard mode from focus or browser chrome')
+ if(!keyboard({visualHeight:435})||keyboard())throw Error('Keyboard open/close without blur')
+ if(keyboard({visualHeight:370,scale:2}))throw Error('Page pinch triggered keyboard mode')
+ if(!keyboard({height:430,visualHeight:430})||keyboard())throw Error('Layout viewport keyboard detection')
+ if(keyboard({visualHeight:430,touch:false})||keyboard({visualHeight:430,focused:false}))throw Error('Non-prompt or desktop keyboard mode')
+ if(keyboard({width:740,height:390,visualHeight:390}))throw Error('Rotation caused fake keyboard')
+ if(!keyboard({width:740,height:390,visualHeight:220}))throw Error('Landscape keyboard not recognized')
+ // Actual UI toggle path, with the prompt remaining focused after dismissing.
+ const savedToggle=document.body.classList.toggle,savedActive=document.activeElement
+ const viewportBefore=window.visualViewport,previousWidth=innerWidth,previousHeight=innerHeight
+ let promptEditing=false
+ document.body.classList.toggle=(name,value)=>{if(name==='prompt-editing')promptEditing=value}
+ document.activeElement=$('#masterPrompt');window.visualViewport={height:740,width:390,scale:1,offsetTop:0,offsetLeft:0}
+ updateViewport()
+ if(promptEditing)throw Error('Prompt focus alone hid the dock')
+ window.visualViewport.height=430;updateViewport()
+ if(!promptEditing)throw Error('Visible keyboard failed to hide the dock')
+ window.visualViewport.height=740;updateViewport()
+ if(promptEditing)throw Error('Dismissed keyboard left the dock hidden')
+ document.activeElement=savedActive;window.visualViewport=viewportBefore;innerWidth=previousWidth;innerHeight=previousHeight
+ document.body.classList.toggle=savedToggle;updateViewport()
+ console.log('Prompt keyboard detection: focus, real viewport occlusion, stale focus, zoom and rotation passed')
  const original='[tree:0.2] <lora:off:0> <lora:split:0:0.7> <hypernet:demo:0.5> <cfg:9,0.2:6> <reset:0.4:0.2>'
  importMeta(original+'\\nNegative prompt: [fog::0.3]\\nSteps: 21, Sampler: Euler a, CFG scale: 6.5, Seed: 123, Size: 736x432')
  const manifest=await buildWorkflow(), parts=manifest.ops.filter(op=>op.type==='segment')

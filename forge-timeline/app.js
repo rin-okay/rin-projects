@@ -1765,11 +1765,28 @@ document.addEventListener('keydown',e=>{
  if(!items.length){e.preventDefault();popoutFocus(card);return}
  if(index<0||(e.shiftKey&&index===0)||(!e.shiftKey&&index===items.length-1)){e.preventDefault();popoutFocus(items[e.shiftKey?items.length-1:0])}
 },true);
+// Focus alone does not prove that iOS actually displayed its keyboard.
+// Compare the visible viewport against its last unobstructed height; also
+// support browsers where both innerHeight and visualViewport shrink.
+const promptViewportBaseline={width:0,height:0}
+function detectPromptKeyboard(baseline,{width,height,visualHeight,scale=1,focused=false,touch=false}){
+ const visible=visualHeight>0?visualHeight*(scale>0?scale:1):height
+ const full=Math.max(height,visible)
+ const changedWidth=!baseline.width||Math.abs(width-baseline.width)>Math.max(24,baseline.width*.1)
+ if(changedWidth){baseline.width=width;baseline.height=full}
+ else if(!focused&&(!touch||height-visible<120)){baseline.height=full}
+ else baseline.height=Math.max(baseline.height,full)
+ // Safari's browser bars can change the visible height without a keyboard.
+ // Normalize pinch zoom out of the comparison and require substantial occlusion.
+ const threshold=Math.max(120,Math.min(180,baseline.height*.18))
+ return !!(focused&&touch&&baseline.height-visible>=threshold)
+}
 function updateViewport(){
  const v=window.visualViewport,root=document.documentElement
- const editing=document.activeElement===$('#masterPrompt')&&matchMedia('(pointer: coarse)').matches
+ const focused=document.activeElement===$('#masterPrompt')&&appView==='generate'&&!$('#promptDeck').hidden&&!activePopout
+ const editing=detectPromptKeyboard(promptViewportBaseline,{width:innerWidth,height:innerHeight,visualHeight:v?.height,scale:v?.scale,focused,touch:matchMedia('(pointer: coarse)').matches})
  document.body.classList.toggle('prompt-editing',editing)
- const measure=v?.height>0&&(editing||v.scale===1)
+ const measure=v?.height>0&&(editing||Math.abs((v.scale||1)-1)<.02)
  for(const [key,n] of Object.entries({h:measure?v.height:innerHeight,top:measure?v.offsetTop:0,w:editing&&measure?v.width:innerWidth,left:editing&&measure?v.offsetLeft:0}))
   root.style.setProperty('--viewport-'+key,Math.max(0,n)+'px')
  requestAnimationFrame(()=>{
@@ -1795,11 +1812,22 @@ function setPromptButtonsCollapsed(collapsed,save=true){
 $('#promptGroupsToggle').onpointerdown=e=>{if(document.activeElement===$('#masterPrompt'))e.preventDefault()}
 $('#promptGroupsToggle').onclick=()=>setPromptButtonsCollapsed(!$('#promptGroups').hidden)
 setPromptButtonsCollapsed(!!uiSettings.promptButtonsCollapsed,false)
+// iOS can deliver the focus event before its keyboard/viewport animation,
+// or fail to send a resize notification on dismissal. Recheck briefly after
+// genuine prompt interactions without forcing blur/refocus or moving the caret.
+let promptViewportTimers=[]
+function recheckPromptViewport(){
+ updateViewport()
+ promptViewportTimers.forEach(clearTimeout)
+ promptViewportTimers=[120,320,650].map(ms=>setTimeout(updateViewport,ms))
+}
 $('#keyboardDone').onpointerdown=e=>e.preventDefault()
-$('#keyboardDone').onclick=()=>$('#masterPrompt').blur()
-$('#masterPrompt').addEventListener('focus',updateViewport)
-$('#masterPrompt').addEventListener('blur',()=>queueMicrotask(updateViewport))
-window.addEventListener('pageshow',updateViewport)
+$('#keyboardDone').onclick=()=>{$('#masterPrompt').blur();recheckPromptViewport()}
+$('#masterPrompt').addEventListener('focus',recheckPromptViewport)
+$('#masterPrompt').addEventListener('pointerup',recheckPromptViewport)
+$('#masterPrompt').addEventListener('blur',()=>queueMicrotask(recheckPromptViewport))
+window.addEventListener('pageshow',recheckPromptViewport)
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)recheckPromptViewport()})
 new ResizeObserver(updateViewport).observe($('#editorScroll'))
 new ResizeObserver(updateViewport).observe($('.promptgroups'))
 let swipe=null

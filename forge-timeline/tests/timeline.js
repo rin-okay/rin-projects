@@ -152,7 +152,9 @@ function testWorkflow(text=testSample){
  if(!gallery.some(g=>g.spec.record===base&&g.spec.render)||!viewerSamples.some(g=>g.file===base))throw Error('Base gallery before paused hires')
  const snapshot=takeSnapshot()
  loadTabState({id:branchID,name:branchName,state:snapshot})
- await run()
+ const queuedStages=stages.length
+ await hiresNow()
+ if(stages.length!==queuedStages)throw Error('Queued hires should not duplicate')
  if(paused||cursor!==plan.length||!jobs.slice(jobStart).some(j=>j.route.sourceId===base))throw Error('Resume must enter hires')
  if(gallery.filter(g=>g.spec.record===base&&!g.spec.decoded).length!==1||gallery[0].spec.record!==config._live.id)throw Error('Base preserved and hires newest')
  $('#pauseBeforeHiresOption').onchange({target:{checked:false}})
@@ -205,6 +207,23 @@ function testWorkflow(text=testSample){
  await hiresNow()
  if(jobs.length!==beforeHires+1||jobs.at(-1).route.sourceId!==completed||activeStage!==1)throw Error('One tap hires')
  if(gallery.filter(g=>g.spec.record===completed&&!g.spec.decoded).length!==1||gallery[0].spec.record!==config._live.id)throw Error('One tap hires preserves base')
+ // Repeated Hiresfix uses the preceding output as its source and preserves
+ // the completed pass settings, records, seed, checkpoints and gallery.
+ const firstHires=config._live.id,firstHiresSettings=JSON.stringify(stages[1]),firstHiresStep=activeStep
+ const draft=hiresDraft()
+ if($('#hiresNow').disabled||!canEditHires()||draft===stages[1]||draft.steps!==stages[1].steps)throw Error('Repeated hires availability')
+ draft.steps=7;draft.cfg=4;draft.strength=.2
+ const previousJobs=jobs.length,previousGallery=gallery.length,seedBefore=config.seed,checkpointBefore=tabCheckpoints().length
+ await hiresNow()
+ if(stages.length!==3||activeStage!==2||activeStep!==firstHiresStep+7||jobs.length!==previousJobs+1)throw Error('Repeated hires pass')
+ if(jobs.at(-1).route.sourceId!==firstHires||jobs.at(-1).parent!==null||jobs.at(-1).config.cfg_scale!==4||jobs.at(-1).route.strength!==.2||jobs.at(-1).config.width!==Math.round(records.find(r=>r.id===firstHires).width*draft.scale/8)*8)throw Error('Repeated hires source/settings')
+ if(JSON.stringify(stages[1])!==firstHiresSettings||config.seed!==seedBefore||tabCheckpoints().length!==checkpointBefore)throw Error('Repeated hires modified history')
+ if(gallery.length!==previousGallery+1||gallery[0].spec.record!==config._live.id||gallery[1].spec.record!==firstHires||$('#hiresNow').disabled)throw Error('Repeated hires gallery')
+ const secondHires=config._live.id,limit=nextHiresScaleLimit(),thirdDraft=hiresDraft()
+ if(thirdDraft.scale>limit||thirdDraft.steps!==7)throw Error('Safe next hires settings')
+ await hiresNow()
+ if(activeStage!==3||jobs.at(-1).route.sourceId!==secondHires||jobs.at(-1).config.width>2048||jobs.at(-1).config.height>2048||gallery[1].spec.record!==secondHires)throw Error('Third hires pass')
+ console.log('Repeated Hiresfix chaining, editable settings, history, gallery and dimension limits passed')
  for(let i=0;i<12;i++)saveCheckpoint('item '+i)
  archiveCurrent()
  if(archive.length!==10||archive[0].name!=='item 11')throw Error('FIFO archive')

@@ -390,9 +390,9 @@ function promptEndpoint(v,token){
  let base=promptEvalCount(0);
  return v<=base?v/base:1+(v-base)/promptEvalCount(1);
 }
-function promptRawBoundary(p,st){let si=st===stages[0]?0:1,n=promptEvalCount(si),t=Number(p.when);return String(p.whenToken).includes('.')?(t-si)*n:t-(si?promptEvalCount(0):0)}
+function promptRawBoundary(p,st){let si=st===stages[0]?0:1,n=st.steps*promptEvalMultiplier(),t=Number(p.when);return String(p.whenToken).includes('.')?(t-si)*n:t-(si?promptEvalCount(0):0)}
 function promptBoundary(p,st){
- let si=st===stages[0]?0:1,n=promptEvalCount(si),m=promptEvalMultiplier(),raw=promptRawBoundary(p,st);
+ let si=st===stages[0]?0:1,n=st.steps*promptEvalMultiplier(),m=promptEvalMultiplier(),raw=promptRawBoundary(p,st);
  let k=Math.trunc(raw+1e-9);
  // Neo clamps the compiled schedule to the original pass and the reset
  // extension extends its last conditioning state, not the transition times.
@@ -403,7 +403,7 @@ function promptBoundary(p,st){
 function promptTokenForStep(step,si=0){
  let m=promptEvalMultiplier(),n=promptStage(si).steps;
  step=Math.max(0,Math.round(step));
- if(step===0)return si+'.0';
+ if(step===0)return (si?1:0)+'.0';
  if(step>n||step===1&&m===1)return null;
  return String((si?promptEvalCount(0):0)+(step*m-1));
 }
@@ -860,15 +860,31 @@ function cfgTagDialog(t,part=0){tagTextDialog(t,'CFG schedule',v=>{let q=cfgSour
   document.querySelectorAll('[data-cfg-value],[data-cfg-end]').forEach(el=>el.onchange=()=>{let vals=[...document.querySelectorAll('[data-cfg-value]')],ends=[...document.querySelectorAll('[data-cfg-end]')];$('#pText').value='<'+q.kind+':'+vals.map((v,i)=>v.value+(ends[i].value.trim()?','+ends[i].value.trim():'')).join(':')+'>'});}
  $('#pText').oninput=render;render();
 }
-function canEditHires(){return !running&&activeStage===0}
+function canToggleHires(){return !liveLock&&!running&&activeStage===0}
+function canEditHires(){return !liveLock&&!running&&(activeStage===0||config._live?.sigma===0)}
+function canHiresNow(){return !liveLock&&!running&&!decodingNow&&config._live?.sigma===0}
+function nextHiresScaleLimit(){
+ const pass=plan.findLast(e=>e.stage===activeStage)
+ const size=Math.max(config._live?.width||pass?.width||config.width,config._live?.height||pass?.height||config.height)
+ return Math.max(1,Math.min(8,Math.floor(2048/size*10)/10))
+}
+function repeatedHiresDraft(){
+ const previous=stages.at(-1)
+ if(!config.nextHires||config.nextHires.from!==previous.id){
+  config.nextHires={from:previous.id,steps:previous.steps,cfg:previous.cfg,strength:previous.strength,
+   scale:Math.min(previous.scale,nextHiresScaleLimit()),upscaler:previous.upscaler||'Latent'}
+ }
+ return config.nextHires
+}
 function hiresDraft(){
+ if(activeStage>0)return stages[activeStage+1]||repeatedHiresDraft();
  if(stages.length>1)return stages[1];
  if(!config.disabledHires?.length){let hs=stage('Hiresfix',24,5,.25,1.5);hs.upscaler='Latent';config.disabledHires=[hs]}
  return config.disabledHires[0];
 }
 function terminalRender(st){return st.nodes.find(n=>n.type==='render'&&n.clock==='scheduler'&&n.at===st.steps)}
 function setHiresEnabled(enabled){
- if(!canEditHires()||enabled===(stages.length>1))return false;
+ if(!canToggleHires()||enabled===(stages.length>1))return false;
  let base=stages[0];
  if(enabled){
   hiresDraft();let passes=config.disabledHires;delete config.disabledHires;
@@ -979,15 +995,16 @@ function sliderMarkup(kind,key,label,value,min,max,step,locked){
 }
 function bindSliderReadout(el){if(el.type==='range')el.oninput=()=>{let output=el.closest('label')?.querySelector('output');if(output)output.textContent=el.value}}
 function renderHiresSettings(){
- let enabled=stages.length>1,st=hiresDraft(),locked=!canEditHires(),checkbox=$('#hiresEnabled');checkbox.checked=enabled;checkbox.disabled=locked;
- $('#hiresSummary').textContent=st.scale+'× · '+st.steps+' steps'+(enabled?'':' · Off');
- let fields=[['scale','Upscale','number','0.1',1,8],['strength','Denoising strength','number','0.05',.01,1],['steps','Steps','range','1',1,300],['cfg','CFG','range','0.1',0,30],['upscaler','Upscaler','text']];
+ let enabled=stages.length>1,st=hiresDraft(),locked=!canEditHires(),checkbox=$('#hiresEnabled'),draft=st===config.nextHires;
+ checkbox.checked=enabled;checkbox.disabled=!canToggleHires();
+ $('#hiresSummary').textContent=(draft?'Next: ':'')+st.scale+'× · '+st.steps+' steps'+(enabled?'':' · Off');
+ let fields=[['scale','Upscale','number','0.1',1,draft?nextHiresScaleLimit():8],['strength','Denoising strength','number','0.05',.01,1],['steps','Steps','range','1',1,300],['cfg','CFG','range','0.1',0,30],['upscaler','Upscaler','text']];
  $('#hiresFields').innerHTML=fields.map(([k,label,type,step,min,max])=>type==='range'?sliderMarkup('hires',k,label,st[k],min,max,step,locked):'<label '+(k==='upscaler'?'class="wide"':'')+'>'+label+'<input data-hires="'+k+'" type="'+type+'" '+(type==='number'?'step="'+step+'" min="'+min+'" max="'+max+'"':'')+' value="'+esc(st[k]??'Latent')+'" '+(locked?'disabled':'')+'></label>').join('');
  $('#hiresFields').querySelectorAll('[data-hires]').forEach(el=>{bindSliderReadout(el);el.onchange=()=>{
   let k=el.dataset.hires,old=st.steps,field=fields.find(f=>f[0]===k);
   st[k]=el.type==='number'||el.type==='range'?clamp(number(el.value,st[k]),el.type==='range'?Number(el.min):field[4],el.type==='range'?Number(el.max):field[5]):el.value;
-  if(k==='steps'){st.steps=Math.round(st.steps);for(let n of st.nodes){if(n.type==='render'&&n.at===old)n.at=st.steps;else if(n.clock==='scheduler')n.at=clamp(n.at,0,st.steps)}}
-  if(enabled)syncTagNodes();recompileFuture();scheduleWorkspaceSave()
+  if(k==='steps'){st.steps=Math.round(st.steps);for(let n of st.nodes||[]){if(n.type==='render'&&n.at===old)n.at=st.steps;else if(n.clock==='scheduler')n.at=clamp(n.at,0,st.steps)}}
+  if(draft){renderHiresSettings();scheduleWorkspaceSave()}else{if(enabled)syncTagNodes();recompileFuture();scheduleWorkspaceSave()}
  }});
 }
 function configUI(){
@@ -1008,9 +1025,9 @@ function stateAt(){
 function uiState(){syncImg2imgLocks();syncViewerLocks();let e=stateAt();$('#stepMetric').textContent=activeStep+' / '+total;$('#sigmaMetric').textContent=(running?e.to:(config._live?.sigma??e.to)).toFixed(2);$('#cfgMetric').textContent=(running?reportedCfg:null)??liveCfg??cfgEvents(stages[activeStage],plan.filter(x=>x.type==='step'&&x.stage===activeStage).length)[0]?.value??stages[activeStage].cfg;$('#progressBar').style.width=(total?activeStep/total*100:0)+'%';let finished=cursor>=plan.length&&plan.length;$('#stateTitle').textContent=pauseRequested?'Pausing':running?'Generating':paused?'Paused':finished?'Complete':'Ready';for(let b of [$('#runBtn'),$('#collapsedRunBtn')]){b.textContent=remoteSubmitting?'Sending…':pauseRequested?'Pausing…':running?'Pause':'Resume';b.disabled=remoteSubmitting||pauseRequested||decodingNow||(!running&&!!finished);b.classList.toggle('is-running',running);b.classList.toggle('is-pending',pauseRequested);b.title=running?'Pause after the current step completes.':paused?'Resume from the current step.':'Start the generation.';}$('#lastCheckpointBtn').disabled=running||!tabCheckpoints().length;$('#addBtn').disabled=running;
  $('#newBtn').disabled=running||decodingNow
  $('#extendBtn').disabled=running||decodingNow||config._live?.sigma!==0||!finished
- $('#hiresNow').disabled=running||decodingNow||activeStage!==0||config._live?.sigma!==0
+ $('#hiresNow').disabled=!canHiresNow()
  $('#seedDisplay').textContent='Seed '+config.seed
- $('#hiresEnabled').disabled=!canEditHires();$('#hiresFields').querySelectorAll('input').forEach(el=>el.disabled=!canEditHires());$('#renderBtn').disabled=running||decodingNow||!config._live;$('#previewBtn').disabled=running||decodingNow;$('#resetBtn').disabled=running||decodingNow;$('#importBtn').disabled=running;$('#checkpointBtn').disabled=running||!config._live;updateActiveTabLabel();updateDockControls();scheduleWorkspaceSave()}
+ $('#hiresEnabled').disabled=!canToggleHires();$('#hiresFields').querySelectorAll('input').forEach(el=>el.disabled=!canEditHires());$('#renderBtn').disabled=running||decodingNow||!config._live;$('#previewBtn').disabled=running||decodingNow;$('#resetBtn').disabled=running||decodingNow;$('#importBtn').disabled=running;$('#checkpointBtn').disabled=running||!config._live;updateActiveTabLabel();updateDockControls();scheduleWorkspaceSave()}
 function draw(){compile();renderTimeline();renderPackages();configUI();uiState();renderSaves();if(workspaceReady){syncActiveTab();renderWorkspaceTabs();scheduleWorkspaceSave()}}
 let sourcePreviewCache=new Map(),paintRevision=0,paintedPreviewBranch=null,paintedPreviewSpec=null;
 function previewMatchesSnapshot(snap){return !!snap.config._live&&paintedPreviewSpec?.record===snap.config._live.id&&paintedPreviewBranch===snap.branchID}
@@ -1364,8 +1381,21 @@ async function startNew(){
  return run()
 }
 async function hiresNow(){
- if(liveLock||decodingNow||activeStage!==0||config._live?.sigma!==0)return
- if(stages.length===1)setHiresEnabled(true)
+ if(!canHiresNow())return
+ // Resume a queued hires pass instead of adding a duplicate. Otherwise use
+ // the latest completed image as the source of a fresh independent pass.
+ if(!plan.slice(cursor).some(e=>e.type==='hires')){
+  if(stages.length===1)setHiresEnabled(true)
+  else{
+   const draft=repeatedHiresDraft(),hs=stage('Hiresfix '+stages.length,draft.steps,draft.cfg,draft.strength,draft.scale)
+   hs.upscaler=draft.upscaler
+   const width=Math.round(config._live.width*hs.scale/8)*8,height=Math.round(config._live.height*hs.scale/8)*8
+   if(width>2048||height>2048)return failLive(Error('Hiresfix exceeds 2048 pixels. Reduce the next pass upscale in Params.'))
+   hs.nodes.push({id:uid(),type:'render',clock:'scheduler',at:hs.steps})
+   stages.push(hs);delete config.nextHires
+   recompileFuture();scheduleWorkspaceSave()
+  }
+ }
  if(cursor>=plan.length)return
  paused=true
  return run(true)

@@ -12,6 +12,42 @@ C=dict(prompt='glass',negative_prompt='',steps=30,width=864,height=488,cfg_scale
 
 
 class Tests(unittest.TestCase):
+    def test_persistent_img_input(self):
+        import base64, hashlib, io, tempfile
+        from unittest.mock import patch
+        from PIL import Image
+        buf=io.BytesIO()
+        Image.new('RGB',(500,300),'red').save(buf,'PNG')
+        data=buf.getvalue()
+        key=hashlib.sha256(data).hexdigest()
+        encoded=base64.b64encode(data).decode()
+        with tempfile.TemporaryDirectory() as tmp,patch.dict(api['img_input'].__globals__,IMG_DIR=Path(tmp)):
+            save=api['img_input_metadata']
+            ref=save(dict(image=encoded,resize='fit'),None)
+            self.assertEqual(ref,dict(key=key,resize='fit'))
+            info=api['input_infotext']('orchid\nSteps: 21, Denoising strength: 0.5',ref)
+            self.assertIn('Timeline Img2img: '+key+', Timeline Resize: fit',info)
+            exif=Image.Exif()
+            exif[0x010e]=info
+            output=io.BytesIO()
+            Image.new('RGB',(16,16)).save(output,'WEBP',exif=exif)
+            result=api['image_metadata'](output.getvalue(),lambda im:(im.getexif()[0x010e],{}))
+            self.assertEqual(result['metadata'],info)
+            self.assertEqual(save(dict(image=encoded,resize='fit'),None),ref)
+            self.assertEqual(len(list(Path(tmp).iterdir())),1)
+            self.assertEqual(save({},dict(img_input=ref)),ref)
+            self.assertEqual(save(dict(source=dict(img_input=ref)),None),ref)
+            self.assertIsNone(save({},None))
+            preview=api['Sessions']().command(dict(action='imgInput',key=key))
+            self.assertEqual(preview['width'],500)
+            self.assertEqual(Image.open(io.BytesIO(base64.b64decode(preview['preview']))).width,256)
+            route=api['route_options'](dict(route=dict(points=[0,1],imageKey=key)),C,None)
+            self.assertEqual(route['image'],encoded)
+            for bad in ('../file','0'*64):
+                with self.assertRaises(ValueError):api['img_input'](bad)
+            (Path(tmp)/(key+'.img')).write_bytes(b'corrupt')
+            with self.assertRaisesRegex(ValueError,'hash check'):api['img_input'](key)
+
     def test_image_metadata(self):
         import io
         from PIL import Image, PngImagePlugin

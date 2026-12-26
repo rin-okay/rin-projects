@@ -667,3 +667,9 @@ html{scrollbar-color:#5d3b62 var(--bg-soft)}
 
 .generation-dock .gallery-thumb{position:relative}
 .gallery-cp-mark{position:absolute;bottom:1px;right:2px;color:#f2cf82;font-size:12px;line-height:1;text-shadow:0 1px 3px #000,0 0 3px #000;pointer-events:none}
+
+#importInputs{display:grid;gap:6px}
+.import-reference,.import-source-option{display:flex;align-items:center;gap:10px;font-size:14px}
+.import-reference img{width:56px;height:56px;object-fit:contain;background:var(--bg-soft);border-radius:6px}
+.import-source-option input[type=checkbox]{width:22px;height:22px;margin:0;accent-color:var(--accent)}
+#importInputs small{color:var(--muted)}

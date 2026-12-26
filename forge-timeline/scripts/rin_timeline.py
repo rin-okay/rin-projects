@@ -151,6 +151,9 @@ def route_options(d, c, parent):
         if value is not None and (type(value)!=int or not 0<=value<=4294967295):
             raise ValueError('Invalid scheduled noise seed')
     image=route.get('image')
+    if 'imageKey' in route:
+        if image or parent:raise ValueError('Unexpected additional img2img source')
+        image=base64.b64encode(saved_img_bytes(route['imageKey'])).decode('ascii')
     if image and (parent or not isinstance(image,str) or len(image)>12000000):
         raise ValueError('Invalid initial image')
     total=route.get('total',c['steps'])
@@ -375,23 +378,70 @@ def control_image(data):
     except (OSError,Image.DecompressionBombError) as exc:
         raise ValueError('Choose a PNG, JPEG or WebP control image') from exc
     data=out.getvalue()
+    return dict(key=store_input(CONTROL_DIR,data,'.png'))
+
+
+IMG_DIR = Path.home()/'.rin-forge-timeline'/'img2img'
+
+
+def store_input(folder,data,suffix):
     key=hashlib.sha256(data).hexdigest()
     tmp_path=None
     try:
-        CONTROL_DIR.mkdir(parents=True,exist_ok=True)
-        target=CONTROL_DIR/(key+'.png')
+        folder.mkdir(parents=True,exist_ok=True)
+        target=folder/(key+suffix)
         if not target.is_file():
-            with tempfile.NamedTemporaryFile(dir=CONTROL_DIR,delete=False) as tmp:
+            with tempfile.NamedTemporaryFile(dir=folder,delete=False) as tmp:
                 tmp_path=Path(tmp.name)
                 tmp.write(data)
             os.replace(tmp_path,target)
     except OSError as exc:
-        raise ValueError('Could not save ControlNet reference on the Forge PC: '+str(exc)) from exc
+        raise ValueError('Could not save input image on the Forge PC: '+str(exc)) from exc
     finally:
         if tmp_path:
             try:tmp_path.unlink(missing_ok=True)
             except OSError:pass
-    return dict(key=key)
+    return key
+
+
+def saved_img_bytes(key):
+    if not isinstance(key,str) or not re.fullmatch('[a-f0-9]{64}',key):
+        raise ValueError('Invalid img2img input key')
+    try:
+        data=(IMG_DIR/(key+'.img')).read_bytes()
+    except OSError as exc:
+        raise ValueError('Saved img2img input is missing on this Forge PC.') from exc
+    if hashlib.sha256(data).hexdigest()!=key:
+        raise ValueError('Saved img2img input failed its hash check.')
+    return data
+
+
+def img_input(key):
+    from PIL import Image
+    data=saved_img_bytes(key)
+    with Image.open(io.BytesIO(data)) as image:
+        width,height=image.size
+        image.thumbnail((256,256))
+        preview=io.BytesIO()
+        image.convert('RGB').save(preview,'JPEG',quality=85)
+    result=dict(key=key,width=width,height=height,preview=base64.b64encode(preview.getvalue()).decode('ascii'))
+    return result
+
+
+def img_input_metadata(route,parent):
+    # Completed base passes, resumed segments and subsequent hires passes
+    # all inherit the initial source, never an intermediate render.
+    route=route or {}
+    if route.get('image'):
+        key=store_input(IMG_DIR,base64.b64decode(route['image'],validate=True),'.img')
+        resize=route.get('resize','crop')
+        return dict(key=key,resize=resize if resize in ('fit','stretch','crop') else 'crop')
+    return (parent or route.get('source') or {}).get('img_input')
+
+
+def input_infotext(info,ref):
+    if not ref:return info
+    return info+', Timeline Img2img: '+ref['key']+', Timeline Resize: '+ref['resize']
 
 
 def control_preview(key):
@@ -969,6 +1019,10 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
                 image = output.images[0]
                 infotext = image.info.get('parameters') or (getattr(output,'infotexts',None) or [''])[0]
                 infotext=master_info(infotext,route)
+                source_ref=img_input_metadata(route,parent)
+                if source_ref:
+                    result['img_input']=source_ref
+                    infotext=input_infotext(infotext,source_ref)
                 data, fmt, fallback = encode_image(image,infotext,dict(model=result['model'],segments=history,digest=result['digest']),shared.opts,images.save_image_with_geninfo)
                 result['elapsed_ms']=round((time.perf_counter()-started)*1000,2)
                 print('[Timeline] job',start,'->',result['step'],'parts',len(parts),'ms',result['elapsed_ms'])
@@ -1040,6 +1094,7 @@ class Sessions:
                 self.pause.set()
                 self.job['state']='pausing'
                 return self.job.copy()
+            if action=='imgInput':return img_input(d.get('key'))
             if action=='controlPreview':return control_preview(d.get('key'))
             if self.job['state'] in ('running','pausing'):
                 raise ValueError('Another segment is running')

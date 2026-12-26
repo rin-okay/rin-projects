@@ -78,6 +78,38 @@ function testWorkflow(text=testSample){
  assert.equal(picker.disabled,false)
  assert(popupHtml.includes('id="importImageFile" type="file" accept="image/*"'))
  assert(!popupHtml.includes('multiple'))
+ const inputApi=apiLive,originalClose=modal.close,originalOutput=importedOutput
+ const imgKey='a'.repeat(64),controlKey='b'.repeat(64)
+ const sharedUnit={...controlDefaults(),enabled:true,key:controlKey}
+ const refText=testSample+', Img2img denoising strength: 0.65, Timeline Resize: fit, Timeline Img2img: '+imgKey+', Timeline ControlNet: '+encodeURIComponent(JSON.stringify([sharedUnit,sharedUnit]))
+ assert.equal(importReferences(refText).length,2)
+ global.fetch=async()=>({ok:true,json:async()=>({metadata:refText})})
+ apiLive=async d=>({preview:'AA',width:500,height:300})
+ modal.close=()=>{}
+ let option
+ $('#importInputs').append=el=>{if(el.className==='import-source-option')option=el}
+ const make=document.createElement
+ document.createElement=tag=>{const el=make(tag);el.append=(...args)=>el.children.push(...args);return el}
+ await picker.onchange()
+ assert.equal(option.children[0].checked,true)
+ await $('#save').onclick()
+ assert.equal(config.img2imgImage.savedKey,imgKey)
+ assert.equal(config.img2imgResize,'fit')
+ assert.equal(stages[1].control.key,controlKey)
+ assert.equal(metadata(currentMetadata()).fields['Timeline Img2img'],imgKey)
+ const restoredWorkflow=await buildWorkflow(false)
+ assert.equal(restoredWorkflow.ops.find(o=>o.type==='segment').route.imageKey,imgKey)
+ importedOutput=async f=>({name:'Imported render',data:'data:image/png;base64,AA',width:500,height:300})
+ option.children[0].checked=false
+ await $('#save').onclick()
+ assert.equal(config.img2imgImage.name,'Imported render')
+ assert(!metadata(currentMetadata()).fields['Timeline Img2img'])
+ apiLive=async()=>{throw Error('Missing input')}
+ await picker.onchange()
+ assert.equal(option.children[0].checked,false)
+ assert.equal(option.children[0].disabled,true)
+ document.createElement=make;modal.close=originalClose;apiLive=inputApi;importedOutput=originalOutput
+ importMeta(blankMetadata)
  dialog=originalDialog;activePopout=previousPopout
  global.fetch=async()=>({ok:false,status:400,json:async()=>({detail:'No Forge metadata'})})
  await assert.rejects(readImageMetadata(file),/No Forge metadata/)

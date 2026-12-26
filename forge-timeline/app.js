@@ -521,9 +521,10 @@ function metadata(s){let match=s.match(/(?:^|\n)Steps:\s*/i);if(!match)throw Err
 const number=(v,d)=>Number.isFinite(Number(v))&&v!==''&&v!=null?Number(v):d;
 function stage(label,n,cfg,strength=1,scale=1){return {id:uid(),label,steps:clamp(Math.round(n),1,300),cfg,strength,scale,nodes:[]}}
 function posOf(v,n){let f=Number(v);if(!Number.isFinite(f))return 0;return clamp(Math.round(String(v).includes('.')&&f<=1?f*n:f),0,n)}
-function importMeta(s){if(liveLock)return;let {pos,negative,fields:f}=metadata(s);const tags=hiresTags(pos),passCount=Math.max(f['Hires upscale']||f['Hires steps']?2:1,...tags.map(t=>t.index+1)),controls=importControlMetadata(f,passCount);if(workspaceReady)archiveCurrent();raw=s;imported=f;packages=[];let sz=(f.Size||'864x488').split('x').map(Number);config={generationId:uid()+uid(),steps:number(f.Steps,30),sampler:f.Sampler||'Euler a',scheduler:f['Schedule type']||'Automatic',cfg:number(f['CFG scale'],6),seed:f.Seed||'-1',width:sz[0]||864,height:sz[1]||488,model:f.Model||'',rng:f.RNG||'CPU'};
+function importMeta(s,source=null){if(liveLock)return;let {pos,negative,fields:f}=metadata(s);const tags=hiresTags(pos),passCount=Math.max(f['Hires upscale']||f['Hires steps']?2:1,...tags.map(t=>t.index+1)),controls=importControlMetadata(f,passCount);if(workspaceReady)archiveCurrent();raw=s;imported=f;packages=[];let sz=(f.Size||'864x488').split('x').map(Number);config={generationId:uid()+uid(),steps:number(f.Steps,30),sampler:f.Sampler||'Euler a',scheduler:f['Schedule type']||'Automatic',cfg:number(f['CFG scale'],6),seed:f.Seed||'-1',width:sz[0]||864,height:sz[1]||488,model:f.Model||'',rng:f.RNG||'CPU'};
 let hasHires=!!(f['Hires upscale']||f['Hires steps']),imgStrength=f['Img2img denoising strength']??(!hasHires?f['Denoising strength']:null);
 let isImg2img=imgStrength!=null&&imgStrength!==''&&Number.isFinite(Number(imgStrength));
+if(isImg2img){config.img2imgImage=source;config.img2imgResize=f['Timeline Resize']||'crop'}
 let base=stage('Base pass',config.steps,config.cfg,isImg2img?clamp(Number(imgStrength),.01,1):1);base.img2img=isImg2img;stages=[base];importMasters({pos,negative,fields:f});rebuildPackages();
 if(f['Hires upscale']||f['Hires steps']){let hs=stage('Hiresfix',number(f['Hires steps'],config.steps)||config.steps,number(f['Hires CFG Scale'],config.cfg),number(f['Denoising strength'],.35),number(f['Hires upscale'],1.5));hs.upscaler=f['Hires upscaler']||'Latent';hs.reported=number(f['Hires sigma reset steps'],0);stages.push(hs)}applyHiresTags(masterText('positive'),{initial:true});syncHiresTags();syncTagNodes();
 controls.forEach((u,i)=>{if(u&&stages[i])stages[i].control=u})
@@ -1641,13 +1642,13 @@ $('#imgSourceClear').onclick=()=>{if(!canEditImg2img())return;config.img2imgImag
 $('#imgUseSize').onclick=()=>{if(!canEditImg2img()||!config.img2imgImage)return;let img=config.img2imgImage;config.width=clamp(Math.round(img.width/8)*8,64,2048);config.height=clamp(Math.round(img.height/8)*8,64,2048);updateImg2img()};
 $('#imgSourceFile').onchange=async e=>{
  let file=e.target.files?.[0];e.target.value='';if(!file||!canEditImg2img())return;
- let branch=branchID,url=URL.createObjectURL(file);
+ let branch=branchID;
  try{
-  let img=new Image();img.src=url;await img.decode();if(branch!==branchID||!canEditImg2img())return;
+  let img=new Image();img.src=await readImageFile(file);await img.decode();if(branch!==branchID||!canEditImg2img())return;
   let w=img.naturalWidth,h=img.naturalHeight,scale=Math.min(1,720/Math.max(w,h)),c=document.createElement('canvas');c.width=Math.max(1,Math.round(w*scale));c.height=Math.max(1,Math.round(h*scale));
   let ctx=c.getContext('2d');ctx.fillStyle='#111218';ctx.fillRect(0,0,c.width,c.height);ctx.drawImage(img,0,0,c.width,c.height);
   config.img2imgImage={name:file.name,width:w,height:h,data:c.toDataURL('image/jpeg',.83)};updateImg2img()
- }catch(err){$('#imgSourceName').textContent='Unable to read that image.'}finally{URL.revokeObjectURL(url)}
+ }catch(err){$('#imgSourceName').textContent='Unable to read that image.'}
 };
 function sliderMarkup(kind,key,label,value,min,max,step,locked){
  let val=number(value,min),lo=Math.min(min,val),hi=Math.max(max,val);
@@ -1741,8 +1742,8 @@ let liveLock=false, lastDigest=''
 function failLive(error){
  let b=$('#liveMessage');b.hidden=false;b.textContent=String(error.message||error)+' ×'
 }
-async function apiLive(data){
- const r=await fetch(data?'/command':'/state',data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{cache:'no-store'})
+async function apiLive(data,signal){
+ const r=await fetch(data?'/command':'/state',data?{signal,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{cache:'no-store'})
  const v=await r.json().catch(()=>({}))
  if(!r.ok)throw Error(v.detail||'Forge returned '+r.status)
  if(!data&&v.protocol!==2)throw Error('Stop Timeline, restart Forge, then start Timeline to load the new bridge.')
@@ -1959,7 +1960,10 @@ async function buildWorkflow(forceHires=false){
    }
   }
   if(!hasParent&&(e.stage||st.img2img)){
-   if(!e.stage)route.image=await imageBytes(c.img2imgImage?.data)
+   if(!e.stage){
+    if(c.img2imgImage?.savedKey)route.imageKey=c.img2imgImage.savedKey
+    else route.image=await imageBytes(c.img2imgImage?.data)
+   }
    route.upscaler=st.upscaler||'Latent'
   }
   if(st.control?.enabled){
@@ -1985,6 +1989,7 @@ function applyRecord(rec,count){
  }
  const e=plan[cursor],st=stages[e.stage]
  cursor+=count;activeStep=e.global-1+count;activeStage=e.stage
+ if(rec.img_input&&config.img2imgImage)config.img2imgImage.savedKey=rec.img_input.key
  config._live={id:rec.id,sigma:rec.sigma,position:rec.position,width:rec.width,height:rec.height,digest:rec.digest,format:imageFormat(rec.format)}
  // A selected checkpoint is not the moving generation head. Once sampling
  // advances to another latent, no longer mark that old checkpoint as current.
@@ -2331,7 +2336,13 @@ function pkgDialog(id=null){
  if(!fresh)$('#remove').onclick=()=>{$('#dialog').close();replaceSource(p.key,p.start,p.end,'')};
 }
 function currentMetadata(through=stages.length-1){
- let f={...imported};delete f['Hires sigma reset tags'];delete f['Hires sigma reset steps'];delete f['Hires prompt'];delete f['Hires negative prompt'];
+ let f={...imported}
+ delete f['Timeline Img2img'];delete f['Timeline Resize']
+ if(stages[0].img2img&&config.img2imgImage?.savedKey){
+  f['Timeline Img2img']=config.img2imgImage.savedKey
+  f['Timeline Resize']=config.img2imgResize||'crop'
+ }
+ delete f['Hires sigma reset tags'];delete f['Hires sigma reset steps'];delete f['Hires prompt'];delete f['Hires negative prompt'];
  f.Steps=String(stages[0].steps);f.Sampler=config.sampler;f['Schedule type']=config.scheduler;f['CFG scale']=String(stages[0].cfg);f.Seed=String(config.seed);f.Size=config.width+'x'+config.height;
  for(let k of ['Hires upscale','Hires steps','Hires CFG Scale','Denoising strength','Img2img denoising strength','Hires upscaler'])delete f[k];
  if(through>0&&stages.length>1){let h=stages[1];f['Hires upscale']=String(h.scale);f['Hires steps']=String(h.steps);f['Hires CFG Scale']=String(h.cfg);f['Denoising strength']=String(h.strength);f['Hires upscaler']=h.upscaler||'Latent'}
@@ -2369,10 +2380,11 @@ function metadataImageBytes(file,timeoutMs=45000){
   try{reader.readAsArrayBuffer(file)}catch(e){finish(reject,e)}
  })
 }
-async function readImageMetadata(file,onStatus=()=>{},timeoutMs=45000){
+async function readImageMetadata(file,onStatus=()=>{},timeoutMs=45000,onBytes=()=>{}){
  if(!file.size||file.size>32*1024*1024)throw Error('Choose an image up to 32 MiB')
  onStatus('Reading image…')
  const bytes=await metadataImageBytes(file,timeoutMs)
+ onBytes(bytes)
  onStatus('Reading metadata…')
  const controller=new AbortController()
  const timer=setTimeout(()=>controller.abort(),timeoutMs)
@@ -2390,19 +2402,111 @@ async function readImageMetadata(file,onStatus=()=>{},timeoutMs=45000){
   throw e
  }finally{clearTimeout(timer)}
 }
+function importReferences(text){
+ const {fields:f}=metadata(text),refs=[]
+ const hires=!!(f['Hires upscale']||f['Hires steps'])
+ if(f['Img2img denoising strength']||(!hires&&f['Denoising strength']))
+  refs.push({kind:'img',key:f['Timeline Img2img']||'',label:'Img2img'})
+ const controls=importControlMetadata(f,hires?2:1)
+ controls.forEach((u,i)=>{
+  if(!u?.enabled)return
+  const label=i?'Hires '+i:'Base'
+  const match=refs.find(r=>r.kind==='cn'&&u.key&&r.key===u.key)
+  if(match)match.label+=', '+label
+  else refs.push({kind:'cn',key:u.key,label:'ControlNet · '+label})
+ })
+ return refs
+}
+async function resolveInput(ref){
+ if(!/^[a-f0-9]{64}$/.test(ref.key))throw Error('No saved reference in metadata')
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000)
+ let result
+ try{result=await apiLive({action:ref.kind==='cn'?'controlPreview':'imgInput',key:ref.key},controller.signal)}
+ finally{clearTimeout(timer)}
+ if(!result.preview)throw Error('Update and restart Forge to restore inputs')
+ return {savedKey:ref.key,name:ref.label+' input',width:result.width,height:result.height,data:'data:image/jpeg;base64,'+result.preview}
+}
+async function importedOutput(file){
+ const data=await readImageFile(file),img=await loadPixels(data)
+ const width=img.naturalWidth,height=img.naturalHeight
+ if(file.size<=8500000&&width*height<=20000000&&/^image\/(png|jpeg|webp)$/i.test(file.type))
+  return {name:file.name,width,height,data}
+ const scale=Math.min(1,2048/Math.max(width,height)),canvas=document.createElement('canvas')
+ canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale))
+ canvas.getContext('2d').drawImage(img,0,0,canvas.width,canvas.height)
+ return {name:file.name,width:canvas.width,height:canvas.height,data:canvas.toDataURL('image/jpeg',.95)}
+}
 $('#importBtn').onclick=()=>{
- dialog('<div class="sectionhead"><h2>Import Forge metadata</h2><button id="cancel">Close</button></div><div class="row"><label class="img-upload" id="importImageBtn">Upload image<input id="importImageFile" type="file" accept="image/*"></label><span id="importImageStatus" class="muted tiny" role="status"></span></div><p class="muted">Choose an original saved image or paste generation parameters.</p><textarea id="raw" style="margin-top:12px">'+esc(currentMetadata())+'</textarea><p id="importError" class="notice" role="alert"></p><div class="actions"><button id="save" class="primary">Convert to timeline</button></div>')
+ dialog('<div class="sectionhead"><h2>Import Forge metadata</h2><button id="cancel">Close</button></div><div class="row"><label class="img-upload" id="importImageBtn">Upload image<input id="importImageFile" type="file" accept="image/*"></label><span id="importImageStatus" class="muted tiny" role="status"></span></div><p class="muted">Choose an original saved image or paste generation parameters.</p><div id="importInputs"></div><textarea id="raw" style="margin-top:12px">'+esc(currentMetadata())+'</textarea><p id="importError" class="notice" role="alert"></p><div class="actions"><button id="save" class="primary">Convert to timeline</button></div>')
  const picker=$('#importImageFile'),status=$('#importImageStatus'),rawField=$('#raw'),error=$('#importError'),save=$('#save')
+ const inputs=$('#importInputs')
+ let output=null,revision=0,source=null,useOriginal=null,delay
+ async function showInputs(){
+  const id=++revision
+  inputs.replaceChildren();source=null;useOriginal=null
+  let refs
+  try{refs=importReferences(rawField.value)}catch{return}
+  for(const ref of refs){
+   const row=document.createElement('div'),label=document.createElement('span'),thumb=document.createElement('img')
+   row.className='import-reference';thumb.hidden=true;thumb.alt=ref.label
+   label.textContent=ref.label+' · Loading…';row.append(thumb,label);inputs.append(row)
+   let check=null
+   if(ref.kind==='img'&&output){
+    const option=document.createElement('label')
+    check=useOriginal=document.createElement('input');check.type='checkbox';check.checked=!!ref.key
+    option.className='import-source-option';option.append(check,'Import img2img input')
+    inputs.append(option)
+    const hint=document.createElement('small')
+    hint.textContent='Uncheck to use the uploaded image as the img2img source.'
+    inputs.append(hint)
+   }
+   ref.ready=resolveInput(ref).then(image=>{
+    if(id!==revision)return
+    thumb.src=image.data;thumb.hidden=false;label.textContent=ref.label
+    if(ref.kind==='img')source=image
+   }).catch(e=>{
+    if(id!==revision)return
+    label.textContent=ref.label+' · '+e.message
+    if(check){
+     check.checked=false;check.disabled=true
+     label.textContent+=' · Using the uploaded image'
+    }
+   })
+  }
+  await Promise.all(refs.map(r=>r.ready))
+ }
+ rawField.oninput=()=>{
+  ++revision;clearTimeout(delay);inputs.replaceChildren();source=null;useOriginal=null
+  delay=setTimeout(showInputs,300)
+ }
+ if(/Timeline Img2img:|Timeline ControlNet:|ControlNet [0-9]+:/.test(rawField.value))showInputs()
  picker.onchange=async()=>{
   const file=picker.files?.[0];if(!file)return
+  clearTimeout(delay);++revision
   picker.disabled=save.disabled=rawField.disabled=true;error.textContent='';status.textContent='Reading image…'
   try{
-   const info=await readImageMetadata(file,message=>{if(status.isConnected)status.textContent=message})
-   if(rawField.isConnected&&activePopout?.card===modal){rawField.value=info;status.textContent='Metadata loaded'}
+   let selected
+   const info=await readImageMetadata(file,message=>{if(status.isConnected)status.textContent=message},45000,bytes=>{
+    selected=Object.assign(new Blob([bytes],{type:file.type}),{name:file.name})
+   })
+   if(rawField.isConnected&&activePopout?.card===modal){output=selected;rawField.value=info;status.textContent='Metadata loaded';await showInputs()}
   }catch(e){if(rawField.isConnected){error.textContent=e.message;status.textContent=''}}
   finally{picker.value='';if(rawField.isConnected)picker.disabled=save.disabled=rawField.disabled=false}
  }
- save.onclick=()=>{try{if(liveLock)throw Error('Pause generation before importing metadata.');importMeta(rawField.value);$('#dialog').close();repaint()}catch(e){error.textContent=e.message}}
+ save.onclick=async()=>{
+  picker.disabled=save.disabled=rawField.disabled=true;error.textContent=''
+  try{
+   clearTimeout(delay)
+   const ref=importReferences(rawField.value).find(r=>r.kind==='img')
+   let image=source
+   if(ref&&output&&(useOriginal?.checked===false||!ref.key))image=await importedOutput(output)
+   else if(ref?.key&&!image)image=await resolveInput(ref)
+   if(!rawField.isConnected||activePopout?.card!==modal)return
+   if(liveLock)throw Error('Pause generation before importing metadata.')
+   importMeta(rawField.value,image);modal.close();repaint()
+  }catch(e){error.textContent=e.message}
+  finally{picker.disabled=save.disabled=rawField.disabled=false}
+ }
 }
 
 

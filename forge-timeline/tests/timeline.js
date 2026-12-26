@@ -51,6 +51,7 @@ function testWorkflow(text=testSample){
 }
 ;(async()=>{
  if(masterText('positive')||stages.length!==1||config.img2imgImage||viewerSamples.length)throw Error('Demo content at startup')
+ if(!$('#createCheckpointBtn').disabled||$('#createCheckpointBtn').onclick()!==undefined||checkpoints.length)throw Error('Cannot create checkpoint without latent')
  // Simulate iOS focus without keyboard, delayed opening, dismissal without
  // blur, browser chrome, pinch zoom and a browser resizing both viewports.
  const baseline={width:0,height:0}
@@ -164,6 +165,28 @@ function testWorkflow(text=testSample){
  removeGalleryImage(removed)
  if(gallery.length!==beforeRemoval-1||gallery.some(g=>g.id===removed)||checkpoints.length!==savedCheckpoints)throw Error('Individual gallery removal')
  if(fsCheckClearButton())throw Error('Bulk gallery clear button still present')
+ // Saving an edited future from the same latent creates an independent version.
+ const originalCP=tabCheckpoints()[0]
+ restoreSnapshot(originalCP,false,true)
+ const oldStateJson=JSON.stringify(originalCP.state)
+ const editID=uid()
+ stages[0].nodes.push({id:editID,type:'preview',clock:'scheduler',at:20})
+ recompileFuture()
+ const editJobs=jobs.length,editGallery=JSON.stringify(gallery),editCursor=cursor,editLatent=config._live.id
+ if($('#createCheckpointBtn').disabled)throw Error('Checkpoint create disabled at pause')
+ const newCP=$('#createCheckpointBtn').onclick()
+ if(!newCP||newCP.id===originalCP.id||newCP.state.config._live.id!==editLatent||newCP.state.cursor!==editCursor||newCP.state.activeStep!==12||!newCP.state.stages[0].nodes.some(n=>n.id===editID))throw Error('Edited checkpoint not saved')
+ if(JSON.stringify(originalCP.state)!==oldStateJson||jobs.length!==editJobs||JSON.stringify(gallery)!==editGallery||dockMode!=='checkpoints'||workspaceTabs.find(t=>t.id===branchID).checkpointId!==newCP.id||!protectedRecords().includes(editLatent))throw Error('Checkpoint save changed history or sampler')
+ restoreSnapshot(originalCP,false,true)
+ if(stages[0].nodes.some(n=>n.id===editID)||JSON.stringify(originalCP.state)!==oldStateJson||config._live.id!==editLatent||activeStep!==12)throw Error('Original checkpoint was overwritten')
+ restoreSnapshot(newCP,false,true)
+ if(!stages[0].nodes.some(n=>n.id===editID)||config._live.id!==editLatent||activeStep!==12)throw Error('Edited checkpoint cannot restore')
+ liveLock=true;uiState()
+ if(!$('#createCheckpointBtn').disabled||$('#createCheckpointBtn').onclick()!==undefined)throw Error('Checkpoint save during busy state')
+ liveLock=false;restoreSnapshot(originalCP,false,true)
+ removeCheckpoint(newCP.id)
+ console.log('Create checkpoint: saves an edited future as a new selected checkpoint without sampling or altering gallery history')
+
 
  await run();console.log('complete',activeStep,total,paused, gallery.length, jobs.length,jobs.map(x=>[x.route.points[0],x.route.points.at(-1),x.config.cfg_scale]))
  if(activeStep!==total||paused||!jobs.some(j=>j.route.reset)||!jobs.some(j=>j.route.sourceId))throw Error('completion')

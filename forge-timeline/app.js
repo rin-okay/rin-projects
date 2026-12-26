@@ -222,10 +222,16 @@ function migrateCheckpointOwners(activeId){
 function loadSaves(){try{let x=JSON.parse(localStorage.getItem(CP_STORAGE)||'{}');workspaceKey=x.workspaceKey||workspaceKey;archive=Array.isArray(x.archive)?x.archive.slice(0,10):[];checkpoints=Array.isArray(x.checkpoints)?x.checkpoints:[];branches=Array.isArray(x.branches)?x.branches:[];workspaceTabs=Array.isArray(x.tabs)?x.tabs.filter(t=>t.id&&t.state?.config&&t.state?.stages?.length):[];migrateCheckpointOwners(x.activeTab);return x.activeTab}catch{return null}}
 function persistSaves(){try{if(workspaceReady)syncActiveTab();localStorage.setItem(CP_STORAGE,JSON.stringify({archive,workspaceKey,checkpoints,branches,tabs:workspaceTabs,activeTab:branchID}));$('#cpNotice').textContent='Tabs are saved here. Checkpoints expire when Forge restarts.'}catch(e){$('#cpNotice').textContent='Local storage unavailable or full. Saves are available until you close this page.'}}
 function takeSnapshot(){let e=stateAt();return copyState({config,stages,packages,raw,imported,cursor,activeStep,activeStage,doneEvents:[...doneEvents],overrides,liveCfg,latentKey,lastNoiseSeed,previewSpec,paused:paused||running,branchName,branchID,position:config._live?.position??e.p??0,sigma:config._live?.sigma??e.to,width:e.width,height:e.height,local:e.local??0,total})}
-function saveCheckpoint(name,nodeId=null){if(!config._live){failLive(Error("Run to a step before saving a checkpoint."));return}
+function saveCheckpoint(name,nodeId=null){
+ if(!canSaveDockCheckpoint())return
  ensureCurrentPreview();let snap=takeSnapshot(),cp={id:uid(),ownerTabId:branchID,name:name||'Checkpoint '+snap.activeStep,nodeId,created:Date.now(),state:snap};
  let thumbnail=checkpointThumbnail(snap);if(thumbnail)cp.thumbnail=thumbnail;
- checkpoints.unshift(cp);if(!cp.thumbnail)generateCheckpointThumbnail(cp);persistSaves();renderSaves();return cp
+ checkpoints.unshift(cp)
+ // A manual save creates a new version, sharing the immutable Forge latent.
+ // Select that version without mutating the checkpoint it was restored from.
+ const tab=workspaceTabs.find(t=>t.id===branchID)
+ if(tab)tab.checkpointId=cp.id
+ if(!cp.thumbnail)generateCheckpointThumbnail(cp);persistSaves();renderSaves();return cp
 }
 function syncActiveTab(){if(!workspaceReady||!config||!stages?.length)return;let at=workspaceTabs.findIndex(t=>t.id===branchID);let item={id:branchID,name:branchName,state:takeSnapshot(),checkpointId:workspaceTabs[at]?.checkpointId||null};if(at<0)workspaceTabs.push(item);else workspaceTabs[at]=item}
 function scheduleWorkspaceSave(){if(!workspaceReady)return;if(saveTimer!==null)return;saveTimer=setTimeout(()=>{saveTimer=null;persistSaves()},750)}
@@ -319,7 +325,7 @@ function restoreSnapshot(entry,isBranch=false,fromStrip=false){
 function renderSaves(){let c=$('#checkpointList'),b=$('#branchList'),own=tabCheckpoints();if(!c||!b)return;$('#branchName').textContent=branchName;$('#cpCount').textContent=own.length+' active · '+archive.length+'/10 archived';const row=(item,kind)=>{let q=item.state;return '<div class="checkpointrow"><div class="cptext">'+esc(item.name)+'<small>Step '+q.activeStep+'/'+q.total+' · p'+Math.round(q.position)+' · σ '+Number(q.sigma).toFixed(2)+' · '+q.width+'×'+q.height+'</small></div><button data-restore="'+kind+':'+item.id+'" '+(running?'disabled':'')+'>'+(kind==='branch'?'Open branch':'Restore')+'</button>'+(kind==='branch'?'<button class="ghost cpdelete" data-cp-delete="'+kind+':'+item.id+'" aria-label="Remove '+esc(item.name)+'" '+(running?'disabled':'')+'>×</button>':'')+'</div>'};c.innerHTML=own.length?own.map(x=>row(x,'cp')).join(''):'<p class="cpempty">No checkpoints yet. Save while paused or add a checkpoint node.</p>';$('#lastCheckpointBtn').disabled=running||!own.length;$('#lastCheckpointBtn').title=own.length?'Restore '+own[0].name+' (step '+own[0].state.activeStep+') in this tab.':'No saved checkpoints in this tab.';b.innerHTML=branches.length?'<div class="branchbar">Closed tabs / previous branch states</div>'+branches.map(x=>row(x,'branch')).join(''):'';
  if(archive.length)b.insertAdjacentHTML('afterbegin','<div class="branchbar">Previous checkpoints</div>'+archive.map(x=>row({...x,name:x.name+' · Seed '+x.state.config.seed},'archive')).join(''))
  c.parentElement.querySelectorAll('[data-restore]').forEach(el=>el.onclick=()=>{let [kind,id]=el.dataset.restore.split(':'),item=(kind==='cp'?own:kind==='archive'?archive:branches).find(x=>x.id===id);if(kind==='archive')return restoreArchived(item);if(item)restoreSnapshot(item,kind==='branch')});c.parentElement.querySelectorAll('[data-cp-delete]').forEach(el=>el.onclick=()=>{let [kind,id]=el.dataset.cpDelete.split(':');if(kind==='archive'){archive=archive.filter(x=>x.id!==id);persistSaves();renderSaves();return}if(kind==='cp'){deleteCheckpointDialog(id);return}let item=branches.find(x=>x.id===id);if(!item)return;dialog('<div class="sectionhead"><h2>Delete archived tab?</h2><button id="cancel">Cancel</button></div><p>'+esc(item.name)+'</p><p class="muted">This permanently removes the archived state.</p><div class="actions"><button id="confirmArchiveDelete" class="danger">Delete archive</button></div>',{confirmation:true});$('#confirmArchiveDelete').onclick=()=>{$('#dialog').close();branches=branches.filter(x=>x.id!==id);checkpoints=checkpoints.filter(c=>c.ownerTabId!==item.state.branchID);persistSaves();renderSaves()}});renderDockCheckpoints();updateDockControls()}
-function checkpointDialog(){if(running)return;dialog('<div class="sectionhead"><h2>Save checkpoint</h2><button id="cancel" class="ghost">Close</button></div><label class="label">Name</label><input id="cpTitle" value="Checkpoint '+activeStep+'"><p class="info">Stores the current latent state, sigma, prompt packages, noise seed and timeline. Restoring returns this tab to the saved state. Duplicate the tab first to preserve an alternate future.</p><div class="actions"><button id="save" class="primary">Save checkpoint</button></div>');$('#save').onclick=()=>{saveCheckpoint($('#cpTitle').value.trim());$('#dialog').close();$('.checkpoints').open=true}}
+function checkpointDialog(){if(!canSaveDockCheckpoint())return;dialog('<div class="sectionhead"><h2>Save checkpoint</h2><button id="cancel" class="ghost">Close</button></div><label class="label">Name</label><input id="cpTitle" value="Checkpoint '+activeStep+'"><p class="info">Stores the current latent state, sigma, prompt packages, noise seed and timeline. Restoring returns this tab to the saved state. Duplicate the tab first to preserve an alternate future.</p><div class="actions"><button id="save" class="primary">Save checkpoint</button></div>');$('#save').onclick=()=>{saveCheckpoint($('#cpTitle').value.trim());$('#dialog').close();$('.checkpoints').open=true}}
 function injectionSeed(e,source=config){let value=e.node?.noiseSeed;if(value!==undefined&&value!==''&&value!=='auto')return Number(value)>>>0;return ((source._noiseSeed??(Number(source.seed)||123))^Math.imul(e.global+1,2654435761)^Math.imul(e.stage+1,1013904223))>>>0}
 function applyInjection(e){if(e.to<=e.from)return;lastNoiseSeed=injectionSeed(e);latentKey=(Math.imul(latentKey^lastNoiseSeed,1664525)+1013904223)>>>0}
 
@@ -1580,7 +1586,7 @@ function uiState(){
  $('#extendBtn').disabled=running||decodingNow||config._live?.sigma!==0||!finished
  $('#hiresNow').disabled=!canHiresNow()
  $('#seedDisplay').textContent='Seed '+config.seed
- $('#hiresEnabled').disabled=!canToggleHires();$('#hiresFields').querySelectorAll('input,select').forEach(el=>el.disabled=!canEditHires());$('#renderBtn').disabled=running||decodingNow||!config._live;$('#previewBtn').disabled=running||decodingNow;$('#resetBtn').disabled=running||decodingNow;$('#importBtn').disabled=running;$('#checkpointBtn').disabled=running||!config._live;updateActiveTabLabel();updateDockControls();scheduleWorkspaceSave()}
+ $('#hiresEnabled').disabled=!canToggleHires();$('#hiresFields').querySelectorAll('input,select').forEach(el=>el.disabled=!canEditHires());$('#renderBtn').disabled=running||decodingNow||!config._live;$('#createCheckpointBtn').disabled=!canSaveDockCheckpoint();$('#resetBtn').disabled=running||decodingNow;$('#importBtn').disabled=running;$('#checkpointBtn').disabled=!canSaveDockCheckpoint();updateActiveTabLabel();updateDockControls();scheduleWorkspaceSave()}
 function draw(){syncHiresTags();compile();renderTimeline();renderPackages();configUI();uiState();renderSaves();if(workspaceReady){syncActiveTab();renderWorkspaceTabs();scheduleWorkspaceSave()}}
 let sourcePreviewCache=new Map(),paintRevision=0,paintedPreviewBranch=null,paintedPreviewSpec=null;
 function previewMatchesSnapshot(snap){return !!snap.config._live&&paintedPreviewSpec?.record===snap.config._live.id&&paintedPreviewBranch===snap.branchID}
@@ -2402,7 +2408,16 @@ bindPromptChipGesture($('.promptgroups'));bindPromptChipGesture($('.dock-actions
 function jumpWorkspace(which){setAppView(which==='timeline'?'timeline':which==='settings'?'params':'generate');let selector={timeline:'#timelinePanel',packages:'#promptDeck',settings:'.config'}[which],el=$(selector);if(el?.tagName==='DETAILS')el.open=true;el?.scrollIntoView({block:'start',behavior:'smooth'})}
 document.querySelectorAll('[data-jump]').forEach(b=>b.onclick=()=>jumpWorkspace(b.dataset.jump));
 
-function canSaveDockCheckpoint(){return !running&&!decodingNow&&!!config._live}
+function canSaveDockCheckpoint(){return !running&&!liveLock&&!decodingNow&&!!config._live}
+function createCheckpoint(){
+ if(!canSaveDockCheckpoint())return
+ const base='Checkpoint '+activeStep,names=new Set(tabCheckpoints().map(cp=>cp.name))
+ let name=base,n=2
+ while(names.has(name))name=base+' · '+n++
+ const cp=saveCheckpoint(name)
+ if(cp)setDockMode('checkpoints')
+ return cp
+}
 function checkpointStateMatches(q,cp){
  let a=cp.state;
  // Skip-pause restoration may consume the pause node immediately following the saved step.
@@ -2422,7 +2437,7 @@ function renderDockCheckpoints(){
  let content='<span class="dock-cp-line"><i aria-hidden="true">◆</i>'+q.activeStep+'</span><span class="dock-cp-line"><i aria-hidden="true">σ</i>'+Number(q.sigma).toFixed(2)+'</span>';
  let hasThumb=typeof c.thumbnail==='string'&&c.thumbnail.startsWith('data:image/jpeg;base64,');
  if(hasThumb)content='<span class="dock-cp-image"><img class="dock-cp-thumbnail" src="'+esc(c.thumbnail)+'" alt=""><span class="dock-cp-overlay"><span>'+q.activeStep+'</span><span>σ '+Number(q.sigma).toFixed(2)+'</span></span></span>';
- return '<button class="dock-cp dock-hold-badge '+(hasThumb?'with-thumbnail ':'')+(current===c.id?'current':'')+'" data-dock-cp="'+esc(c.id)+'" aria-haspopup="menu" aria-expanded="false" title="'+esc('Step '+q.activeStep+'/'+q.total+' · σ '+Number(q.sigma).toFixed(2))+'" aria-label="'+esc('Checkpoint · step '+q.activeStep+' · sigma '+Number(q.sigma).toFixed(2))+'" '+(running?'disabled':'')+'>'+content+'</button>'
+ return '<button class="dock-cp dock-hold-badge '+(hasThumb?'with-thumbnail ':'')+(current===c.id?'current':'')+'" data-dock-cp="'+esc(c.id)+'" aria-haspopup="menu" aria-expanded="false" title="'+esc(c.name+' · step '+q.activeStep+'/'+q.total+' · σ '+Number(q.sigma).toFixed(2))+'" aria-label="'+esc(c.name+' · step '+q.activeStep+' · sigma '+Number(q.sigma).toFixed(2))+'" '+(running?'disabled':'')+'>'+content+'</button>'
  }).join(''):'<span class="dock-nav-empty">No checkpoints</span>';
 
  root.querySelectorAll('[data-dock-cp]').forEach(b=>bindDockHold(b,()=>jumpCheckpoint(b.dataset.dockCp),()=>{if(!running)openDockMenu(b,'checkpoint')},'horizontal'))
@@ -2571,7 +2586,7 @@ function bindDockHold(button,onTap,onHold,mode='drag'){
 bindDockHold($('#dockMode'),()=>{if(dockMenuAnchor===$('#dockMode'))closeDockMenu();else openDockMenu($('#dockMode'),'mode')},()=>openDockMenu($('#dockMode'),'mode'));
 bindDockHold($('#dockTabAdd'),newBlankTab,()=>openDockMenu($('#dockTabAdd'),'tab'));
 registerHoldControl($('#dockCheckpointAdd'));
-$('#dockCheckpointAdd').onclick=()=>{if(canSaveDockCheckpoint())saveCheckpoint('Checkpoint '+activeStep)};
+$('#dockCheckpointAdd').onclick=createCheckpoint;
 document.addEventListener('pointerdown',e=>{if(dockMenuAnchor&&!$('#dockMenu').contains(e.target)&&!dockMenuAnchor.contains(e.target))closeDockMenu()});
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeDockMenu(true)});
 window.addEventListener('resize',closeDockMenu);
@@ -3056,7 +3071,7 @@ $('#extendBtn').onclick=()=>{
  }
 }
 $('#newBtn').onclick=startNew;$('#hiresNow').onclick=hiresNow;
-$('#checkpointBtn').onclick=checkpointDialog;$('#addBtn').onclick=()=>nodeDialog();$('#liveMessage').onclick=()=>$('#liveMessage').hidden=true;$('#runBtn').onclick=run;$('#collapsedRunBtn').onclick=run;$('#resetBtn').onclick=()=>{archiveCurrent();resetRun();config.generationId=uid()+uid();delete config.waitForPreview;draw();repaint()};$('#renderBtn').onclick=manualDecode;$('#previewBtn').onclick=()=>repaint();const savedTabId=loadSaves();importMeta(blankMetadata);repaint();workspaceReady=true;if(workspaceTabs.length){loadTabState(workspaceTabs.find(t=>t.id===savedTabId)||workspaceTabs[0])}else{syncActiveTab();renderWorkspaceTabs();persistSaves()}setDockMode(dockMode);setAppView('generate');$('#renameTab').onclick=renameWorkspaceTab;window.addEventListener('pagehide',()=>{if(workspaceReady)persistSaves()});document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&workspaceReady)persistSaves()});if(matchMedia('(max-width:720px)').matches){document.querySelector('.checkpoints').open=false;}
+$('#checkpointBtn').onclick=checkpointDialog;$('#addBtn').onclick=()=>nodeDialog();$('#liveMessage').onclick=()=>$('#liveMessage').hidden=true;$('#runBtn').onclick=run;$('#collapsedRunBtn').onclick=run;$('#resetBtn').onclick=()=>{archiveCurrent();resetRun();config.generationId=uid()+uid();delete config.waitForPreview;draw();repaint()};$('#renderBtn').onclick=manualDecode;$('#createCheckpointBtn').onclick=createCheckpoint;const savedTabId=loadSaves();importMeta(blankMetadata);repaint();workspaceReady=true;if(workspaceTabs.length){loadTabState(workspaceTabs.find(t=>t.id===savedTabId)||workspaceTabs[0])}else{syncActiveTab();renderWorkspaceTabs();persistSaves()}setDockMode(dockMode);setAppView('generate');$('#renameTab').onclick=renameWorkspaceTab;window.addEventListener('pagehide',()=>{if(workspaceReady)persistSaves()});document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&workspaceReady)persistSaves()});if(matchMedia('(max-width:720px)').matches){document.querySelector('.checkpoints').open=false;}
 
 async function refreshMemory(){
  const revision=galleryRevision

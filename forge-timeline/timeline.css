@@ -332,20 +332,11 @@ input.setting-slider{width:100%;min-width:0;padding:0;accent-color:var(--slider)
 .dock-nav-items{display:flex;align-items:center;flex:1;min-width:0;gap:3px;overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain}
 .dock-nav-items::-webkit-scrollbar{display:none}
 #dockShortcuts button{flex:1;min-width:max-content}
-.generation-dock #dockCheckpointAdd,.generation-dock #dockTabAdd{flex:0 0 31px;min-width:31px;font-size:22px;padding:0;color:var(--accent)}
-#dockCheckpoints .dock-cp{display:grid;grid-template-rows:repeat(2,1fr);align-items:center;gap:0;text-align:left;flex:0 0 64px;width:64px;height:27px;min-height:27px;padding:0 5px;color:#f2cf82;border-color:#826b3e;background:#2d2925}
-#dockCheckpoints .dock-cp.current{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
-.dock-cp-line{display:flex;align-items:center;gap:4px;line-height:11px;white-space:nowrap;font-size:12px;font-variant-numeric:tabular-nums;min-width:0}
-.dock-cp-line i{font-style:normal;font-weight:600;width:9px;flex:0 0 9px;text-align:center;font-size:12px}
-.dock-cp-line:nth-child(2){color:var(--muted)}
+.generation-dock #dockTabAdd{flex:0 0 31px;min-width:31px;font-size:22px;padding:0;color:var(--accent)}
 .dock-nav-empty{font-size:12px;color:var(--muted);white-space:nowrap;padding-left:5px}
  .generation-dock .workspace-tab{flex:0 0 auto;max-width:130px;min-width:64px;border-radius:5px;height:27px;border-color:var(--line);background:var(--panel2)}
 .generation-dock .workspace-tab.active{border-color:var(--accent);background:var(--plum)}
 .generation-dock .workspace-tab .tab-select{display:grid;grid-template-rows:repeat(2,1fr);align-items:center;min-height:0;height:25px;min-width:62px;width:100%;max-width:128px;border-radius:0;background:transparent;padding:0 5px;text-align:center}
-#dockCheckpoints .dock-cp.with-thumbnail{display:flex;align-items:center;gap:4px;width:64px;min-width:64px;max-width:64px;flex:0 0 64px;padding:1px;overflow:hidden}
-#dockCheckpoints .dock-cp-image{display:block;position:relative;flex:0 0 60px;height:23px;overflow:hidden;border-radius:3px}
-#dockCheckpoints .dock-cp-thumbnail{display:block;width:100%;height:100%;object-fit:cover;background:var(--bg)}
-#dockCheckpoints .dock-cp-overlay{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0;color:#000;font-size:11px;line-height:11px;font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap;-webkit-text-stroke:.7px #fff;paint-order:stroke fill;text-shadow:.25px .25px #fff,-.25px -.25px #fff}
 .dock-badge-name,.dock-badge-values{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:11px;font-size:11px;text-align:center;font-variant-numeric:tabular-nums}
 .dock-badge-name{font-weight:600}.dock-badge-values{font-weight:400;color:var(--muted);font-size:10px}
 .generation-dock .workspace-tab .tab-select span{line-height:11px}
@@ -667,3 +658,6 @@ html{scrollbar-color:#5d3b62 var(--bg-soft)}
 .seed-controls{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:6px;align-items:end}
 .seed-controls button{padding:6px 10px;min-height:38px}
 .seed-controls button[aria-pressed=true]{color:var(--accent);border-color:var(--accent);background:var(--plum)}
+
+.generation-dock .gallery-thumb{position:relative}
+.gallery-cp-mark{position:absolute;bottom:1px;right:2px;color:#f2cf82;font-size:12px;line-height:1;text-shadow:0 1px 3px #000,0 0 3px #000;pointer-events:none}

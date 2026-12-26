@@ -172,11 +172,19 @@ function testWorkflow(text=testSample){
  const editID=uid()
  stages[0].nodes.push({id:editID,type:'preview',clock:'scheduler',at:20})
  recompileFuture()
- const editJobs=jobs.length,editGallery=JSON.stringify(gallery),editCursor=cursor,editLatent=config._live.id
+ const editJobs=jobs.length,editGallery=JSON.stringify(gallery),editCursor=cursor,editLatent=config._live.id,modeBefore=dockMode
  if($('#createCheckpointBtn').disabled)throw Error('Checkpoint create disabled at pause')
  const newCP=$('#createCheckpointBtn').onclick()
  if(!newCP||newCP.id===originalCP.id||newCP.state.config._live.id!==editLatent||newCP.state.cursor!==editCursor||newCP.state.activeStep!==12||!newCP.state.stages[0].nodes.some(n=>n.id===editID))throw Error('Edited checkpoint not saved')
- if(JSON.stringify(originalCP.state)!==oldStateJson||jobs.length!==editJobs||JSON.stringify(gallery)!==editGallery||dockMode!=='checkpoints'||workspaceTabs.find(t=>t.id===branchID).checkpointId!==newCP.id||!protectedRecords().includes(editLatent))throw Error('Checkpoint save changed history or sampler')
+ const editedGallery=gallery[0],originalGallery=gallery.find(g=>g.checkpointId===originalCP.id)
+ if(JSON.stringify(originalCP.state)!==oldStateJson||jobs.length!==editJobs||JSON.stringify(gallery.slice(1))!==editGallery||dockMode!==modeBefore||workspaceTabs.find(t=>t.id===branchID).checkpointId!==newCP.id||!protectedRecords().includes(editLatent))throw Error('Checkpoint save changed history or sampler')
+ if(editedGallery.checkpointId!==newCP.id||editedGallery.spec.record!==editLatent||gallerySelected!==editedGallery.id||originalGallery.spec.record!==editLatent||editedGallery.id===originalGallery.id||!$('#galleryList').innerHTML.includes('gallery-cp-mark'))throw Error('Edited checkpoint did not create distinct selected gallery thumbnail')
+ setDockMode('checkpoints')
+ if(dockMode!==modeBefore)throw Error('Legacy checkpoint hotbar still enabled')
+ if(!await restoreGalleryImage(originalGallery.id)||stages[0].nodes.some(n=>n.id===editID)||gallerySelected!==originalGallery.id)throw Error('Original gallery version restore')
+ if(!await restoreGalleryImage(editedGallery.id)||!stages[0].nodes.some(n=>n.id===editID)||gallerySelected!==editedGallery.id)throw Error('Edited gallery version restore')
+ await repaint(previewSpec.render,previewSpec)
+ if(gallerySelected!==editedGallery.id)throw Error('Repaint lost selected checkpoint version')
  restoreSnapshot(originalCP,false,true)
  if(stages[0].nodes.some(n=>n.id===editID)||JSON.stringify(originalCP.state)!==oldStateJson||config._live.id!==editLatent||activeStep!==12)throw Error('Original checkpoint was overwritten')
  restoreSnapshot(newCP,false,true)
@@ -184,8 +192,8 @@ function testWorkflow(text=testSample){
  liveLock=true;uiState()
  if(!$('#createCheckpointBtn').disabled||$('#createCheckpointBtn').onclick()!==undefined)throw Error('Checkpoint save during busy state')
  liveLock=false;restoreSnapshot(originalCP,false,true)
- removeCheckpoint(newCP.id)
- console.log('Create checkpoint: saves an edited future as a new selected checkpoint without sampling or altering gallery history')
+ removeGalleryImage(editedGallery.id);removeCheckpoint(newCP.id)
+ console.log('Create checkpoint: independent gallery versions sharing one latent, with stable selection and no sampling')
 
 
  await run();console.log('complete',activeStep,total,paused, gallery.length, jobs.length,jobs.map(x=>[x.route.points[0],x.route.points.at(-1),x.config.cfg_scale]))
@@ -308,7 +316,7 @@ function testWorkflow(text=testSample){
  const finalRecord=config._live.id
  for(const n of cpNodes){
   const event=plan.find(e=>e.node?.id===n.id),saved=tabCheckpoints().find(c=>c.nodeId===n.id)
-  if(!saved||saved.state.activeStep!==n.at||saved.state.config._live.id===finalRecord)throw Error('Checkpoint state replaced by final render')
+  if(!saved||saved.state.activeStep!==n.at||saved.state.config._live.id===finalRecord||!gallery.some(g=>g.checkpointId===saved.id&&g.spec.record===saved.state.config._live.id))throw Error('Scheduled checkpoint missing from gallery or replaced by final render')
  }
  const completedState=takeSnapshot(),cpEvent=plan.find(e=>e.node?.id===cpNodes[0].id)
  if(!restoreTimelineCheckpoint(cpEvent)||activeStep!==4||config._live.id!==tabCheckpoints().find(c=>c.nodeId===cpNodes[0].id).state.config._live.id)throw Error('Completed node does not restore its own latent')

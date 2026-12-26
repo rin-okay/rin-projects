@@ -61,7 +61,7 @@ function applyEffects(e,ctx,effects){
  }
  if(e.type==='noise'&&e.target<e.p){
   const explicit=e.node.noiseSeed!=null&&e.node.noiseSeed!==''&&e.node.noiseSeed!=='auto'
-  c._reset={target:e.target,beforeSeed:c._reseed,seed:injectionSeed(e,c),mode:explicit&&e.node.mode==='shared'?'exact':e.node.mode}
+  c._reset={autoSeed:!explicit,target:e.target,beforeSeed:c._reseed,seed:injectionSeed(e,c),mode:explicit&&e.node.mode==='shared'?'exact':e.node.mode}
   delete c._reseed
  }
  if(e.type==='hires'){
@@ -339,7 +339,7 @@ function syncTagNodes(){
 }
 function setMaster(key,value){config.master[key]=isHiresKey(key)&&!value.trim()?null:value;rebuildPackages();syncTagNodes();recompileFuture()}
 function replaceSource(key,start,end,text){if(typeof key==='boolean')key=key?'negative':'positive';let old=masterText(key);setMaster(key,old.slice(0,start)+text+old.slice(end))}
-function metadata(s){let match=s.match(/(?:^|\n)Steps:\s*/i);if(!match)throw Error('Metadata needs a Steps: line.');let prompts=s.slice(0,match.index).trim(), neg=prompts.match(/(?:^|\n)Negative prompt:\s*/i),pos=neg?prompts.slice(0,neg.index):prompts,negative=neg?prompts.slice(neg.index+neg[0].length):'';let line=s.slice(match.index).trim(), fields={};let re=/(?:^|,\s*)([\w][\w /.-]*?):\s*("(?:[^"\\]|\\.)*"|[^,]*)/g,m;while((m=re.exec(line))){let v=m[2].trim();if(v.startsWith('"')){try{v=JSON.parse(v)}catch{v=v.slice(1,-1)}}fields[m[1]]=v}return {pos,negative,fields}}
+function metadata(s){let match=s.match(/(?:^|\n)Steps:\s*/i);if(!match)throw Error('Metadata needs a Steps: line.');let prompts=s.slice(0,match.index).trim(), neg=prompts.match(/(?:^|\n)Negative prompt:\s*/i),pos=neg?prompts.slice(0,neg.index):prompts,negative=neg?prompts.slice(neg.index+neg[0].length):'';let line=s.slice(match.index).split(/\r?\nTimeline: /,1)[0].trim(), fields={};let re=/(?:^|,\s*)([\w][\w /.-]*?):\s*("(?:[^"\\]|\\.)*"|[^,]*)/g,m;while((m=re.exec(line))){let v=m[2].trim();if(v.startsWith('"')){try{v=JSON.parse(v)}catch{v=v.slice(1,-1)}}fields[m[1]]=v}return {pos,negative,fields}}
 const number=(v,d)=>Number.isFinite(Number(v))&&v!==''&&v!=null?Number(v):d;
 function stage(label,n,cfg,strength=1,scale=1){return {id:uid(),label,steps:clamp(Math.round(n),1,300),cfg,strength,scale,nodes:[]}}
 function posOf(v,n){let f=Number(v);if(!Number.isFinite(f))return 0;return clamp(Math.round(String(v).includes('.')&&f<=1?f*n:f),0,n)}
@@ -1027,11 +1027,15 @@ function resolveText(key,st,local,flags=overrides){
   }
   return out
  }
- return removeExtensionTags(parse(text,0)).replace(/<(?:hrreset|reset|rewind|cfg|hrcfg):[^>]*>/gi,'').replace(/<lora:[^<>]+:0(?:\.0+)?>/gi,'').trim()
+ return removeExtensionTags(parse(text,0)).replace(/<(?:hrreset|reset|rewind|cfg|hrcfg):[^>]*>/gi,'').trim()
 }
 function settingsAt(e,ctx={overrides,cfg:liveCfg}){
  const si=e.stage,st=stages[si],key=si?'hr':''
- return {prompt:resolveText(key+'positive',st,e.local-1,ctx.overrides)||' ',negative_prompt:resolveText(key+'negative',st,e.local-1,ctx.overrides),
+ // Neo extracts extra networks before it evaluates bracket schedules.
+ // Keep that order on the base pass unless a manual override needs resolving.
+ const prompt=k=>si||Object.keys(ctx.overrides).length?resolveText(key+k,st,e.local-1,ctx.overrides):
+   removeExtensionTags(maskPromptComments(masterText(k))).replace(/<(?:hrreset|reset|rewind|cfg|hrcfg):[^>]*>/gi,'').trim()
+ return {prompt:prompt('positive')||' ',negative_prompt:prompt('negative'),
  steps:st.steps,width:e.width,height:e.height,seed:Number(config.seed),sampler_name:config.sampler.trim(),scheduler:config.scheduler.trim(),cfg_scale:Number(ctx.cfg??st.cfg)}
 }
 async function imageBytes(src){
@@ -1144,6 +1148,9 @@ async function pauseLive(){
 // Compile pure node effects once. The PC only accepts a declarative job list.
 async function buildWorkflow(){
  const ops=[],base=takeSnapshot(),ctx={config:copyState(config),overrides:{...overrides},cfg:liveCfg}
+ const counts=stages.map((_,si)=>plan.filter(e=>e.stage===si&&e.type==='step').length)
+ base.recipe={prompt:masterText('positive'),negative:masterText('negative'),cfg:stages[0].cfg,
+   tags:passResetTags(0).map(t=>t.text).join(' '),total:counts[0]}
  let position=config._live?.position??0,hasParent=!!config._live
  const resumed=paused&&plan[cursor]?.type==='hires'?cursor:-1
  for(let i=cursor;i<plan.length;){
@@ -1166,7 +1173,14 @@ async function buildWorkflow(){
   const reset=c._reset,points=[reset?.target??position],start=i
   const alternating=/\[[^\]]*\|/.test(masterText(e.stage?'hrpositive':'positive')+masterText(e.stage?'hrnegative':'negative'))
   while(i<plan.length&&plan[i].type==='step'&&points.length<=300&&(!alternating||i===start))points.push(plan[i++].p)
-  const route={points,reseed:reset?reset.beforeSeed:c._reseed,afterSeed:reset?c._reseed:undefined,strength:st.strength,reset:!!reset,mode:reset?.mode,seed:reset?.seed??Number(c.seed),resize:c.img2imgResize}
+  const route={points,total:counts[e.stage],autoSeed:reset?.autoSeed,reseed:reset?reset.beforeSeed:c._reseed,afterSeed:reset?c._reseed:undefined,strength:st.strength,reset:!!reset,mode:reset?.mode,seed:reset?.seed??Number(c.seed),resize:c.img2imgResize}
+  for(let j=i;j<plan.length&&plan[j].stage===e.stage&&plan[j].type!=='step';j++){
+   const next=plan[j]
+   if(next.type==='noise'&&next.target<next.p){
+    route.nextReset={target:next.target,mode:next.node.mode}
+    break
+   }
+  }
   if(!hasParent&&(e.stage||st.img2img)){
    if(!e.stage)route.image=await imageBytes(c.img2imgImage?.data)
    route.upscaler=st.upscaler||'Latent'

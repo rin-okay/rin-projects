@@ -49,6 +49,12 @@ function testWorkflow(text=testSample){
 }
 ;(async()=>{
  if(masterText('positive')||stages.length!==1||config.img2imgImage||viewerSamples.length)throw Error('Demo content at startup')
+ const original='[tree:0.2] <lora:off:0> <lora:split:0:0.7> <hypernet:demo:0.5> <cfg:9,0.2:6> <reset:0.4:0.2>'
+ importMeta(original+'\\nNegative prompt: [fog::0.3]\\nSteps: 21, Sampler: Euler a, CFG scale: 6.5, Seed: 123, Size: 736x432')
+ const manifest=await buildWorkflow(), parts=manifest.ops.filter(op=>op.type==='segment')
+ if(manifest.base.recipe.prompt!==original||manifest.base.recipe.cfg!==6.5||manifest.base.recipe.total!==25)throw Error('Master recipe')
+ if(!parts.every(op=>op.config.prompt.includes('[tree:0.2] <lora:off:0> <lora:split:0:0.7> <hypernet:demo:0.5>')))throw Error('Native network extraction')
+ if(!parts.some(op=>op.route.nextReset?.target===4)||!parts.some(op=>op.route.reset&&op.route.autoSeed))throw Error('Automatic reset stream')
  importMeta('<cfg:9,0.2:6> <reset:0.4:0.2> forest\\nNegative prompt: blur\\nSteps: 21, Sampler: Euler a, Schedule type: Automatic, CFG scale: 6.5, Seed: 2924056021, Size: 736x432, Hires upscale: 1.5, Denoising strength: 0.25, Hires steps: 24, Hires CFG Scale: 5.5, Hires sigma reset tags: "<reset:0.4:0.2>"')
  if(plan.some(e=>['pause','checkpoint','preview'].includes(e.type))||plan.filter(e=>e.type==='noise').length!==2)throw Error('Legacy metadata import')
  if(config.img2imgImage)throw Error('Fake input')

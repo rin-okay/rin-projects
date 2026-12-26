@@ -116,6 +116,8 @@ class Workflow:
                         run['log'].append(entry)
                     continue
                 route=dict(op['route'])
+                if not source and run['base'].get('recipe'):
+                    route['recipe']=run['base']['recipe']
                 if op.get('hires'):
                     route['sourceId']=source
                 job=self.bridge(dict(action='run',config=op['config'],route=route,parent=parent))

@@ -12,6 +12,36 @@ C=dict(prompt='glass',negative_prompt='',steps=30,width=864,height=488,cfg_scale
 
 
 class Tests(unittest.TestCase):
+    def test_native_recipe(self):
+        prompt='[lake:0.3] <lora:off:0> <hypernet:foo:0.2>'
+        self.assertEqual(api['config'](dict(C,prompt=prompt))['prompt'],prompt)
+        recipe=dict(prompt=prompt,negative='[fog::0.5]',cfg=6.5,tags='<reset:0.4:0.2>')
+        info=api['master_info']('lake\nSteps: 21, CFG scale: 6.0, Seed: 42, Version: neo',
+                                dict(recipe=recipe,total=25))
+        self.assertEqual(info,prompt+'\nNegative prompt: [fog::0.5]\nSteps: 21, CFG scale: 6.5, Seed: 42, Sigma reset steps: 25, Sigma reset tags: "<reset:0.4:0.2>", Version: neo')
+
+    def test_neo_stream_and_reset(self):
+        image=SimpleNamespace(generators=[random.Random(42)])
+        gen=api['ForgeStream'](image)
+        image.generators[0].random()
+        saved=gen.get_state()
+        expected=image.generators[0].random()
+        for _ in range(2):
+            gen.set_state(saved)
+            self.assertEqual(image.generators[0].random(),expected)
+        self.assertEqual(api['budget']('matched',1,2,.25,.5),(.5,0.))
+        self.assertAlmostEqual(api['budget']('matched',1,2,.5,.3)[1],.4)
+
+    def test_extended_conditioning(self):
+        from collections import namedtuple
+        entry=namedtuple('Entry','end_at_step')
+        seq=[entry(5),entry(21)]
+        args=dict(cond=SimpleNamespace(batch=[[SimpleNamespace(schedules=seq)]]),uncond=[seq])
+        out=api['extend_conditions'](args,25)
+        self.assertEqual(out['cond'].batch[0][0].schedules,[entry(5),entry(25)])
+        self.assertEqual(out['uncond'][0][-1],entry(25))
+        self.assertEqual(seq[-1],entry(21))
+
     def test_split(self):
         for ancestral in (False,True):
             seen=[]

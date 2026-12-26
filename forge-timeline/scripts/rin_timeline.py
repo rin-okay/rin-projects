@@ -1,5 +1,6 @@
 """Forge Neo timeline bridge. Only companion requests get a custom sampler."""
 import base64
+from copy import copy, deepcopy
 import math
 import re
 import hashlib
@@ -34,12 +35,9 @@ def encode_image(image, infotext, timeline, opts, saver):
     fmt = str(opts.samples_format).lower().lstrip('.')
     if fmt not in IMAGE_TYPES:
         raise ValueError('Unsupported Forge image format: '+fmt)
-    # PNG carries the separate Timeline text entry. Other formats use EXIF where
-    # Forge supports it, so append the extra information to the infotext.
+    # Keep the standard parameters line last for Forge's paste parser.
     metadata = json.dumps(timeline)
     info = infotext or ''
-    if fmt != 'png':
-        info += '\nTimeline: '+metadata
     with tempfile.TemporaryDirectory(prefix='rin-timeline-') as tmp:
         path = Path(tmp)/('image.'+fmt)
         saver(image, info, str(path), extension='.'+fmt,
@@ -74,8 +72,8 @@ def config(data):
         c[k] = data[k]
     for k in ('prompt','negative_prompt'):
         v = data.get(k)
-        if not isinstance(v,str) or len(v)>8000 or '<' in re.sub(r'<lora:[^<>\r\n]+>', '', v, flags=re.I):
-            raise ValueError('Only LoRA tags are supported after scheduling (8000 characters maximum)')
+        if not isinstance(v,str) or len(v)>8000 or '<' in re.sub(r'<(?:lora|hypernet):[^<>\r\n]+>', '', v, flags=re.I):
+            raise ValueError('Only LoRA and hypernet tags are supported after scheduling (8000 characters maximum)')
         c[k] = v
     if not c['prompt'].strip():
         c['prompt']=' '
@@ -86,7 +84,7 @@ def config(data):
     return c
 
 
-def walk(native, model, x, sigmas, start, stop, extra_args, callback, noise, pause, progress):
+def walk(native, model, x, sigmas, start, stop, extra_args, callback, noise, pause, progress, eta=1., s_noise=1.):
     # Neo's callback precedes both the Euler update and the ancestral noise draw.
     model.step = start
     last = None
@@ -95,7 +93,7 @@ def walk(native, model, x, sigmas, start, stop, extra_args, callback, noise, pau
             nonlocal last
             last = d['denoised']
             callback(dict(d, i=i))
-        kwargs = {} if noise is None else dict(noise_sampler=noise, eta=1., s_noise=1.)
+        kwargs = {} if noise is None else dict(noise_sampler=noise, eta=eta, s_noise=s_noise)
         x = native(model, x, sigmas[i:i+2], extra_args=extra_args,
                    callback=capture, disable=True, **kwargs)
         progress(i+1)
@@ -135,8 +133,88 @@ def route_options(d, c, parent):
     image=route.get('image')
     if image and (parent or not isinstance(image,str) or len(image)>12000000):
         raise ValueError('Invalid initial image')
-    return dict(reseed=reseed,afterSeed=after,points=points,strength=strength,seed=seed,image=image,mode=route.get('mode','exact'),
+    total=route.get('total',c['steps'])
+    if type(total)!=int or not 1<=total<=2500:
+        raise ValueError('Invalid pass length')
+    recipe=route.get('recipe')
+    if recipe is not None and (not isinstance(recipe,dict) or
+            any(not isinstance(recipe.get(k),str) or len(recipe[k])>16000 for k in ('prompt','negative','tags')) or
+            type(recipe.get('cfg')) not in (float,int) or not 0<=recipe['cfg']<=30):
+        raise ValueError('Invalid master prompt metadata')
+    upcoming=route.get('nextReset')
+    if upcoming is not None and (not isinstance(upcoming,dict) or
+            type(upcoming.get('target')) not in (int,float) or not -100000<=upcoming['target']<=c['steps']):
+        raise ValueError('Invalid next reset')
+    return dict(total=total,recipe=recipe,autoSeed=bool(route.get('autoSeed')),nextReset=upcoming,reseed=reseed,afterSeed=after,points=points,strength=strength,seed=seed,image=image,mode=route.get('mode','exact'),
                 reset=bool(route.get('reset')),resize=route.get('resize','crop'),upscaler=route.get('upscaler',''))
+
+
+def master_info(info,route):
+    recipe=route and route.get('recipe')
+    if not recipe:
+        return info
+    params=info.rsplit('\nSteps: ',1)[-1].removeprefix('Steps: ')
+    params=re.sub(r'(?<=, CFG scale: )[^,]+',str(recipe['cfg']),params,count=1)
+    if recipe['tags']:
+        fields=', Sigma reset steps: '+str(route['total'])+', Sigma reset tags: '+json.dumps(recipe['tags'])
+        left,sep,right=params.partition(', Version: ')
+        params=left+fields+sep+right
+    neg=recipe['negative']
+    return recipe['prompt']+('\nNegative prompt: '+neg if neg else '')+'\nSteps: '+params
+
+
+def extend_conditions(args,total):
+    # Neo defaults to schedule entry zero past the final boundary.
+    # Extend only the last entry, without touching cached conditioning.
+    def extend(seq):
+        if len(seq)>1 and seq[-1].end_at_step<total:
+            return [*seq[:-1],seq[-1]._replace(end_at_step=total)]
+        return seq
+    result=dict(args)
+    if hasattr(args.get('cond'),'batch'):
+        cond=result['cond']=copy(args['cond'])
+        cond.batch=[[copy(item) for item in group] for group in cond.batch]
+        for group in cond.batch:
+            for item in group:
+                item.schedules=extend(item.schedules)
+    if args.get('uncond') is not None:
+        result['uncond']=[extend(seq) for seq in args['uncond']]
+    return result
+
+
+def ancestral(a,b,eta,multiplier):
+    return min(b,eta*b*math.sqrt(max(0.,1-(b/a)**2)))*multiplier if a>b>0 else 0.
+
+
+def budget(mode,at,dest,target,normal):
+    restore=math.sqrt(max(0.,dest*dest-at*at))
+    if mode=='exact' or not target:
+        return 1.,restore
+    if mode=='shared':
+        target=restore
+    cap=min(1.,target/normal) if normal>0 else 1.
+    return cap,math.sqrt(max(0.,target**2-(normal*cap)**2))
+
+
+class ForgeStream:
+    """Track Neo's single-image generator, including NV's non-torch state."""
+    def __init__(self,image_rng):
+        self.image_rng=image_rng
+
+    def get_state(self):
+        gen=self.image_rng.generators[0]
+        return gen.get_state().clone() if hasattr(gen,'get_state') else deepcopy(gen)
+
+    def set_state(self,state):
+        gen=self.image_rng.generators[0]
+        if hasattr(gen,'set_state'):
+            gen.set_state(state)
+        else:
+            self.image_rng.generators[0]=deepcopy(state)
+
+    def manual_seed(self,seed):
+        from modules.rng import create_generator
+        self.image_rng.generators[0]=create_generator(seed)
 
 
 def restore_noise(rng, parent, route):
@@ -209,18 +287,23 @@ def generate(c, parent, stop, pause, progress, route=None):
             elif base or (route and route['image']):
                 source=source_latent(route,c,sd,initial,processing,shared)
             @torch.no_grad()
-            def segment(model, x, sigmas, extra_args=None, callback=None, disable=None):
+            def segment(model, x, sigmas, extra_args=None, callback=None, disable=None, eta=1., s_noise=1.):
                 schedule = sigmas.detach().cpu().clone()
                 if len(schedule) != c['steps']+1:
                     raise ValueError('Unexpected sigma schedule length')
-                rng = torch.Generator(device='cpu').manual_seed(c['seed'] ^ 0x52494E)
+                rng = ForgeStream(self.rng)
+                if route:
+                    model.steps=model.total_steps=route['total']
+                    if route['total']>c['steps']:
+                        extra_args=extend_conditions(extra_args,route['total'])
                 if parent:
                     if not torch.equal(schedule, parent['schedule']) or x.shape != parent['x'].shape:
                         raise ValueError('Forge schedule or latent shape changed. Restore the original settings.')
                     x = parent['x'].to(device=x.device, copy=True)
                 active_seed=restore_noise(rng,parent,route)
                 def noise(a,b):
-                    return torch.randn(x.shape, generator=rng, device='cpu').to(x)
+                    sample=self.rng.next()
+                    return sample*cap if cap<1 and step.count==len(path)-1 else sample
                 strength=route['strength'] if route else 1
                 points=route['points'] if route else list(range(start,stop+1))
                 def value(pos):
@@ -232,15 +315,24 @@ def generate(c, parent, stop, pause, progress, route=None):
                 path=torch.stack([value(pos) for pos in points])
                 if source is not None:
                     x=source.to(x)+initial.to(x)*path[0]
+                def amount(a,b):
+                    return ancestral(float(a),float(b),eta,s_noise) if c['sampler_name']=='Euler a' else 0.
+                def reset_budget(mode,at,pos,normal):
+                    dest=max(1,pos)
+                    return budget(mode,float(at),float(value(pos)),amount(value(dest-1),value(dest)),normal)
+                cap=1.
+                upcoming=route and route.get('nextReset')
+                if upcoming:
+                    cap,_=reset_budget(upcoming.get('mode','matched'),path[-1],upcoming['target'],amount(path[-2],path[-1]))
                 if parent and route and route['reset']:
-                    a,b=parent['sigma'],float(path[0])
-                    power=max(0,b*b-a*a)
-                    if route['mode']=='matched' and c['sampler_name']=='Euler a' and points[0]>0:
-                        prev=float(value(points[0]-1))
-                        power=max(0,b*b*(1-b*b/max(prev*prev,1e-20))-parent.get('fresh',0)**2)
-                    gen=torch.Generator(device='cpu').manual_seed(route['seed'])
-                    if route['mode']=='shared':gen=rng
-                    x=x+torch.randn(x.shape,generator=gen,device='cpu').to(x)*math.sqrt(power)
+                    _,extra=reset_budget(route['mode'],parent['sigma'],points[0],parent.get('fresh',0.))
+                    if extra:
+                        if route['autoSeed'] or route['mode']=='shared':
+                            draw=self.rng.next()
+                        else:
+                            gen=torch.Generator(device='cpu').manual_seed(route['seed'])
+                            draw=torch.randn(x.shape,generator=gen,device='cpu')
+                        x=x+draw.to(x)*extra
                 if route and route.get('afterSeed') is not None:
                     active_seed=route['afterSeed']
                     rng.manual_seed(active_seed)
@@ -253,13 +345,13 @@ def generate(c, parent, stop, pause, progress, route=None):
                     return native(m,*args,**kwargs)
                 step.count=0
                 count,latent,preview=walk(step,model,x,path,0,len(path)-1,extra_args,report,
-                        noise if c['sampler_name']=='Euler a' else None,pause,advance)
+                        noise if c['sampler_name']=='Euler a' else None,pause,advance,eta,s_noise)
                 end=start+count
                 a,b=float(path[count-1]),float(path[count])
                 result.update(noise_seed=active_seed,strength=strength,position=points[count],grid=schedule.tolist(),
-                              fresh=math.sqrt(max(0,b*b*(1-b*b/max(a*a,1e-20)))) if c['sampler_name']=='Euler a' else 0.)
+                              fresh=amount(a,b))
                 saved = latent.detach().cpu().contiguous().clone()
-                result.update(step=end, x=saved, schedule=schedule, rng=rng.get_state().clone(),
+                result.update(step=end, x=saved, schedule=schedule, rng=rng.get_state(),
                               identity=identity, model=str(self.sd_model_name), sigma=b,
                               digest=hashlib.sha256(saved.view(torch.uint8).numpy().tobytes()).hexdigest())
                 return latent if b==0 else preview
@@ -286,6 +378,7 @@ def generate(c, parent, stop, pause, progress, route=None):
                 history.append(dict(start=start,end=result['step'],config=c,noise_seed=result['noise_seed']))
                 image = output.images[0]
                 infotext = image.info.get('parameters') or (getattr(output,'infotexts',None) or [''])[0]
+                infotext=master_info(infotext,route)
                 data, fmt, fallback = encode_image(image,infotext,dict(model=result['model'],segments=history,digest=result['digest']),shared.opts,images.save_image_with_geninfo)
                 result.update(image=data,format=fmt,infotext=infotext)
                 if fallback is not None:

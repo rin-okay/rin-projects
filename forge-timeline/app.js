@@ -1729,17 +1729,19 @@ function moveLightbox(delta){
  lightboxIndex=index;paintLightbox();
 }
 $('#viewerPrev').onclick=()=>moveLightbox(-1);$('#viewerNext').onclick=()=>moveLightbox(1);
-let lightboxStage=$('#lightboxStage');
-// Leave contextmenu and touch-and-hold on the actual image to the browser.
-lightboxStage.addEventListener('contextmenu',()=>{lightboxGesture=null;lightboxStage.classList.remove('dragging');$('#viewerImage').style.transform='';$('#viewerImage').style.opacity=''})
-lightboxStage.addEventListener('pointerdown',e=>{
- if(e.target.closest('button')||!e.isPrimary||e.button!==0)return;
+let lightboxStage=$('#lightboxStage'),lightboxImage=$('#viewerImage');
+// Like Forge Mobile: touch uses the actual image's implicit capture. Never
+// retarget a touch to the wrapper or cancel the native context menu.
+lightboxImage.addEventListener('contextmenu',()=>{if(lightboxGesture?.dragging){lightboxStage.classList.remove('dragging');lightboxImage.style.transform='';lightboxImage.style.opacity=''}lightboxGesture=null})
+lightboxImage.addEventListener('pointerdown',e=>{
+ if(!e.isPrimary||e.button!==0)return;
  lightboxGesture={id:e.pointerId,x:e.clientX,y:e.clientY};
+ if(e.pointerType==='mouse')lightboxImage.setPointerCapture(e.pointerId);
 });
-lightboxStage.addEventListener('pointermove',e=>{
+lightboxImage.addEventListener('pointermove',e=>{
  let g=lightboxGesture;if(!g||g.id!==e.pointerId)return;
- let x=e.clientX-g.x,y=e.clientY-g.y,img=$('#viewerImage');
- if(!g.dragging){if(Math.hypot(x,y)<10)return;g.dragging=true;lightboxStage.setPointerCapture(e.pointerId);lightboxStage.classList.add('dragging')}
+ let x=e.clientX-g.x,y=e.clientY-g.y,img=lightboxImage;
+ if(!g.dragging){if(Math.hypot(x,y)<10)return;g.dragging=true;lightboxStage.classList.add('dragging')}
  if(Math.abs(x)>Math.abs(y)){let edge=(x>0&&lightboxIndex===0)||(x<0&&lightboxIndex===lightboxItems().length-1);img.style.transform='translateX('+(edge?x*.22:x*.8)+'px)';img.style.opacity=''}
  else if(y>0){img.style.transform='translateY('+y*.65+'px)';img.style.opacity=String(Math.max(.35,1-y/450))}
 });
@@ -1751,9 +1753,9 @@ function finishLightboxGesture(e,canceled=false){
  if(y>85&&y>Math.abs(x)*1.25){browserCloseDetail();return}
  if(Math.abs(x)>45&&Math.abs(x)>Math.abs(y)*1.2)moveLightbox(x<0?1:-1);
 }
-lightboxStage.addEventListener('pointerup',e=>finishLightboxGesture(e));
-lightboxStage.addEventListener('pointercancel',e=>finishLightboxGesture(e,true));
-lightboxStage.addEventListener('lostpointercapture',e=>finishLightboxGesture(e,true));
+lightboxImage.addEventListener('pointerup',e=>finishLightboxGesture(e));
+lightboxImage.addEventListener('pointercancel',e=>finishLightboxGesture(e,true));
+lightboxImage.addEventListener('lostpointercapture',e=>finishLightboxGesture(e,true));
 function buildBrowserItems(reset=false){
  let catalog=browserCatalog(),query=$('#browserSearch').value.trim().toLowerCase(),sort=$('#browserSort').value;
  browserItems=catalog.filter(i=>(viewerFolder==='all'||i.folder===viewerFolder)&&(!query||(browserName(i)+' '+i.name+' '+i.prompt+' '+Object.values(i.fields).join(' ')).toLowerCase().includes(query)));

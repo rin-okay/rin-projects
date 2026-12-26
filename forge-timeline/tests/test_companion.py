@@ -77,6 +77,25 @@ class TestCompanion(unittest.TestCase):
             self.assertEqual(r.headers.get_content_type(),'image/png')
             self.assertEqual(r.read(),PNG)
 
+    def test_native_image_head_and_range(self):
+        path=self.url+'/'+('a'*32)+'.png'
+        with urlopen(Request(path,method='HEAD')) as r:
+            self.assertEqual(r.status,200)
+            self.assertEqual(int(r.headers['Content-Length']),len(PNG))
+            self.assertEqual(r.headers['Accept-Ranges'],'bytes')
+            self.assertEqual(r.read(),b'')
+            etag=r.headers['ETag']
+        with urlopen(Request(path,headers={'Range':'bytes=0-7','If-Range':etag})) as r:
+            self.assertEqual(r.status,206)
+            self.assertEqual(r.headers['Content-Range'],f'bytes 0-7/{len(PNG)}')
+            self.assertEqual(r.read(),PNG[:8])
+        with urlopen(Request(path,headers={'Range':'bytes=-8'})) as r:
+            self.assertEqual(r.status,206)
+            self.assertEqual(r.read(),PNG[-8:])
+        with self.assertRaises(HTTPError) as e:
+            urlopen(Request(path,headers={'Range':'bytes=9999-'}))
+        self.assertEqual(e.exception.code,416)
+
     def test_foreign_host_and_origin(self):
         for headers in ({'Host':'external.invalid'},{'Origin':'http://external.invalid'}):
             with self.assertRaises(HTTPError) as e:urlopen(Request(self.url+'/state',headers=headers))

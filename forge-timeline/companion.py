@@ -1,6 +1,7 @@
 """Run alongside Forge with Python 3.10+. No pip packages required."""
 import argparse
 import json
+import hashlib
 import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -21,17 +22,36 @@ def node_scripts():
 
 class Handler(BaseHTTPRequestHandler):
     def reply(self, code, data, mime='application/json', filename=None):
+        content_range=None
+        etag=None
+        if filename and code==200:
+            etag='"'+hashlib.sha256(data).hexdigest()+'"'
+            # Match normal file-server behavior for native image consumers.
+            if self.command=='GET' and self.headers.get('If-Range',etag)==etag:
+                match=re.fullmatch(r'bytes=([0-9]{0,20})-([0-9]{0,20})',self.headers.get('Range',''))
+                if match and any(match.groups()):
+                    first,last=match.groups()
+                    total=len(data)
+                    start=int(first) if first else max(0,total-int(last))
+                    end=min(total-1,int(last)) if first and last else total-1
+                    if start>=total or end<start:
+                        code=416;data=b'';content_range=f'bytes */{total}'
+                    else:
+                        data=data[start:end+1];code=206;content_range=f'bytes {start}-{end}/{total}'
         self.send_response(code)
         self.send_header('Content-Type',mime)
         self.send_header('Content-Length',str(len(data)))
         self.send_header('Cache-Control','private, max-age=60' if filename else 'no-store')
         if filename:
             self.send_header('Content-Disposition',f'inline; filename="{filename}"')
+            self.send_header('Accept-Ranges','bytes')
+            if etag:self.send_header('ETag',etag)
+            if content_range:self.send_header('Content-Range',content_range)
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('Referrer-Policy','no-referrer')
         self.send_header('Content-Security-Policy',"default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
         self.end_headers()
-        self.wfile.write(data)
+        if self.command!="HEAD":self.wfile.write(data)
 
     def do_GET(self):
         # The companion is a trusted-LAN service. Reject cross-site requests
@@ -62,7 +82,7 @@ class Handler(BaseHTTPRequestHandler):
             if not re.fullmatch('[0-9]{1,8}',size) or not 0<int(size)<=12582912:
                 return self.reply(400,b'{"detail":"Invalid command size"}')
             body=self.rfile.read(int(size))
-        elif self.command!='GET' or not re.fullmatch(r'/(state|[0-9a-f]{32}(?:-latent)?(?:-display)?(?:\.(?:png|jpg|jpeg|webp|avif|jxl|heif))?)',self.path):
+        elif self.command not in ('GET','HEAD') or not re.fullmatch(r'/(state|[0-9a-f]{32}(?:-latent)?(?:-display)?(?:\.(?:png|jpg|jpeg|webp|avif|jxl|heif))?)',self.path):
             return self.reply(404,b'{}')
         backend_path=re.sub(r'\.(png|jpg|jpeg|webp|avif|jxl|heif)$','',self.path)
         req=request.Request(self.server.target+backend_path,body,headers={
@@ -84,6 +104,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(502,b'{"detail":"Could not reach Forge. Check its port and extension."}')
 
     do_POST=do_GET
+    do_HEAD=do_GET
 
     def log_message(self,*args):
         pass

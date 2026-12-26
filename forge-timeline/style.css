@@ -553,3 +553,13 @@ body.browser-active .shell{max-width:none;width:100%;height:100%;min-height:0;pa
 #dockImage,#viewerImage{-webkit-touch-callout:default!important;-webkit-user-select:auto;user-select:auto;pointer-events:auto;touch-action:manipulation} .lightbox-stage{touch-action:none} #viewerMetaDetails[hidden],#viewerSummary[hidden]{display:none!important}
 
 .lightbox-bottom[hidden]{display:none!important}
+
+/* Compact generation and hiresfix controls; leave editors and other panels unchanged. */
+#configFields,#hiresFields{padding:6px;gap:4px 7px}
+#configFields label,#hiresFields label{min-width:0;gap:2px;font-size:11px;line-height:1.15}
+#configFields input:not([type=range]),#configFields select,#hiresFields input:not([type=range]){min-height:30px;height:30px;padding:3px 6px;border-radius:5px}
+#configFields .setting-slider,#hiresFields .setting-slider{height:23px;min-height:23px;margin:0;padding:0}
+#configFields .sliderhead,#hiresFields .sliderhead{line-height:1.15}
+#configFields .info{margin:0;font-size:10px;line-height:1.25}
+.config .metadata-action{padding:3px 6px}
+.config .metadata-action button{min-height:30px;padding:3px 8px;font-size:12px}

@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import secrets
 import threading
+import tempfile
 import traceback
 from contextlib import closing
 from uuid import uuid4
@@ -16,6 +17,45 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 PREFIX = '/rin-timeline/v1'
 LIMIT = 96
+
+IMAGE_TYPES = {'png':'image/png','jpg':'image/jpeg','jpeg':'image/jpeg','webp':'image/webp',
+               'avif':'image/avif','jxl':'image/jxl','heif':'image/heif'}
+DISPLAY_FALLBACK = {'jxl','heif'}
+
+
+def lossless_png(image):
+    buf = io.BytesIO()
+    image.save(buf, format='PNG')
+    return buf.getvalue()
+
+
+def encode_image(image, infotext, timeline, opts, saver):
+    """Use Forge's native saving routine without adding files to its gallery."""
+    fmt = str(opts.samples_format).lower().lstrip('.')
+    if fmt not in IMAGE_TYPES:
+        raise ValueError('Unsupported Forge image format: '+fmt)
+    # PNG carries the separate Timeline text entry. Other formats use EXIF where
+    # Forge supports it, so append the extra information to the infotext.
+    metadata = json.dumps(timeline)
+    info = infotext or ''
+    if fmt != 'png':
+        info += '\nTimeline: '+metadata
+    with tempfile.TemporaryDirectory(prefix='rin-timeline-') as tmp:
+        path = Path(tmp)/('image.'+fmt)
+        saver(image, info, str(path), extension='.'+fmt,
+              existing_pnginfo={'Timeline':metadata})
+        data = path.read_bytes()
+    return data, fmt, lossless_png(image) if fmt in DISPLAY_FALLBACK else None
+
+
+def image_response_data(record, decoded=False, display=False):
+    prefix = 'decoded_' if decoded else ''
+    if display and record.get(prefix+'display_png') is not None:
+        return record[prefix+'display_png'], 'png'
+    data = record.get(prefix+'image')
+    if data is None:  # compatible with legacy PNG records and test fixtures
+        data = record.get(prefix+'png')
+    return data, record.get(prefix+'format','png') if data is not None else 'png'
 
 
 def config(data):
@@ -114,7 +154,7 @@ def source_latent(route, c, sd, initial, processing, shared):
     import numpy as np
     import torch
     import modules.devices as devices
-    with Image.open(io.BytesIO(route['source']['png'] if route.get('source') else base64.b64decode(route['image'],validate=True))) as src:
+    with Image.open(io.BytesIO((route['source'].get('source_png') or image_response_data(route['source'])[0]) if route.get('source') else base64.b64decode(route['image'],validate=True))) as src:
         if src.width*src.height>20000000:
             raise ValueError('Image exceeds 20 megapixels')
         image=ImageOps.exif_transpose(src).convert('RGB')
@@ -137,7 +177,7 @@ def source_latent(route, c, sd, initial, processing, shared):
 
 def generate(c, parent, stop, pause, progress, route=None):
     import torch
-    from modules import processing, shared, sd_samplers
+    from modules import processing, shared, sd_samplers, images
     from modules.call_queue import queue_lock
     from modules.sd_models import apply_token_merging
     result = {}
@@ -242,14 +282,17 @@ def generate(c, parent, stop, pause, progress, route=None):
                 output = processing.process_images(p)
                 if not result or not output.images or shared.state.interrupted:
                     raise RuntimeError('Forge interrupted sampling or returned no image')
-                buf = io.BytesIO()
-                from PIL.PngImagePlugin import PngInfo
-                info = PngInfo()
                 history = parent['history'][:] if parent else []
                 history.append(dict(start=start,end=result['step'],config=c,noise_seed=result['noise_seed']))
-                info.add_itxt('Timeline', json.dumps(dict(model=result['model'],segments=history,digest=result['digest'])))
-                output.images[0].save(buf, format='PNG', pnginfo=info)
-                result['png'] = buf.getvalue()
+                image = output.images[0]
+                infotext = image.info.get('parameters') or (getattr(output,'infotexts',None) or [''])[0]
+                data, fmt, fallback = encode_image(image,infotext,dict(model=result['model'],segments=history,digest=result['digest']),shared.opts,images.save_image_with_geninfo)
+                result.update(image=data,format=fmt,infotext=infotext)
+                if fallback is not None:
+                    result['display_png'] = fallback
+                # The pixel upscaler must see lossless base pixels, not a JPEG/WebP export.
+                if result['sigma']==0 and fmt!='png':
+                    result['source_png'] = fallback or lossless_png(image)
         finally:
             shared.state.end()
             shared.total_tqdm.clear()
@@ -260,8 +303,7 @@ def decode_current(record):
     """Full VAE decode of a copy of the saved sampler tensor."""
     import torch
     from PIL import Image
-    from PIL.PngImagePlugin import PngInfo
-    from modules import shared, devices
+    from modules import shared, devices, images
     from modules.call_queue import queue_lock
 
     with queue_lock, torch.inference_mode():
@@ -277,12 +319,10 @@ def decode_current(record):
         if not torch.isfinite(rgb).all():
             raise ValueError('The VAE returned non-finite pixels.')
         pixels = ((rgb + 1) * 127.5).round().clamp(0,255).to(torch.uint8).permute(1,2,0).contiguous().numpy()
-        buf = io.BytesIO()
-        info = PngInfo()
-        info.add_itxt('Timeline', json.dumps(dict(model=record['model'], segments=record['history'],
-            digest=record['digest'], step=record['step'], sigma=record['sigma'], image='decoded latent')))
-        Image.fromarray(pixels).save(buf, format='PNG', pnginfo=info)
-        return buf.getvalue()
+        return encode_image(Image.fromarray(pixels),record.get('infotext',''),
+            dict(model=record['model'],segments=record['history'],digest=record['digest'],
+                 step=record['step'],sigma=record['sigma'],image='decoded latent'),
+            shared.opts,images.save_image_with_geninfo)
 
 
 class Sessions:
@@ -299,7 +339,7 @@ class Sessions:
     def status(self):
         with self.lock:
             return dict(protocol=2,seed_nodes=True,latent_decode=True,decode_job=self.decode_job.copy(),job=self.job.copy(), records=[
-                {k:v for k,v in r.items() if k not in ('png','decoded_png','x','schedule','rng','identity','history')}
+                {k:v for k,v in r.items() if k not in ('png','decoded_png','image','decoded_image','source_png','display_png','decoded_display_png','infotext','x','schedule','rng','identity','history')}
                 for r in self.records.values()])
 
     def command(self, d):
@@ -322,16 +362,17 @@ class Sessions:
                 record=self.records.get(uid)
                 if not record:
                     raise ValueError('Checkpoint expired')
-                if record.get('decoded_png') is not None:
-                    return dict(id=uid,state='complete')
+                if image_response_data(record,True)[0] is not None:
+                    return dict(id=uid,state='complete',format=record.get('decoded_format','png'))
                 self.decode_job=dict(id=uid,state='running')
                 def decode_work():
                     try:
                         result=self.decoder(record)
                         with self.lock:
-                            record['decoded_png']=result
-                            record['decoded']=True
-                            self.decode_job.update(state='complete')
+                            data,fmt,fallback=result if isinstance(result,tuple) else (result,'png',None)
+                            record.update(decoded_image=data,decoded_format=fmt,decoded=True)
+                            if fallback is not None:record['decoded_display_png']=fallback
+                            self.decode_job.update(state='complete',format=fmt)
                     except Exception as exc:
                         with self.lock:
                             self.decode_job.update(state='error',error=str(exc) or type(exc).__name__)
@@ -407,12 +448,15 @@ def mount(_, app):
             if op=='state':
                 return sessions.status()
             with sessions.lock:
-                if op.endswith('-latent'):
-                    record=sessions.records.get(op[:-7],{})
-                    if record.get('decoded_png') is not None:
-                        return Response(record['decoded_png'],media_type='image/png')
-                if op in sessions.records:
-                    return Response(sessions.records[op]['png'],media_type='image/png')
+                display=op.endswith('-display')
+                key=op.removesuffix('-display')
+                decoded=key.endswith('-latent')
+                key=key.removesuffix('-latent')
+                if key in sessions.records:
+                    data,fmt=image_response_data(sessions.records[key],decoded,display)
+                    if data is not None:
+                        return Response(data,media_type=IMAGE_TYPES[fmt],headers={
+                            'Content-Disposition':f'inline; filename="timeline-{key}'+('-latent' if decoded else '')+('-display' if display else '')+'.'+fmt+'"'})
         if request.method=='POST' and op=='command':
             try:
                 payload=await request.json()

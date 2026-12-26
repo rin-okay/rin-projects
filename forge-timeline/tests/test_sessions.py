@@ -90,10 +90,30 @@ class Tests(unittest.TestCase):
         self.assertEqual(s.status()['decode_job']['state'],'complete')
         self.assertEqual(s.job,original_job)
         self.assertEqual((record['x'],record['rng'],record['step'],record['png']),(latent,rng,7,b'preview'))
-        self.assertEqual(record['decoded_png'],b'decoded')
-        self.assertNotIn('decoded_png',s.status()['records'][0])
+        self.assertEqual(record['decoded_image'],b'decoded')
+        self.assertNotIn('decoded_image',s.status()['records'][0])
         self.assertEqual(s.command(dict(action='decode',id='sample'))['state'],'complete')
         self.assertEqual(calls,[latent])
+
+    def test_native_image_encoding(self):
+        import io
+        from PIL import Image
+        image=Image.new('RGB',(12,8),'red')
+        calls=[]
+        opts=SimpleNamespace(samples_format='webp',jpeg_quality=72,webp_lossless=True,enable_pnginfo=False)
+        def saver(img,info,path,extension,existing_pnginfo):
+            calls.append((extension,info,existing_pnginfo))
+            img.save(path,quality=opts.jpeg_quality,lossless=opts.webp_lossless)
+        for ext,expected in [('png','PNG'),('jpg','JPEG'),('webp','WEBP')]:
+            opts.samples_format=ext
+            data,fmt,fallback=api['encode_image'](image,'test prompt',{'step':7},opts,saver)
+            self.assertEqual(fmt,ext)
+            self.assertEqual(Image.open(io.BytesIO(data)).format,expected)
+            self.assertIsNone(fallback)
+            self.assertEqual(calls[-1][0],'.'+ext)
+            self.assertIn('Timeline',calls[-1][2])
+            self.assertEqual(api['image_response_data'](dict(image=data,format=fmt)),(data,fmt))
+        self.assertEqual(api['image_response_data'](dict(decoded_image=b'raw',decoded_format='heif',decoded_display_png=b'png'),True,True),(b'png','png'))
 
     def test_rewind_and_resume(self):
         route=api['route_options']

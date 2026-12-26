@@ -26,7 +26,7 @@ vm.runInThisContext(`
 let records=[],jobs=[],job={}
 apiLive=async d=>{
  if(!d)return {records,job,seed_nodes:true,latent_decode:true}
- if(d.action==='decode'){records.find(r=>r.id===d.id).decoded=true;return {state:'complete',id:d.id}}
+ if(d.action==='decode'){records.find(r=>r.id===d.id).decoded=true;return {state:'complete',id:d.id,format:'jpeg'}}
  if(d.action==='delete'){records=records.filter(r=>r.id!==d.id);return {}}
  let parent=records.find(r=>r.id===d.parent)
  if(d.parent&&!parent)throw Error('missing parent')
@@ -34,7 +34,7 @@ apiLive=async d=>{
  if(!x.every((v,i)=>i===0||x[i-1]<v))throw Error('bad points '+x)
  if(parent&&!d.route.reset&&parent.position!==x[0])throw Error('positions mismatch')
  job={id:'r'+jobs.length};jobs.push(d)
- records.push({id:job.id,step:(parent?.step||0)+x.length-1,sigma:d.config.steps-x.at(-1),position:x.at(-1),grid:Array.from({length:d.config.steps+1},(_,i)=>d.config.steps-i),model:'test'})
+ records.push({id:job.id,step:(parent?.step||0)+x.length-1,sigma:d.config.steps-x.at(-1),position:x.at(-1),grid:Array.from({length:d.config.steps+1},(_,i)=>d.config.steps-i),model:'test',format:'webp'})
  return job
 }
 imageBytes=async(src)=> {if(!src)throw Error('Choose an img2img source image first.');return 'xxx'}
@@ -68,8 +68,10 @@ function testWorkflow(text=testSample){
  await run();console.log('pause',activeStep,paused,checkpoints.length)
  if(activeStep!==12||!paused)throw Error('pause')
  const prevId=config._live.id, prevJobs=jobs.length, prevCount=gallery.length
+ if(!$('#dockImage').src.endsWith('.webp'))throw Error('native preview extension')
  await manualDecode()
  if(activeStep!==12||!paused||config._live.id!==prevId||jobs.length!==prevJobs||gallery.length!==prevCount+1||!gallery[0].spec.decoded)throw Error('latent decode changed generation '+JSON.stringify({activeStep,paused,id:config._live.id,prevId,jobs:jobs.length,prevJobs,gallery:gallery.length,prevCount,decoded:gallery[0]?.spec.decoded,liveLock,running}))
+ if(!gallery[0].src.endsWith('-latent.jpeg')||gallery[0].spec.format!=='jpeg'||!imagePath(prevId,false,'heif').endsWith('-display.png')||!imagePath(prevId,false,'heif',true).endsWith('.heif'))throw Error('image format paths')
  const savedCheckpoints=checkpoints.length
  $('#galleryContext2').onclick()
  if(gallery.length||checkpoints.length!==savedCheckpoints)throw Error('clear gallery')

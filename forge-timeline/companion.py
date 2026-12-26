@@ -62,15 +62,21 @@ class Handler(BaseHTTPRequestHandler):
             if not re.fullmatch('[0-9]{1,8}',size) or not 0<int(size)<=12582912:
                 return self.reply(400,b'{"detail":"Invalid command size"}')
             body=self.rfile.read(int(size))
-        elif self.command!='GET' or not re.fullmatch(r'/(state|[0-9a-f]{32}(?:-latent)?(?:\.png)?)',self.path):
+        elif self.command!='GET' or not re.fullmatch(r'/(state|[0-9a-f]{32}(?:-latent)?(?:-display)?(?:\.(?:png|jpg|jpeg|webp|avif|jxl|heif))?)',self.path):
             return self.reply(404,b'{}')
-        backend_path=self.path.removesuffix('.png')
+        backend_path=re.sub(r'\.(png|jpg|jpeg|webp|avif|jxl|heif)$','',self.path)
         req=request.Request(self.server.target+backend_path,body,headers={
             'Content-Type':'application/json','X-Timeline-Key':self.server.key})
         try:
             with request.urlopen(req,timeout=12) as res:
-                mime='image/png' if res.headers.get_content_type()=='image/png' else 'application/json'
-                filename='timeline-'+backend_path[1:]+'.png' if mime=='image/png' and re.fullmatch(r'/[0-9a-f]{32}(?:-latent)?',backend_path) else None
+                types={'image/png':'png','image/jpeg':'jpg','image/webp':'webp','image/avif':'avif','image/jxl':'jxl','image/heif':'heif'}
+                mime=res.headers.get_content_type()
+                filename=None
+                if mime in types and re.fullmatch(r'/[0-9a-f]{32}(?:-latent)?(?:-display)?',backend_path):
+                    native=re.fullmatch(r'inline; filename="(timeline-[0-9a-f]{32}(?:-latent)?(?:-display)?\.(?:png|jpg|jpeg|webp|avif|jxl|heif))"',res.headers.get('Content-Disposition',''))
+                    filename=native.group(1) if native else 'timeline-'+backend_path[1:]+'.'+types[mime]
+                elif mime not in types:
+                    mime='application/json'
                 return self.reply(200,res.read(),mime,filename)
         except error.HTTPError as exc:
             return self.reply(exc.code,exc.read())

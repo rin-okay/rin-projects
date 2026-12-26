@@ -1024,13 +1024,17 @@ function loadPixels(src){
 function generateCheckpointThumbnail(cp){
  const id=cp.state.config._live?.id
  if(!id)return
- loadPixels('/'+id).then(img=>{
+ loadPixels(imagePath(id,false,cp.state.config._live?.format)).then(img=>{
   let c=document.createElement('canvas');c.width=112;c.height=Math.max(1,Math.round(img.height*112/img.width));c.getContext('2d').drawImage(img,0,0,c.width,c.height)
   cp.thumbnail=thumbnailFromCanvas(c);persistSaves();renderDockCheckpoints()
  }).catch(()=>{})
 }
 let decodingNow=false
-function imagePath(id,decoded=false){return '/'+id+(decoded?'-latent':'')+'.png'}
+function imageFormat(fmt){return ['png','jpg','jpeg','webp','avif','jxl','heif'].includes(fmt)?fmt:'png'}
+function imagePath(id,decoded=false,fmt='png',original=false){
+ fmt=imageFormat(fmt);const fallback=!original&&['jxl','heif'].includes(fmt);
+ return '/'+id+(decoded?'-latent':'')+(fallback?'-display.png':'.'+fmt)
+}
 async function decodeLive(){
  const rec=config._live
  if(!rec)throw Error('Generate a latent first.')
@@ -1041,12 +1045,13 @@ async function decodeLive(){
  for(let i=0;job.state==='running'&&i<2400;i++){
   await new Promise(ok=>setTimeout(ok,250))
   const state=await apiLive()
-  if(state.records.some(r=>r.id===rec.id&&r.decoded)){job={state:'complete'};break}
+  if(state.records.some(r=>r.id===rec.id&&r.decoded)){job={state:'complete',format:state.records.find(r=>r.id===rec.id)?.decoded_format};break}
   job=state.decode_job||{}
   if(job.id!==rec.id)throw Error('Decode job was replaced.')
  }
  if(job.state!=='complete')throw Error(job.error||'Latent decode did not finish.')
  if(config._live?.id!==rec.id)return
+ rec.decoded_format=imageFormat(job.format);
  return paintLive(true,null,true,true)
 }
 async function manualDecode(){
@@ -1059,13 +1064,14 @@ async function manualDecode(){
 async function paintLive(render=false,saved=null,record=false,decoded=false){
  const rev=++paintRevision,c=$('#canvas'),rec=config._live,id=saved?.record||rec?.id
  decoded=!!(saved?.decoded||decoded)
- const src=id?imagePath(id,decoded):stages[0].img2img?config.img2imgImage?.data:null
+ const fmt=imageFormat(saved?.format||(decoded?rec?.decoded_format:rec?.format));
+ const src=id?imagePath(id,decoded,fmt):stages[0].img2img?config.img2imgImage?.data:null
  if(!src){$('#dockImage').hidden=true;$('#dockImage').removeAttribute('src');c.width=480;c.height=270;previewSpec=null;paintedPreviewSpec=null;paintedPreviewBranch=null;gallerySelected=null;renderGallery();return}
  const img=await loadPixels(src)
  if(rev!==paintRevision)return
  c.width=img.width;c.height=img.height;c.getContext('2d').drawImage(img,0,0)
  $('#dockImage').src=src;$('#dockImage').hidden=false
- const spec=saved||{step:activeStep,sigma:rec?.sigma??0,width:c.width,height:c.height,seed:config.seed,latentKey,lastNoiseSeed,record:id,render,decoded,metadata:id?currentMetadata():null,folder:stages[0].img2img?'img2img':'txt2img',branch:branchName}
+ const spec=saved||{step:activeStep,sigma:rec?.sigma??0,width:c.width,height:c.height,seed:config.seed,latentKey,lastNoiseSeed,record:id,render,decoded,format:fmt,metadata:id?currentMetadata():null,folder:stages[0].img2img?'img2img':'txt2img',branch:branchName}
  previewSpec=copyState(spec);paintedPreviewBranch=branchID;paintedPreviewSpec=copyState(spec)
  lastPreview=spec.step;gallerySelected=null
  if(record&&id){
@@ -1081,7 +1087,7 @@ function addToBrowser(id,folder,decoded=false){
  const existing=viewerSamples.find(x=>x.file===id&&!!x.decoded===decoded)
  const spec=previewSpec?.record===id?previewSpec:null
  const m=metadata(spec?.metadata||currentMetadata())
- const item=existing?{...existing,folder}:{file:id,decoded,name:(spec?.branch||branchName)+' · '+(spec?.step??activeStep)+' · '+id.slice(0,6)+(decoded?' · latent':''),folder,fields:m.fields,prompt:m.pos,negative:m.negative,width:spec?.width||config.width,height:spec?.height||config.height,strength:config.img2imgStrength||.5}
+ const item=existing?{...existing,folder}:{file:id,decoded,format:imageFormat(spec?.format),name:(spec?.branch||branchName)+' · '+(spec?.step??activeStep)+' · '+id.slice(0,6)+(decoded?' · latent':''),folder,fields:m.fields,prompt:m.pos,negative:m.negative,width:spec?.width||config.width,height:spec?.height||config.height,strength:config.img2imgStrength||.5}
  if(!viewerSamples.some(x=>x.file===id&&x.folder===folder&&!!x.decoded===decoded))viewerSamples.push(item)
  try{localStorage.setItem('timeline-browser-v2',JSON.stringify(viewerSamples.filter(x=>x.file.length===32)))}catch{}
 }
@@ -1135,7 +1141,7 @@ async function segmentLive(){
  const count=rec.step-local
  if(count<1||count>=points.length)throw Error('Unexpected Forge step count. Reset this tab.')
  cursor=start+count;activeStep=base+count;activeStage=first.stage
- config._live={id:rec.id,sigma:rec.sigma,position:rec.position,width:c.width,height:c.height,digest:rec.digest}
+ config._live={id:rec.id,sigma:rec.sigma,position:rec.position,width:c.width,height:c.height,digest:rec.digest,format:imageFormat(rec.format)}
  config.model=rec.model;delete config._reseed;delete config._reset
  st.grid=rec.grid;st.gridKey=gridKey(st)
  latentKey=rec.id
@@ -1651,10 +1657,10 @@ const viewerSamples=[];
 let viewerFolder='all',viewerItem=null,browserItems=[],browserColumns=1,browserRowHeight=110,browserRendered='',browserFrame=0,browserScrollByFolder={};
 try{for(let item of JSON.parse(localStorage.getItem('timeline-browser-v2')||'[]'))if(/^[a-f0-9]{32}$/.test(item.file))viewerSamples.push(item)}catch{}
 function viewerSelected(){return viewerItem||null}
-function viewerSrc(item){return item.file.startsWith('data:')?item.file:imagePath(item.file,!!item.decoded)}
-function browserName(item){return item.filename||item.name+'.png'}
+function viewerSrc(item,original=false){return item.file.startsWith('data:')?item.file:imagePath(item.file,!!item.decoded,item.format,original)}
+function browserName(item){return item.filename||item.name+'.'+imageFormat(item.format)}
 function browserCatalog(){
- return viewerSamples.map((item,order)=>({...item,id:item.file+'-'+item.folder+(item.decoded?'-latent':''),filename:item.name+'.png',order}))
+ return viewerSamples.map((item,order)=>({...item,id:item.file+'-'+item.folder+(item.decoded?'-latent':''),filename:item.name+'.'+imageFormat(item.format),order}))
 }
 let lightboxMode='browser',lightboxGallery=[],lightboxIndex=0,lightboxGesture=null;
 function browserCloseDetail(){
@@ -1692,7 +1698,7 @@ function paintLightbox(){
  }
  $('#viewerPosition').textContent=(lightboxIndex+1).toLocaleString()+' / '+list.length.toLocaleString();
  $('#viewerPrev').disabled=lightboxIndex===0;$('#viewerNext').disabled=lightboxIndex===list.length-1;
- const pngLink=$('#viewerOpenPNG'),src=isBrowser?viewerSrc(item):item.src;pngLink.href=src;
+ const pngLink=$('#viewerOpenPNG'),src=isBrowser?viewerSrc(item,true):item.spec.record?imagePath(item.spec.record,!!item.spec.decoded,item.spec.format,true):item.src;pngLink.href=src;pngLink.textContent=src.startsWith('data:')?'Image':imageFormat(isBrowser?item.format:item.spec.format).toUpperCase();
  // Browsers block top-level navigation to data URLs; download local inputs instead.
  if(src.startsWith('data:'))pngLink.download='timeline-source.'+(src.startsWith('data:image/jpeg')?'jpg':src.startsWith('data:image/webp')?'webp':'png');else pngLink.removeAttribute('download');
  $('#viewerImports').hidden=!isBrowser;syncViewerLocks();browserRendered='';scheduleBrowserWindow();
@@ -1820,11 +1826,11 @@ $('#galleryContext2').onclick=()=>{gallery=[];gallerySelected=null;renderGallery
 $('#gallerySave').onclick=()=>{
  const id=previewSpec?.record||config._live?.id
  if(!id)return failLive(Error('Generate a preview before saving.'))
- const decoded=!!previewSpec?.decoded;const a=document.createElement('a');a.href=imagePath(id,decoded);a.download='timeline-'+id.slice(0,10)+(decoded?'-latent':'')+'.png';document.body.appendChild(a);a.click();a.remove()
+ const decoded=!!previewSpec?.decoded,fmt=imageFormat(previewSpec?.format||config._live?.format);const a=document.createElement('a');a.href=imagePath(id,decoded,fmt,true);a.download='timeline-'+id.slice(0,10)+(decoded?'-latent':'')+'.'+fmt;document.body.appendChild(a);a.click();a.remove()
  addToBrowser(id,'saved',decoded)
  
  let b=$('#gallerySave'),label=$('#gallerySaveText');
- clearTimeout(gallerySaveTimer);b.classList.remove('is-saved');void b.offsetWidth;b.classList.add('is-saved');label.textContent='Download';$('#gallerySaveStatus').textContent='PNG download requested.';
+ clearTimeout(gallerySaveTimer);b.classList.remove('is-saved');void b.offsetWidth;b.classList.add('is-saved');label.textContent='Download';$('#gallerySaveStatus').textContent='Image download requested.';
  gallerySaveTimer=setTimeout(()=>{b.classList.remove('is-saved');label.textContent='Save';$('#gallerySaveStatus').textContent=''},1100)
 };
 function renderGallery(){let root=$('#galleryList');root.innerHTML=gallery.length?gallery.map(g=>'<button class="gallery-thumb '+(g.id===gallerySelected?'selected':'')+'" data-gallery="'+g.id+'" title="'+esc(g.branch+' · step '+g.spec.step)+'" aria-label="'+esc('View '+g.branch+' render at step '+g.spec.step)+'"><img src="'+g.src+'" alt=""></button>').join(''):'<span class="gallery-empty">No renders yet</span>';root.querySelectorAll('[data-gallery]').forEach(b=>b.onclick=()=>{openGalleryImage(b.dataset.gallery)})}
@@ -1956,7 +1962,7 @@ async function refreshMemory(){
  list.replaceChildren()
  for(const r of records.slice().reverse()){
   const row=document.createElement('div'),link=document.createElement('a'),del=document.createElement('button')
-  link.href='/'+r.id;link.download=r.id+'.png'
+  link.href=imagePath(r.id,false,r.format,true);link.download=r.id+'.'+imageFormat(r.format)
   link.textContent='Step '+r.step+' · σ '+r.sigma.toFixed(3)+' · '+r.id.slice(0,6)
   del.textContent='Delete'
   del.disabled=running||config._live?.id===r.id||config._baseImage===r.id

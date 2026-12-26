@@ -98,8 +98,15 @@ class Handler(BaseHTTPRequestHandler):
         backend_path=re.sub(r'\.(png|jpg|jpeg|webp|avif|jxl|heif)$','',self.path)
         req=request.Request(self.server.target+backend_path,body,headers={
             'Content-Type':'application/json','X-Timeline-Key':self.server.key})
+        # Large photo normalization can take longer than a generation command.
+        # Bounded image operations get an extended timeout.
+        timeout=12
+        if body and self.path=='/command':
+            try:
+                if json.loads(body).get('action') in ('controlImage','controlDetect','lumexPreview'):timeout=60
+            except (ValueError,AttributeError):pass
         try:
-            with request.urlopen(req,timeout=12) as res:
+            with request.urlopen(req,timeout=timeout) as res:
                 types={'image/png':'png','image/jpeg':'jpg','image/webp':'webp','image/avif':'avif','image/jxl':'jxl','image/heif':'heif'}
                 mime=res.headers.get_content_type()
                 filename=None
@@ -111,6 +118,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200,res.read(),mime,filename)
         except error.HTTPError as exc:
             return self.reply(exc.code,exc.read())
+        except TimeoutError:
+            return self.reply(504,b'{"detail":"Forge timed out. Retry when it is idle."}')
         except OSError:
             return self.reply(502,b'{"detail":"Could not reach Forge. Check its port and extension."}')
 

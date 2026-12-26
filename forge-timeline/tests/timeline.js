@@ -83,13 +83,25 @@ function testWorkflow(text=testSample){
  setMaster('positive',masterText('positive')+' <lumex:mode=tonal:lum=0.2>')
  stages[0].control={...controlDefaults(),enabled:true,key:'a'.repeat(64),model:'line'}
  setControlRange(stages[0],3,14)
+ recompileFuture()
+ const controlMarkers=plan.filter(e=>e.type==='control')
+ if(controlMarkers.map(e=>e.node.action+':'+e.p).join()!=='on:3,off:14'||!rows.some(e=>e.type==='control'&&e.kind==='event'))throw Error('Missing inline ControlNet nodes')
+ if(compactNode(controlMarkers[0],6).badge!=='add'||compactNode(controlMarkers[1],6).badge!=='remove')throw Error('Incorrect ControlNet node badges')
  const conditioned=await buildWorkflow(),controlSegments=conditioned.ops.filter(o=>o.type==='segment')
  if(controlSegments.filter(o=>o.route.lumex).length!==1||controlSegments.some(o=>o.config.prompt.includes('lumex')||o.route.control.model!=='line'))throw Error('Conditioning plan')
  const cnInfo=currentMetadata()
  importMeta(cnInfo)
- if(controlPositions(stages[0]).join()!=='3,14'||!lumexTag(masterText('positive'))||!controlNodes(stages[0],0).includes('CN stop'))throw Error('ControlNet metadata')
+ if(controlPositions(stages[0]).join()!=='3,14'||!lumexTag(masterText('positive'))||!controlEvents(stages[0]).some(n=>n.action==='off'))throw Error('ControlNet metadata')
  importMeta(beforeControl)
- console.log('ControlNet range and Lumex metadata round trip passed')
+ // Direct FileReader path: no blob URL fetch on iOS.
+ const oldReader=global.FileReader,oldLive=apiLive
+ global.FileReader=class{readAsDataURL(file){this.result='data:image/jpeg;base64,AA==';this.onload()}}
+ let sent=null
+ apiLive=async d=>{sent=d;return {key:'b'.repeat(64)}}
+ const uploaded=await uploadControlReference({size:4})
+ if(sent.action!=='controlImage'||sent.data!=='AA=='||uploaded.key!=='b'.repeat(64))throw Error('Direct control image upload')
+ apiLive=oldLive;global.FileReader=oldReader
+ console.log('Inline ControlNet nodes, reference upload and Lumex metadata round trip passed')
  const savedApi=apiLive
  apiLive=async()=>({current:{checkpoint:'A',modules:[],dtype:'Auto'},presets:{SDXL:{}},preset:'SDXL',checkpoints:['A'],modules:[],dtypes:['Auto'],styles:[],extensions:[{name:'demo',label:'Demo',fields:[{label:'Strength',kind:'slider',value:.5,choices:[]}]}]})
  await loadPanels()

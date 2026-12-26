@@ -2,7 +2,6 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Forge · Timeline</title>
 <link rel="stylesheet" href="/timeline.css"><script defer src="/app.js"></script></head><body>
 <div class="editor-pane">
-<nav class="app-tabs" aria-label="Application sections"><div class="app-tabs-inner"><button id="appGenerate" type="button">Prompt</button><button id="appTimeline" type="button">Timeline</button><button id="appParams" type="button">Params</button><button id="appSliders" type="button">Sliders</button><button id="appSettings" type="button">Panels</button><button id="appViewer" type="button">Browser</button></div></nav>
 <div class="editor-scroll" id="editorScroll" role="region" aria-label="Generation editor" tabindex="0">
 <div class="shell">
 <div class="layout" id="generationView">
@@ -104,7 +103,9 @@
  </div>
 </section>
 </div>
-</div></div>
+</div>
+<nav class="app-tabs" aria-label="Application sections"><div class="app-tabs-inner"><button id="appGenerate" type="button">Prompt</button><button id="appTimeline" type="button">Timeline</button><button id="appParams" type="button">Params</button><button id="appSliders" type="button">Sliders</button><button id="appSettings" type="button">Panels</button><button id="appViewer" type="button">Browser</button></div></nav>
+</div>
 <section class="footer generation-dock" aria-label="Generation controls">
 <div class="dock-collapse-row"><button type="button" class="dock-collapse-handle" id="dockCollapseHandle" aria-label="Hide generation controls" aria-expanded="true" aria-controls="dockInner" title="Swipe down to hide controls; swipe up to show"></button><button type="button" id="collapsedRunBtn" class="primary" title="Start the generation.">Start</button></div>
 <div class="dock-inner" id="dockInner">

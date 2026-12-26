@@ -332,21 +332,35 @@ def control_image(data):
     from PIL import Image, ImageOps
     if not isinstance(data,str) or len(data)>11000000:
         raise ValueError('Select a control image under 8 MB')
-    raw=base64.b64decode(data,validate=True)
+    try:
+        raw=base64.b64decode(data,validate=True)
+    except (ValueError,TypeError) as exc:
+        raise ValueError('Invalid image upload encoding. Choose the image again.') from exc
     try:
         with Image.open(io.BytesIO(raw),formats=['PNG','JPEG','WEBP']) as image:
             if image.width*image.height>16777216:
                 raise ValueError('Control image exceeds 16 megapixels')
             out=io.BytesIO()
             ImageOps.exif_transpose(image).convert('RGB').save(out,'PNG')
-    except OSError as exc:
+    except (OSError,Image.DecompressionBombError) as exc:
         raise ValueError('Choose a PNG, JPEG or WebP control image') from exc
     data=out.getvalue()
     key=hashlib.sha256(data).hexdigest()
-    CONTROL_DIR.mkdir(parents=True,exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=CONTROL_DIR,delete=False) as tmp:
-        tmp.write(data)
-    os.replace(tmp.name,CONTROL_DIR/(key+'.png'))
+    tmp_path=None
+    try:
+        CONTROL_DIR.mkdir(parents=True,exist_ok=True)
+        target=CONTROL_DIR/(key+'.png')
+        if not target.is_file():
+            with tempfile.NamedTemporaryFile(dir=CONTROL_DIR,delete=False) as tmp:
+                tmp_path=Path(tmp.name)
+                tmp.write(data)
+            os.replace(tmp_path,target)
+    except OSError as exc:
+        raise ValueError('Could not save ControlNet reference on the Forge PC: '+str(exc)) from exc
+    finally:
+        if tmp_path:
+            try:tmp_path.unlink(missing_ok=True)
+            except OSError:pass
     return dict(key=key)
 
 
@@ -357,7 +371,7 @@ def control_preview(key):
     path=CONTROL_DIR/(key+'.png')
     if not path.is_file():raise ValueError('Reference missing. Reattach the original image.')
     with Image.open(path) as image:
-        image.thumbnail((256,256))
+        image.thumbnail((512,512))
         out=io.BytesIO()
         image.save(out,'JPEG',quality=85)
     return dict(preview=base64.b64encode(out.getvalue()).decode('ascii'))
@@ -374,7 +388,25 @@ def control_catalog(refresh=False):
     if not script:return None
     from lib_controlnet import global_state as state, external_code as ext
     if refresh:state.update_controlnet_filenames()
-    return dict(models=list(state.get_all_controlnet_names()),modules=state.get_all_preprocessor_names(),
+    models=list(state.get_all_controlnet_names())
+    modules=list(state.get_all_preprocessor_names())
+    types=list(getattr(state,'get_all_preprocessor_tags',lambda:['All'])())
+    filters={}
+    for tag in types:
+        if tag=='All':continue
+        filters[tag]=dict(models=list(state.get_filtered_controlnet_names(tag)),
+                          modules=list(state.get_filtered_preprocessor_names(tag)))
+    settings={}
+    get_preprocessor=getattr(state,'get_preprocessor',None)
+    if get_preprocessor:
+        for name in modules:
+            pre=get_preprocessor(name)
+            fields={}
+            for key,attr in [('processor_res','slider_resolution'),('threshold_a','slider_1'),('threshold_b','slider_2')]:
+                kw=getattr(getattr(pre,attr,None),'gradio_update_kwargs',{}) or {}
+                fields[key]={k:v for k,v in kw.items() if k in ('label','minimum','maximum','step','value','visible') and isinstance(v,(str,int,float,bool))}
+            settings[name]=fields
+    return dict(models=models,modules=modules,types=types,filters=filters,preprocessorSettings=settings,
                 modes=[v.value for v in ext.ControlMode],resize=[v.value for v in ext.ResizeMode],
                 seeds=bool(getattr(script,'_seedtools_patched',False)))
 
@@ -389,7 +421,7 @@ def control_args(unit):
     for key,choices in [('model','models'),('module','modules'),('control_mode','modes'),('resize_mode','resize')]:
         if unit.get(key) not in catalog[choices]:raise ValueError('Unavailable ControlNet '+key)
     for key,lo,hi in [('weight',0,2),('guidance_start',0,1),('guidance_end',0,1),
-                      ('processor_res',64,2048),('threshold_a',-1,4096),('threshold_b',-1,4096),('seed',-1,4294967295)]:
+                      ('processor_res',-1,2048),('threshold_a',-1,4096),('threshold_b',-1,4096),('seed',-1,4294967295)]:
         v=unit.get(key)
         if type(v) not in (int,float) or not lo<=v<=hi:raise ValueError('Invalid ControlNet '+key)
     if unit['guidance_start']>=unit['guidance_end']:raise ValueError('ControlNet start must precede stop')
@@ -399,11 +431,54 @@ def control_args(unit):
         pixels=np.array(image.convert('RGB'))
     args={k:unit[k] for k in ('model','module','weight','guidance_start','guidance_end','control_mode',
                              'resize_mode','processor_res','threshold_a','threshold_b')}
+    control_type=unit.get('type_filter','All')
+    if control_type not in catalog['types']:raise ValueError('Unavailable ControlNet type')
+    if 'type_filter' in unit:args['type_filter']=control_type
     from lib_controlnet.external_code import ControlNetUnit
     native=ControlNetUnit(**args,image=pixels,image_fg=np.zeros((*pixels.shape[:2],4),dtype=np.uint8),
                           pixel_perfect=bool(unit.get('pixel_perfect')),save_detected_map=False)
     if not catalog['seeds'] and unit['seed']!=-1:raise ValueError('Install ControlNet Seed Tools or use image seed')
     return [native,False,int(unit['seed'])] if catalog['seeds'] else [native]
+
+
+def control_detect(data):
+    import numpy as np
+    from PIL import Image
+    from modules.call_queue import queue_lock
+    from lib_controlnet import global_state as state, external_code as ext
+    from lib_controlnet.utils import judge_image_type
+    unit=control_args(data.get('unit'))[0]
+    width,height,seed=(data.get(k) for k in ('width','height','seed'))
+    if any(type(v) is not int for v in (width,height,seed)) or not (64<=width<=8192 and 64<=height<=8192 and -1<=seed<2**32):
+        raise ValueError('Invalid preprocessor preview size or seed')
+    if not queue_lock.acquire(blocking=False):
+        raise ValueError('Forge is busy')
+    rng=np.random.get_state()
+    try:
+        pre=state.get_preprocessor(unit.module)
+        if unit.pixel_perfect:
+            unit.processor_res=ext.pixel_perfect_resolution(unit.image,target_H=height,target_W=width,
+                                                            resize_mode=ext.resize_mode_from_value(unit.resize_mode))
+        for key,attr,default in [('processor_res','slider_resolution',512),('threshold_a','slider_1',1),('threshold_b','slider_2',1)]:
+            if getattr(unit,key)<0:
+                setattr(unit,key,int(getattr(pre,attr).gradio_update_kwargs.get('value',default)))
+        np.random.seed(seed if seed>=0 else secrets.randbelow(2**32))
+        result=pre(input_image=unit.image,input_mask=None,resolution=unit.processor_res,
+                   slider_1=unit.threshold_a,slider_2=unit.threshold_b)
+        if not judge_image_type(result):
+            raise ValueError('This preprocessor produces features rather than a previewable image')
+        result=ext.visualize_inpaint_mask(result)
+        image=Image.fromarray(result).convert('RGB')
+        image.thumbnail((768,768))
+        out=io.BytesIO()
+        image.save(out,'PNG')
+        return dict(preview=base64.b64encode(out.getvalue()).decode('ascii'))
+    except (ValueError,TypeError):raise
+    except Exception as exc:
+        raise ValueError('ControlNet preprocessor preview failed: '+str(exc)) from exc
+    finally:
+        np.random.set_state(rng)
+        queue_lock.release()
 
 
 def control_window(unit,steps):
@@ -430,6 +505,33 @@ def initial_lumex(p,noise,route,parent):
     p.extra_generation_params['Lumex version']=VERSION
     p.extra_generation_params['Lumex mode']=config.mode
     return apply_lumex(noise,p.sd_model,config,[p.seed],p.width,p.height)
+
+
+def lumex_preview(data):
+    from PIL import Image
+    import numpy as np
+    try:
+        from lumex_core import last_lumex_from_prompt,build_reference_gray,build_influence_preview
+    except ImportError as exc:
+        raise ValueError('Install Forge Lum Experiment to preview Lumex') from exc
+    tag=data.get('tag')
+    if not isinstance(tag,str) or len(tag)>1024:raise ValueError('Invalid Lumex tag')
+    found,config,error=last_lumex_from_prompt(tag)
+    if not found or error or config is None:raise ValueError(error or 'Invalid Lumex tag')
+    width,height,seed=(data.get(k) for k in ('width','height','seed'))
+    if any(type(v) is not int for v in (width,height,seed)) or not (64<=width<=2048 and 64<=height<=2048 and -1<=seed<2**32):
+        raise ValueError('Invalid preview dimensions or seed')
+    if seed==-1:seed=secrets.randbelow(2**32)
+    reference=build_reference_gray(config,seed,width,height)
+    effect,metrics=build_influence_preview(config,seed,width,height)
+    def encode(t):
+        x=t[0,0].numpy()
+        img=Image.fromarray(np.rint(np.clip(x,0,1)*255).astype(np.uint8))
+        img.thumbnail((512,512))
+        out=io.BytesIO()
+        img.save(out,'PNG')
+        return base64.b64encode(out.getvalue()).decode('ascii')
+    return dict(seed=seed,reference=encode(reference),influence=encode(effect),metrics=metrics)
 
 
 def extension_panels(runner):
@@ -870,6 +972,8 @@ class Sessions:
                     return self.decode_job.copy()
                 raise ValueError('A latent decode is running')
             if action=='controlImage':return control_image(d.get('data'))
+            if action=='lumexPreview':return lumex_preview(d)
+            if action=='controlDetect':return control_detect(d)
             if action=='panels':
                 return forge_panels(d)
             if action=='decode':

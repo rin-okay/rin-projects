@@ -585,18 +585,18 @@ function cfgEvents(st,n){
 function compile(){
  normalizeImg2img();compilePasses();let counts=stages.map((_,i)=>plan.filter(e=>e.stage===i&&e.type==='step').length);compilePasses(counts);applyEventOrder();
 }
-function compilePasses(counts=null){let out=[],r=[],g=0;let W=config.width,H=config.height;for(let si=0;si<stages.length;si++){let st=stages[si],local=0,p=0,fired=new Set(),events=[...st.nodes.filter(n=>!(n.type==='change'&&n.setting==='package'&&packages.find(p=>p.id===n.package)?.enabled===false)),...promptEvents(st),...(counts?cfgEvents(st,counts[si]):[])],recoveryUntil=0,currentSigma=sigma(st,0);if(si){W=Math.round(W*st.scale/8)*8;H=Math.round(H*st.scale/8)*8;let ev={id:'hires-'+st.id,type:'hires',stage:si,global:g,local,p,from:0,to:currentSigma,noise:currentSigma,width:W,height:H};out.push(ev);r.push({kind:'event',...ev})}r.push({kind:'pass',stage:si,global:g,width:W,height:H});
+function compilePasses(counts=null){let out=[],r=[],g=0;let W=config.width,H=config.height;for(let si=0;si<stages.length;si++){let st=stages[si],local=0,p=0,fired=new Set(),events=[...st.nodes.filter(n=>!(n.type==='change'&&n.setting==='package'&&packages.find(p=>p.id===n.package)?.enabled===false)),...promptEvents(st),...controlEvents(st),...(counts?cfgEvents(st,counts[si]):[])],recoveryUntil=0,currentSigma=sigma(st,0);if(si){W=Math.round(W*st.scale/8)*8;H=Math.round(H*st.scale/8)*8;let ev={id:'hires-'+st.id,type:'hires',stage:si,global:g,local,p,from:0,to:currentSigma,noise:currentSigma,width:W,height:H};out.push(ev);r.push({kind:'event',...ev})}r.push({kind:'pass',stage:si,global:g,width:W,height:H});
 if(!si&&st.img2img){let ev={id:'img2img-'+st.id,type:'img2img',stage:si,global:g,local,p,from:0,to:currentSigma,noise:currentSigma,width:W,height:H};out.push(ev);r.push({kind:'event',...ev})}
 let range=null;const flush=()=>{if(range){r.push(range);range=null}};
 function emit(e){flush();out.push(e);r.push({kind:'event',...e})}
 function step(from,to,p0,p1,recovery=false){let fr=ancestral(from,to),ev={type:'step',stage:si,global:g+1,local:local+1,p:p1,from,to,noise:fr,width:W,height:H,recovery};out.push(ev);if(!range||range.recovery!==recovery){flush();range={kind:'range',stage:si,global:g,local,p:p0,from,to,noise:fr,end:g+1,endLocal:local+1,endP:p1,recovery,series:[{sigma:from,noise:0},{sigma:to,noise:fr}]}}else{range.to=to;range.end=g+1;range.endLocal=local+1;range.endP=p1;range.series.push({sigma:to,noise:fr})}g++;local++;currentSigma=to}
 function checkExec(){for(let n of events)if(n.clock==='executed'&&n.at===local&&!fired.has(n.id)){fired.add(n.id);emit({type:n.type,node:n,stage:si,global:g,local,p,from:currentSigma,to:currentSigma,noise:0,width:W,height:H})}}
-let safety=0;while(p<=st.steps&&safety++<2500){checkExec();let rewind=false;let here=events.filter(n=>n.clock!=='executed'&&n.at===p&&!fired.has(n.id));here.sort((a,b)=>({preview:0,checkpoint:1,pause:2,change:3,...Object.fromEntries([...plugins.keys()].map(k=>[k,3])),noise:4,render:5}[a.type]??9)-({preview:0,checkpoint:1,pause:2,change:3,...Object.fromEntries([...plugins.keys()].map(k=>[k,3])),noise:4,render:5}[b.type]??9));for(let n of here){fired.add(n.id);if(n.type==='noise'){let target=targetPos(st,n),a=currentSigma,b=sigma(st,target),delta=p-target,steps=n.recovery==='custom'?clamp(Math.round(n.added),0,300):Math.max(0,delta),budget=Math.sqrt(Math.max(0,b*b-a*a));if(n.mode==='matched'&&ancestral(sigma(st,Math.max(0,target-1)),b)>0){let targetNoise=ancestral(sigma(st,Math.max(0,target-1)),b),credit=out.slice().reverse().find(e=>e.type==='step'&&e.stage===si)?.noise||0;budget=Math.sqrt(Math.max(0,targetNoise*targetNoise-credit*credit));}emit({type:n.type,node:n,stage:si,global:g,local,p,from:a,to:b,noise:budget,target,added:steps,width:W,height:H});currentSigma=b;if(delta>0&&n.recovery==='custom'){for(let k=0;k<steps;k++){let q=target+(p-target)*k/steps,qq=target+(p-target)*(k+1)/steps;step(sigma(st,q),sigma(st,qq),q,qq,true);checkExec()}currentSigma=sigma(st,p)}else if(delta!==0){if(delta<0){step(a,b,p,target);p=target}else{recoveryUntil=Math.max(recoveryUntil,p);p=target}rewind=true;break}}else emit({type:n.type,node:n,stage:si,global:g,local,p,from:currentSigma,to:currentSigma,noise:0,width:W,height:H})}
+let safety=0;while(p<=st.steps&&safety++<2500){checkExec();let rewind=false;let here=events.filter(n=>n.clock!=='executed'&&n.at===p&&!fired.has(n.id));here.sort((a,b)=>({preview:0,checkpoint:1,pause:2,change:3,control:3,...Object.fromEntries([...plugins.keys()].map(k=>[k,3])),noise:4,render:5}[a.type]??9)-({preview:0,checkpoint:1,pause:2,change:3,control:3,...Object.fromEntries([...plugins.keys()].map(k=>[k,3])),noise:4,render:5}[b.type]??9));for(let n of here){fired.add(n.id);if(n.type==='noise'){let target=targetPos(st,n),a=currentSigma,b=sigma(st,target),delta=p-target,steps=n.recovery==='custom'?clamp(Math.round(n.added),0,300):Math.max(0,delta),budget=Math.sqrt(Math.max(0,b*b-a*a));if(n.mode==='matched'&&ancestral(sigma(st,Math.max(0,target-1)),b)>0){let targetNoise=ancestral(sigma(st,Math.max(0,target-1)),b),credit=out.slice().reverse().find(e=>e.type==='step'&&e.stage===si)?.noise||0;budget=Math.sqrt(Math.max(0,targetNoise*targetNoise-credit*credit));}emit({type:n.type,node:n,stage:si,global:g,local,p,from:a,to:b,noise:budget,target,added:steps,width:W,height:H});currentSigma=b;if(delta>0&&n.recovery==='custom'){for(let k=0;k<steps;k++){let q=target+(p-target)*k/steps,qq=target+(p-target)*(k+1)/steps;step(sigma(st,q),sigma(st,qq),q,qq,true);checkExec()}currentSigma=sigma(st,p)}else if(delta!==0){if(delta<0){step(a,b,p,target);p=target}else{recoveryUntil=Math.max(recoveryUntil,p);p=target}rewind=true;break}}else emit({type:n.type,node:n,stage:si,global:g,local,p,from:currentSigma,to:currentSigma,noise:0,width:W,height:H})}
 if(rewind)continue;if(p>=st.steps)break;step(currentSigma,sigma(st,p+1),p,p+1,p<recoveryUntil);p++}flush()}
 plan=out;rows=r;total=g;
 }
 function orderKey(e){return stages[e.stage].id+':'+e.local}
-function reorderableEvent(e){return !!e?.node&&e.type!=='step'}
+function reorderableEvent(e){return !!e?.node&&e.type!=='step'&&e.type!=='control'}
 function sameEventStep(a,b){return reorderableEvent(a)&&reorderableEvent(b)&&a.stage===b.stage&&a.global===b.global}
 function eventBatches(source){
  let groups=[];
@@ -651,7 +651,7 @@ function moveEventOrder(e,direction){
 }
 const colors={checkpoint:'#f2cf82',preview:'#85c8ff',pause:'#f2cf82',change:'#b9a2ff',prompt:'#b9a2ff',noise:'#ffb68a',render:'#a8dfbe',hires:'#80e0d7',img2img:'#e3d765'};
 function editAllowed(e){return !running&&(!activeStep&&!paused||e.global>=activeStep&&!doneEvents.has(e.node?.id)&&(e.type!=='hires'||activeStage<e.stage))}
-function describe(e){let n=e.node||{},p=packages.find(x=>x.id===n.pkg);switch(e.type){case'preview':return ['Preview','Update image preview'];case'checkpoint':return ['Checkpoint',n.name||'Save latent state'];case'pause':return ['Pause','Inspect and edit future nodes'];case'change':return ['Change settings',n.setting==='cfg'?'CFG → '+n.value:(packages.find(p=>p.id===n.package)?.name||'Package')+' → '+(n.value==='on'?'on':'off')];case'prompt':return ['Prompt '+(n.action==='off'?'off':n.action==='on'?'on':'switch'),(p?.name||'')+(p?.negative?' (negative)':'')];case'noise':return [e.target>e.p?'Noise skip':'Noise injection','σ '+e.from.toFixed(2)+' → '+e.to.toFixed(2)+' · '+(e.target>e.p?'skip '+(e.target-e.p):'+'+e.added+' steps')+' · '+n.mode+' · seed '+(n.noiseSeed==null||n.noiseSeed===''?'auto':n.noiseSeed)];case'render':return ['Render','Decode current latent'];case'img2img':return ['Img2img',Math.round(stages[e.stage].strength*100)+'% denoise · σ 0 → '+e.to.toFixed(2)];case'hires':return ['Hiresfix',e.width+' × '+e.height+' · '+Math.round(stages[e.stage].strength*100)+'% denoise'];default:return[e.type,'']}}
+function describe(e){let n=e.node||{},p=packages.find(x=>x.id===n.pkg);switch(e.type){case'control':return [n.action==='on'?'Add ControlNet':'Remove ControlNet','ControlNet'];case'preview':return ['Preview','Update image preview'];case'checkpoint':return ['Checkpoint',n.name||'Save latent state'];case'pause':return ['Pause','Inspect and edit future nodes'];case'change':return ['Change settings',n.setting==='cfg'?'CFG → '+n.value:(packages.find(p=>p.id===n.package)?.name||'Package')+' → '+(n.value==='on'?'on':'off')];case'prompt':return ['Prompt '+(n.action==='off'?'off':n.action==='on'?'on':'switch'),(p?.name||'')+(p?.negative?' (negative)':'')];case'noise':return [e.target>e.p?'Noise skip':'Noise injection','σ '+e.from.toFixed(2)+' → '+e.to.toFixed(2)+' · '+(e.target>e.p?'skip '+(e.target-e.p):'+'+e.added+' steps')+' · '+n.mode+' · seed '+(n.noiseSeed==null||n.noiseSeed===''?'auto':n.noiseSeed)];case'render':return ['Render','Decode current latent'];case'img2img':return ['Img2img',Math.round(stages[e.stage].strength*100)+'% denoise · σ 0 → '+e.to.toFixed(2)];case'hires':return ['Hiresfix',e.width+' × '+e.height+' · '+Math.round(stages[e.stage].strength*100)+'% denoise'];default:return[e.type,'']}}
 // Compress the denoise transitions into the adjacent event plot, not a separate row.
 function graph(e,leading=[]){
  let max=14.614,x=v=>4+90*Math.log1p(Math.max(0,v)*8)/Math.log1p(max*8);
@@ -674,12 +674,13 @@ function precedingRanges(source){
  }
  return result;
 }
-function nodeLevel(e){if(plugins.has(e.type))return 1;return e.type==='prompt'||(e.type==='change'&&e.node?.setting==='package')?2:['noise','hires','img2img'].includes(e.type)?1:0}
+function nodeLevel(e){if(plugins.has(e.type))return 1;return e.type==='prompt'||e.type==='control'||(e.type==='change'&&e.node?.setting==='package')?2:['noise','hires','img2img'].includes(e.type)?1:0}
 function compactNode(e,previousCfg){
  const plug=plugins.get(e.type)
  if(plug)return {main:plug.label?.(e.node.value)??String(e.node.value),label:plug.title,badge:plug.badge||e.type,color:plug.color}
  let [title,detail]=describe(e),n=e.node||{},color=colors[e.type]||'#aa98a8',badge=title,main=detail,badgeColor=null,scheduleColor=null,qualifier='';
  switch(e.type){
+ case'control':badge=n.action==='on'?'add':'remove';badgeColor=n.action==='on'?'#a8dfbe':'#ff8f96';color='#75cbbb';main='ControlNet';break;
  case'prompt':badge=n.action==='off'?'remove':n.action==='on'?'add':'switch';badgeColor=n.action==='off'?'#ff8f96':n.action==='on'?'#a8dfbe':'#f2cf82';let p=packages.find(p=>p.id===n.pkg);scheduleColor=promptScheduleColor(p);color=scheduleColor;main=p?.name||'Prompt package';qualifier=p?.negative?'(negative)':'';break;
  case'change':
   if(n.setting==='cfg'){let value=Number(n.value),before=Number(previousCfg);badge=value>before?'CFG ↑':value<before?'CFG ↓':'CFG';color=value>before?'#a8dfbe':value<before?'#ff8f96':'#b9a2ff';main=before+' → '+value}
@@ -788,17 +789,16 @@ function renderTimeline(){
  for(let [i,e] of rows.entries()){
   let st=stages[e.stage];
   if(e.kind==='pass'){if(passOpen)html+='</div>';let bodyId='timeline-pass-'+st.id;
-   html+='<div class="passhead '+(e.stage?'hires-pass':st.img2img?'img2img-pass':'')+'" data-pass-index="'+e.stage+'"><span class="pass-title">'+esc(e.stage===0?st.label:st.label+' pass')+' · '+e.width+'×'+e.height+'</span><span>'+st.steps+(e.stage===0?' base steps':' steps')+' · CFG '+st.cfg+'</span></div><div class="pass-content" id="'+esc(bodyId)+'">'+controlNodes(st,e.stage);passOpen=true;continue}
+   html+='<div class="passhead '+(e.stage?'hires-pass':st.img2img?'img2img-pass':'')+'" data-pass-index="'+e.stage+'"><span class="pass-title">'+esc(e.stage===0?st.label:st.label+' pass')+' · '+e.width+'×'+e.height+'</span><span>'+st.steps+(e.stage===0?' base steps':' steps')+' · CFG '+st.cfg+'</span></div><div class="pass-content" id="'+esc(bodyId)+'">';passOpen=true;continue}
   if(e.kind==='event')html+=row(i);
  }
  if(passOpen)html+='</div>';$('#timeline').innerHTML=html;$('#totalSummary').innerHTML=quickSummaryHtml();
 
- document.querySelectorAll('[data-cn]').forEach(b=>b.onclick=()=>editControlRange(Number(b.dataset.cn)))
  document.querySelectorAll('[data-quick-jump]').forEach(b=>b.onclick=()=>{let [kind,i]=b.dataset.quickJump.split(':');let target=document.querySelector(kind==='pass'?'[data-pass-index="'+i+'"]':'[data-row-index="'+i+'"]');if(target)target.scrollIntoView({block:'center',behavior:'smooth'})});
  document.querySelectorAll('[data-order]').forEach(b=>b.onclick=()=>{let [i,d]=b.dataset.order.split(',').map(Number);if(moveEventOrder(rows[i],d)){recompileFuture();scheduleWorkspaceSave()}});
  document.querySelectorAll('[data-preview-before]').forEach(b=>b.onclick=()=>{let e=rows[Number(b.dataset.previewBefore)];if(e&&togglePreviewBefore(e)){syncPreviewButton(b,e);scheduleWorkspaceSave()}});
  document.querySelectorAll('[data-insert]').forEach(b=>b.onclick=()=>{let [s,local,p]=b.dataset.insert.split(',').map(Number);nodeDialog(null,s,local,{executed:local,scheduler:p})});
- document.querySelectorAll('[data-edit]').forEach(b=>{b.setAttribute('aria-haspopup','menu');b.setAttribute('aria-expanded','false');bindDockHold(b,()=>{let key=b.dataset.edit;if(key.startsWith('img2img-'))return setAppView('img2img');if(key.startsWith('hires-'))return hiresDialog(stages.findIndex(s=>'hires-'+s.id===key));let e=rows.find(e=>e.node?.id===key);if(e?.type==='prompt'){pkgDialog(e.node.pkg);return}if(e?.node?.cfgTag){cfgTagDialog(e.node.cfgTag,e.node.cfgPart);return}if(e?.type==='checkpoint'&&doneEvents.has(e.node.id)){let item=tabCheckpoints().find(c=>c.nodeId===e.node.id);if(item){$('.checkpoints').open=true;$('.checkpoints').scrollIntoView({block:'start',behavior:'smooth'});return}}if(e)nodeDialog(e.node,e.stage)},()=>openTimelineMenu(b),'vertical')})
+ document.querySelectorAll('[data-edit]').forEach(b=>{b.setAttribute('aria-haspopup','menu');b.setAttribute('aria-expanded','false');bindDockHold(b,()=>{let key=b.dataset.edit;if(key.startsWith('img2img-'))return setAppView('img2img');if(key.startsWith('hires-'))return hiresDialog(stages.findIndex(s=>'hires-'+s.id===key));let e=rows.find(e=>e.node?.id===key);if(e?.type==='control'){editControlRange(e.stage,e.node.action);return}if(e?.type==='prompt'){pkgDialog(e.node.pkg);return}if(e?.node?.cfgTag){cfgTagDialog(e.node.cfgTag,e.node.cfgPart);return}if(e?.type==='checkpoint'&&doneEvents.has(e.node.id)){let item=tabCheckpoints().find(c=>c.nodeId===e.node.id);if(item){$('.checkpoints').open=true;$('.checkpoints').scrollIntoView({block:'start',behavior:'smooth'});return}}if(e)nodeDialog(e.node,e.stage)},()=>openTimelineMenu(b),'vertical')})
 }
 function packageActive(p){let st=stages[activeStage]||stages[0],now=activeStep-plan.filter(e=>e.type==='step'&&e.stage<activeStage).length;if(!p.enabled||isHiresKey(p.key)!==(activeStage!==0))return false;if(p.parent&&packages.some(x=>x.id===p.parent)&&!packageActive(packages.find(x=>x.id===p.parent)))return false;if(overrides[p.id]!=null)return overrides[p.id];if(p.mode==='window')return now>=promptBoundary(p,st)&&now<promptBoundary({when:p.until,whenToken:p.untilToken},st);if(p.mode==='on')return now>=promptBoundary(p,st);if(p.mode==='off')return now<promptBoundary(p,st);return true}
 function updatePromptLabel(){let field=$('#masterPrompt');$('#promptModeLabel').classList.toggle('scrolled',field.scrollTop>1)}
@@ -1047,8 +1047,8 @@ function panelOptions(values,value){
 function panelModeKey(){return stages[0]?.img2img?'img2img':'txt2img'}
 let controlPass=0
 function controlDefaults(){
- return {enabled:false,exact:true,model:'None',module:'None',weight:1,guidance_start:0,guidance_end:1,processor_res:512,
-  threshold_a:-1,threshold_b:-1,pixel_perfect:true,control_mode:'Balanced',resize_mode:'Crop and Resize',seed:-1,key:''}
+ return {enabled:false,exact:true,type_filter:'All',model:'None',module:'None',weight:1,guidance_start:0,guidance_end:1,processor_res:-1,
+  threshold_a:-1,threshold_b:-1,pixel_perfect:false,control_mode:'Balanced',resize_mode:'Crop and Resize',seed:-1,key:''}
 }
 function controlPositions(st){
  const u=st.control||controlDefaults(),n=st.steps
@@ -1059,47 +1059,100 @@ function setControlRange(st,a,b){
  if(!Number.isInteger(a)||!Number.isInteger(b)||a<0||a>=b||b>st.steps)throw Error('Start must precede stop within the pass.')
  st.control.exact=true;st.control.guidance_start=a/st.steps;st.control.guidance_end=b/st.steps
 }
-function controlNodes(st,i){
- if(!st.control?.enabled||!st.control.exact)return ''
+function controlEvents(st){
+ if(!st.control?.enabled||!st.control.exact)return []
  const [a,b]=controlPositions(st)
- return '<div class="cn-range"><button data-cn="'+i+'" aria-label="Edit ControlNet start">CN start · '+a+'</button><div style="--a:'+100*a/st.steps+'%;--b:'+100*b/st.steps+'%"></div><button data-cn="'+i+'" aria-label="Edit ControlNet stop">CN stop · '+b+'</button></div>'
+ return [{id:st.id+'-cn-add',type:'control',action:'on',at:a,clock:'scheduler'},
+         {id:st.id+'-cn-remove',type:'control',action:'off',at:b,clock:'scheduler'}]
 }
-function editControlRange(i){
+function setControlNode(st,action,position){
+ const [a,b]=controlPositions(st)
+ const previous=st.control
+ st.control={...controlDefaults(),...previous,enabled:true}
+ try{setControlRange(st,action==='on'?position:a,action==='off'?position:b)}
+ catch(error){st.control=previous;throw error}
+}
+function removeControlNode(st,action){
+ if(action==='off'){const [a]=controlPositions(st);setControlRange(st,a,st.steps)}
+ else st.control.enabled=false
+}
+function editControlRange(i,action=null){
  if(liveLock||running)return
  const st=stages[i],[a,b]=controlPositions(st)
- dialog('<div class="sectionhead"><h2>ControlNet · '+esc(st.label)+'</h2></div><div class="panel-controls"><label>Start position<input type="number" id="cnA" min="0" value="'+a+'"></label><label>Stop position<input type="number" id="cnB" max="'+st.steps+'" value="'+b+'"></label><small>Start is inclusive. Stop is exclusive. A reset can revisit active steps.</small><button id="cnOpen">ControlNet settings</button></div><div class="actions"><button id="save">Save</button></div>')
+ dialog('<div class="sectionhead"><h2>ControlNet · '+esc(st.label)+'</h2></div><div class="panel-controls"><label>Start position<input type="number" id="cnA" min="0" value="'+a+'" '+(action==='off'?'disabled':'')+'></label><label>Stop position<input type="number" id="cnB" max="'+st.steps+'" value="'+b+'" '+(action==='on'?'disabled':'')+'></label><small>Start is inclusive. Stop is exclusive. A reset can revisit active steps.</small><button id="cnOpen">ControlNet settings</button></div><div class="actions"><button id="save">Save</button></div>')
  $('#cnOpen').onclick=()=>{$('#dialog').close();controlPass=i;selectedPanels[panelModeKey()]='control';setAppView('settings')}
  $('#save').onclick=()=>{
   try{setControlRange(st,$('#cnA').valueAsNumber,$('#cnB').valueAsNumber)}
   catch(e){return alert(e.message)}
-  $('#dialog').close();renderTimeline();if(appView==='settings')renderControl();scheduleWorkspaceSave()
+  $('#dialog').close();recompileFuture();if(appView==='settings')renderControl();scheduleWorkspaceSave()
  }
+}
+function nativeSlider(id,label,value,min,max,step,hidden=false){
+ return '<div class="native-slider" '+(hidden?'hidden':'')+'><label for="'+id+'">'+esc(label)+'</label><input id="'+id+'Num" aria-label="'+esc(label+' value')+'" type="number" min="'+min+'" max="'+max+'" step="any" value="'+esc(value)+'"><input id="'+id+'" aria-label="'+esc(label)+'" type="range" min="'+min+'" max="'+max+'" step="'+step+'" value="'+esc(value)+'"></div>'
+}
+function bindNativeSlider(root,id,changed,live=false){
+ const range=root.querySelector('#'+id),num=root.querySelector('#'+id+'Num')
+ if(!range||!num)return
+ range.oninput=()=>{num.value=range.value;if(live)changed(Number(range.value))}
+ range.onchange=()=>changed(Number(range.value))
+ num.onchange=()=>{if(!num.checkValidity()||!num.value){num.value=range.value;return}range.value=num.value;changed(num.valueAsNumber)}
+}
+function nativeRadio(id,label,choices,current){
+ return '<div class="native-radio"><span>'+esc(label)+'</span><div>'+choices.map(v=>'<label><input type="radio" name="'+id+'" value="'+esc(v)+'" '+(v===current?'checked':'')+'>'+esc(v)+'</label>').join('')+'</div></div>'
 }
 function renderControl(){
  const root=$('#nativePanel'),cat=panelData?.control
  controlPass=clamp(controlPass,0,stages.length-1)
  const st=stages[controlPass],u=st.control||controlDefaults(),[a,b]=controlPositions(st)
- root.innerHTML='<label>Pass<select id="cnPass">'+stages.map((s,i)=>'<option value="'+i+'" '+(i===controlPass?'selected':'')+'>'+esc(s.label)+'</option>').join('')+'</select></label><label>Enable ControlNet<input type="checkbox" id="cnEnabled" '+(u.enabled?'checked':'')+'></label>'
+ const check=(id,label,value)=>'<label class="native-check"><input type="checkbox" id="'+id+'" '+(value?'checked':'')+'>'+label+'</label>'
+ root.innerHTML='<label>Pass<select id="cnPass">'+stages.map((s,i)=>'<option value="'+i+'" '+(i===controlPass?'selected':'')+'>'+esc(s.label)+'</option>').join('')+'</select></label>'
  $('#cnPass').onchange=e=>{controlPass=Number(e.target.value);renderControl()}
- const commit=()=>{st.control=u;renderTimeline();scheduleWorkspaceSave()}
- $('#cnEnabled').onchange=e=>{u.enabled=e.target.checked;commit()}
+ const commit=()=>{st.control=u;recompileFuture();scheduleWorkspaceSave();if($('#cnDetected'))$('#cnDetected').hidden=true}
  if(!cat){root.insertAdjacentHTML('beforeend','<small>Enable integrated ControlNet in Forge and refresh Panels.</small>');return}
+ const filter=cat.filters?.[u.type_filter]||cat
  const list=(k,label,choices)=>'<label>'+label+'<select data-control="'+k+'">'+panelOptions([...new Set([u[k],...choices])],u[k])+'</select></label>'
- const num=(k,label,min,max,step=1)=>'<label>'+label+'<input data-control="'+k+'" type="number" min="'+min+'" max="'+max+'" step="'+step+'" value="'+esc(u[k])+'" required></label>'
- root.insertAdjacentHTML('beforeend','<img hidden id="cnPreview" alt="ControlNet reference" style="max-width:100%;max-height:130px;justify-self:center"><label>Reference image<input id="cnFile"  type="file" accept="image/png,image/jpeg,image/webp"></label><small id="cnStatus">'+(u.key?'Reference · '+esc(u.key.slice(0,12)):'No reference attached')+'</small>'+
-  list('module','Preprocessor',cat.modules)+list('model','Control model',cat.models)+num('weight','Control weight',0,2,.01)+
-  '<label>Exact scheduler steps<input data-control="exact" type="checkbox" '+(u.exact?'checked':'')+'></label>'+
-  (u.exact?'<button id="cnTiming">Guidance · '+a+' → '+b+' of '+st.steps+'</button>':
-  num('guidance_start','Guidance start · 0–1',0,1,'any')+num('guidance_end','Guidance stop · 0–1',0,1,'any'))+
-  list('control_mode','Control mode',cat.modes)+list('resize_mode','Resize mode',cat.resize)+
-  '<label>Pixel perfect<input data-control="pixel_perfect" type="checkbox" '+(u.pixel_perfect?'checked':'')+'></label>'+
-  num('processor_res','Resolution',64,2048)+num('threshold_a','Threshold A (−1 for default)',-1,4096,'any')+
-  num('threshold_b','Threshold B (−1 for default)',-1,4096,'any')+(cat.seeds?num('seed','Preprocessor seed (−1 for image seed)',-1,4294967295):''))
- if(u.exact)$('#cnTiming').onclick=()=>{commit();editControlRange(controlPass)}
- root.querySelectorAll('[data-control]').forEach(el=>el.onchange=()=>{
-  if(!el.reportValidity())return
-  u[el.dataset.control]=el.type==='checkbox'?el.checked:el.type==='number'?el.valueAsNumber:el.value;commit();if(el.dataset.control==='exact')renderControl()
+ const descriptor=(key,label,min,max,step)=>{
+  const d=cat.preprocessorSettings?.[u.module]?.[key]
+  if(d?.visible===false||key==='processor_res'&&u.pixel_perfect)return ''
+  return nativeSlider('cn_'+key,d?.label||label,u[key]<0?(d?.value??(key==='processor_res'?512:-1)):u[key],d?.minimum??min,d?.maximum??max,d?.step??step)
+ }
+ const end=u.exact?b:u.guidance_end,start=u.exact?a:u.guidance_start,max=u.exact?st.steps:1,step=u.exact?1:.001
+ root.insertAdjacentHTML('beforeend','<div class="native-upload"><img hidden id="cnPreview" alt="ControlNet reference"><label for="cnFile" class="native-upload-label">Choose reference image<input id="cnFile" type="file" accept="image/*"></label><div class="panel-top"><small id="cnStatus">'+(u.key?'Reference attached':'No reference attached')+'</small><button id="cnClear" '+(!u.key?'disabled':'')+'>Clear</button></div></div>'+
+ '<div class="native-checks">'+check('cnEnabled','Enable',u.enabled)+check('cnPixel','Pixel Perfect',u.pixel_perfect)+'</div>'+
+ nativeRadio('cnType','Control Type',cat.types||['All'],u.type_filter||'All')+
+ '<div class="native-pair">'+list('module','Preprocessor',filter.modules)+'<div>'+list('model','Model',filter.models)+'<button id="cnRefresh" type="button">Refresh models</button></div></div>'+
+ nativeSlider('cn_weight','Control Weight',u.weight,0,2,.05)+
+ '<div class="native-slider"><label>Timestep Range'+(u.exact?' · scheduler steps':'')+'</label><div class="native-range-values"><input aria-label="Start" id="cnStartNum" type="number" min="0" max="'+max+'" step="'+step+'" value="'+start+'"><input aria-label="Stop" id="cnEndNum" type="number" min="0" max="'+max+'" step="'+step+'" value="'+end+'"></div><div class="dual-range" style="--start:'+100*start/max+'%;--end:'+100*end/max+'%"><input id="cnEnd" type="range" data-handle="end" aria-label="Stop" min="0" max="'+max+'" step="'+step+'" value="'+end+'"><input id="cnStart" type="range" data-handle="start" aria-label="Start" min="0" max="'+max+'" step="'+step+'" value="'+start+'"></div></div>'+
+ check('cnExact','Exact scheduler steps',u.exact)+
+ descriptor('processor_res','Preprocessor resolution',64,2048,8)+descriptor('threshold_a','Threshold A',-1,4096,1)+descriptor('threshold_b','Threshold B',-1,4096,1)+
+ '<button id="cnDetect" '+(!u.key?'disabled':'')+'>Preview preprocessor</button><small id="cnDetectStatus"></small><img id="cnDetected" hidden alt="Preprocessed image">'+nativeRadio('cnMode','Control Mode',cat.modes,u.control_mode)+nativeRadio('cnResize','Resize Mode',cat.resize,u.resize_mode)+
+ (cat.seeds?'<label>Preprocessor seed (−1 for image seed)<input id="cnSeed" type="number" min="-1" max="4294967295" value="'+u.seed+'"></label>':''))
+ $('#cnEnabled').onchange=e=>{u.enabled=e.target.checked;commit()}
+ $('#cnPixel').onchange=e=>{u.pixel_perfect=e.target.checked;commit();renderControl()}
+ $('#cnExact').onchange=e=>{u.exact=e.target.checked;commit();renderControl()}
+ $('#cnRefresh').onclick=()=>loadPanels({refresh:true})
+ root.querySelectorAll('input[name="cnType"]').forEach(el=>el.onchange=()=>{
+  u.type_filter=el.value
+  const choices=cat.filters?.[u.type_filter]||cat
+  if(!choices.modules.includes(u.module)){u.module=choices.modules.find(x=>x!=='None')||'None';resetPreprocessor()}
+  if(!choices.models.includes(u.model))u.model=choices.models.find(x=>x!=='None')||'None'
+  commit();renderControl()
  })
+ function resetPreprocessor(){for(const k of ['processor_res','threshold_a','threshold_b'])u[k]=cat.preprocessorSettings?.[u.module]?.[k]?.value??-1}
+ root.querySelectorAll('[data-control]').forEach(el=>el.onchange=()=>{u[el.dataset.control]=el.value;if(el.dataset.control==='module'){resetPreprocessor();commit();renderControl()}else commit()})
+ for(const [name,key] of [['cnMode','control_mode'],['cnResize','resize_mode']])root.querySelectorAll('input[name="'+name+'"]').forEach(el=>el.onchange=()=>{u[key]=el.value;commit()})
+ for(const k of ['weight','processor_res','threshold_a','threshold_b'])bindNativeSlider(root,'cn_'+k,v=>{u[k]=v;commit()})
+ if(cat.seeds)$('#cnSeed').onchange=e=>{if(e.target.checkValidity()){u.seed=e.target.valueAsNumber;commit()}}
+ const x=$('#cnStart'),y=$('#cnEnd'),xn=$('#cnStartNum'),yn=$('#cnEndNum'),track=x.parentNode
+ function rangeChanged(el,save){
+  let a=Number(x.value),b=Number(y.value)
+  if(a>=b){if(el===x)a=Math.max(0,b-step);else b=Math.min(max,a+step)}
+  x.value=a;y.value=b;xn.value=x.value;yn.value=y.value
+  track.style.setProperty('--start',100*a/max+'%');track.style.setProperty('--end',100*b/max+'%')
+  if(save){u.guidance_start=a/max;u.guidance_end=b/max;commit()}
+ }
+ for(const el of [x,y]){el.oninput=()=>rangeChanged(el,false);el.onchange=()=>rangeChanged(el,true)}
+ for(const [num,range] of [[xn,x],[yn,y]])num.onchange=()=>{if(num.checkValidity()&&num.value)range.value=num.value;rangeChanged(range,true)}
  async function preview(key){
   const img=$('#cnPreview'),status=$('#cnStatus')
   try{
@@ -1108,39 +1161,58 @@ function renderControl(){
   }catch(error){if(key===u.key)status.textContent=error.message}
  }
  if(u.key)preview(u.key)
+ $('#cnDetect').onclick=async()=>{
+  const button=$('#cnDetect'),status=$('#cnDetectStatus'),image=$('#cnDetected'),snapshot=JSON.stringify(u)
+  const pass=plan.find(p=>p.stage===controlPass&&p.type==='step')
+  const width=pass?.width??config.width,height=pass?.height??config.height
+  button.disabled=true;status.textContent='Running preprocessor…';image.hidden=true
+  try{
+   const result=await apiLive({action:'controlDetect',unit:u,width,height,seed:Number(u.seed>=0?u.seed:st.seed??config.seed)})
+   if(root.contains(status)&&JSON.stringify(u)===snapshot){image.src='data:image/png;base64,'+result.preview;image.hidden=false;status.textContent='Preprocessor preview'}
+  }catch(error){status.textContent=error.message}finally{button.disabled=false}
+ }
+ $('#cnClear').onclick=()=>{u.key='';commit();renderControl()}
  $('#cnFile').onchange=async e=>{
   const file=e.target.files[0],status=$('#cnStatus')
   if(!file)return
   status.textContent='Saving reference…'
-  const url=URL.createObjectURL(file)
   try{
-   if(file.size>8000000)throw Error('Choose an image under 8 MB.')
-   const result=await apiLive({action:'controlImage',data:await imageBytes(url)})
+   const result=await uploadControlReference(file)
    if(!result.key||!stages.includes(st)||liveLock)throw Error('Reattach the image while idle.')
-   u.key=result.key;commit();preview(u.key);status.textContent=file.name+' · '+u.key.slice(0,12)
-  }catch(err){status.textContent=err.message}finally{URL.revokeObjectURL(url)}
+   u.key=result.key;commit();if(root.contains(status))renderControl()
+  }catch(err){status.textContent='ControlNet upload: '+err.message}
  }
 }
 function lumexTag(text){return [...maskPromptComments(text).matchAll(/<lumex:[^<>]+>/gi)].at(-1)?.[0]||''}
 function renderLumex(){
- const root=$('#nativePanel'),tag=lumexTag(masterText('positive'))
- root.innerHTML='<small>Initial txt2img noise only. Requires Forge Lum Experiment.</small><label>Prompt tag<input id="lumTag" value="'+esc(tag||'<lumex:0.2>')+'"></label><div class="panel-top"><button id="lumApply">Apply tag</button><button id="lumRemove">Remove</button></div>'
- const body=tag.slice(7,-1),parts=Object.fromEntries(body.split(':').map(t=>t.split('=')))
- const field=(id,name,val,min,max,step)=>'<label>'+name+'<input id="'+id+'" type="number" required step="'+step+'" min="'+min+'" max="'+max+'" value="'+esc(val)+'"></label>'
- const [grid,amount,contrast,mode]=(parts.splotch||'8,0.25,2,bilinear').split(',')
- root.insertAdjacentHTML('beforeend','<label>Mode<select id="lumMode">'+panelOptions(['tonal','legacy'],tag?parts.mode||'legacy':'tonal')+'</select></label>'+
-  field('lumValue','Luminance',parts.lum??(body.includes('=')?0:body||.2),-1,1,'any')+
-  field('lumStrength','Strength',parts.strength??1,0,3,'any')+
-  '<label>Splotches<input id="lumPattern" type="checkbox" '+(parts.splotch?'checked':'')+'></label>'+
-  field('lumGrid','Splotch scale',grid,2,128,1)+field('lumAmount','Reference range',amount,0,5,'any')+
-  field('lumContrast','Pattern hardness',contrast,.05,20,'any')+
-  '<label>Interpolation<select id="lumInterp">'+panelOptions(['nearest','bilinear','bicubic'],mode)+'</select></label>'+
-  field('lumDenoise','Tonal attenuation',parts.denoise??.85,0,1,'any'))
- root.querySelectorAll('input:not(#lumTag),select').forEach(el=>el.oninput=()=>{
-  const parts=['mode='+$('#lumMode').value,'lum='+$('#lumValue').value,'strength='+$('#lumStrength').value]
-  if($('#lumPattern').checked)parts.push('splotch='+['lumGrid','lumAmount','lumContrast','lumInterp'].map(k=>$('#'+k).value).join(','),'denoise='+$('#lumDenoise').value)
-  $('#lumTag').value='<lumex:'+parts.join(':')+'>'
- })
+ const root=$('#nativePanel'),tag=lumexTag(masterText('positive')),body=tag.slice(7,-1)
+ const parts=Object.fromEntries(body.split(':').map(t=>t.split('=')).filter(t=>t.length===2).map(([k,v])=>[k.trim().toLowerCase(),v.trim()]))
+ const [grid,amount,contrast,interp]=(parts.splotch||'8,0.25,2,bilinear').split(',')
+ const mode=tag&&parts.mode?.toLowerCase()!=='tonal'?'legacy':'tonal'
+ const fields=[
+ ['lumValue','Lum',parts.lum??(body.split(':').find(t=>t&&!t.includes('='))||0),-1,1,.01],
+ ['lumGrid','Splotch scale',grid,2,128,1],['lumAmount','Reference range',amount,0,5,.05],['lumContrast','Pattern hardness',contrast,.05,20,.05],
+ ['lumStrength','Lum strength',parts.strength??1,0,3,.05],
+ ['lumDenoise','Tonal attenuation',parts.denoise??(parts.splotch_strength!=null?clamp(1-Number(parts.splotch_strength)/.3,0,1):.85),0,1,.01],
+ ['lumLegacy','Legacy normalized influence',parts.denoise!=null?(1-Number(parts.denoise))*.3:parts.splotch_strength??.05,0,1,.005]]
+ const field=id=>nativeSlider(...fields.find(f=>f[0]===id))
+ root.innerHTML='<small>Initial txt2img noise · Forge Lum Experiment</small>'+nativeRadio('lumMode','Injection mode',['tonal','legacy'],mode)+field('lumValue')+
+ '<label class="native-check"><input id="lumPattern" type="checkbox" '+(parts.splotch?'checked':'')+'>Add splotches</label><div class="native-group" id="lumSplotches">'+
+ field('lumGrid')+field('lumAmount')+field('lumContrast')+'<label>Splotch mode<select id="lumInterp">'+panelOptions(['nearest','bilinear','bicubic'],interp)+'</select></label></div>'+
+ field('lumStrength')+field('lumDenoise')+field('lumLegacy')+
+ '<details class="native-group"><summary>Prompt tag</summary><label>Tag<input id="lumTag" value="'+esc(tag||'<lumex:mode=tonal:lum=0:strength=1>')+'"></label></details><div class="panel-top"><button id="lumApply">Add / update prompt tag</button><button id="lumRemove">Remove</button></div>'+
+ '<details class="native-group"><summary>Reference / influence preview</summary><div class="native-pair"><label>Width<input id="lumWidth" type="number" min="64" max="2048" step="8" value="'+clamp(config.width,64,2048)+'"></label><label>Height<input id="lumHeight" type="number" min="64" max="2048" step="8" value="'+clamp(config.height,64,2048)+'"></label></div><label>Preview seed<input id="lumSeed" type="number" min="-1" max="4294967295" value="'+esc(config.seed??-1)+'"></label><button id="lumPreview">Generate preview</button><small id="lumStatus">Grayscale proxy, not a generated image.</small><div id="lumImages" class="native-pair" hidden><figure><img id="lumReference" alt="Reference"><figcaption>Reference</figcaption></figure><figure><img id="lumInfluence" alt="Influence"><figcaption>Influence</figcaption></figure></div></details>'
+ function selectedMode(){return root.querySelector('input[name="lumMode"]:checked').value}
+ function visibility(){const m=selectedMode();$('#lumSplotches').hidden=!$('#lumPattern').checked;$('#lumDenoise').parentNode.hidden=m!=='tonal';$('#lumLegacy').parentNode.hidden=m!=='legacy'}
+ function sync(){
+  const m=selectedMode(),val=k=>$('#'+k+'Num').value,p=['mode='+m,'lum='+val('lumValue'),'strength='+val('lumStrength')]
+  if($('#lumPattern').checked)p.push('splotch='+[val('lumGrid'),val('lumAmount'),val('lumContrast'),$('#lumInterp').value].join(','))
+  p.push(m==='legacy'?'splotch_strength='+val('lumLegacy'):'denoise='+val('lumDenoise'))
+  $('#lumTag').value='<lumex:'+p.join(':')+'>';visibility()
+ }
+ fields.forEach(([id])=>bindNativeSlider(root,id,sync,true))
+ root.querySelectorAll('input[name="lumMode"],#lumPattern,#lumInterp').forEach(el=>el.onchange=sync)
+ visibility()
  function update(value){
   const text=masterText('positive'),plain=stripLumex(text).trimEnd()
   setMaster('positive',[plain,value].filter(Boolean).join('\n'));scheduleWorkspaceSave();renderLumex()
@@ -1151,6 +1223,18 @@ function renderLumex(){
   update(value)
  }
  $('#lumRemove').onclick=()=>update('')
+ $('#lumPreview').onclick=async()=>{
+  const status=$('#lumStatus'),button=$('#lumPreview'),inputs=['lumWidth','lumHeight','lumSeed'].map(id=>$('#'+id))
+  if(inputs.some(el=>!el.reportValidity()||!el.value))return
+  const [width,height,seed]=inputs.map(el=>el.valueAsNumber)
+  status.textContent='Building preview…';button.disabled=true
+  try{
+   const data=await apiLive({action:'lumexPreview',tag:$('#lumTag').value,width,height,seed})
+   if(!root.contains(status))return
+   $('#lumReference').src='data:image/png;base64,'+data.reference;$('#lumInfluence').src='data:image/png;base64,'+data.influence
+   $('#lumImages').hidden=false;status.textContent='Seed '+data.seed+' · grayscale proxy'
+  }catch(error){status.textContent=error.message}finally{button.disabled=false}
+ }
 }
 function stripLumex(text){
  const matches=[...maskPromptComments(text).matchAll(/<lumex:[^<>]+>/gi)]
@@ -1530,6 +1614,39 @@ function settingsAt(e,ctx={overrides,cfg:liveCfg}){
    removeExtensionTags(maskPromptComments(masterText(k))).replace(/<(?:(?:hr\d*)?(?:reset|rewind|cfg)|hr\d*fix)\s*:[^>]*>/gi,'').trim()
  return {prompt:stripLumex(prompt('positive')).trim()||' ',negative_prompt:prompt('negative'),
  steps:st.steps,width:e.width,height:e.height,seed:Number(st.seed??config.seed),sampler_name:config.sampler.trim(),scheduler:config.scheduler.trim(),cfg_scale:Number(ctx.cfg??st.cfg)}
+}
+function readImageFile(file){
+ return new Promise((ok,no)=>{
+  const reader=new FileReader()
+  reader.onload=()=>typeof reader.result==='string'&&reader.result.includes(',')?ok(reader.result):no(Error('Unable to read image.'))
+  reader.onerror=()=>no(Error('Unable to read image from Photos or Files.'))
+  reader.onabort=()=>no(Error('Image reading cancelled.'))
+  reader.readAsDataURL(file)
+ })
+}
+async function uploadControlReference(file){
+ const source=await readImageFile(file)
+ const direct=/^data:image\/(?:png|jpeg|jpg|webp)(?:;|,)/i.test(source)&&file.size<=8000000
+ async function upload(data){
+  try{return await apiLive({action:'controlImage',data:data.split(',')[1]})}
+  catch(error){if(error instanceof TypeError)throw Error('Connection to Timeline failed. Check the companion and Forge console.');throw error}
+ }
+ if(direct){
+  try{return await upload(source)}
+  catch(error){if(!/choose a PNG|exceeds 16 megapixels/i.test(error.message))throw error}
+ }
+ // Safari can decode several formats Pillow cannot, including supported HEIC photos.
+ const img=new Image()
+ img.src=source
+ try{await img.decode()}catch{throw Error('Unable to decode this image. Export it as PNG or JPEG in Photos and try again.')}
+ const scale=Math.min(1,Math.sqrt(12000000/(img.naturalWidth*img.naturalHeight)),4096/Math.max(img.naturalWidth,img.naturalHeight))
+ const canvas=document.createElement('canvas')
+ canvas.width=Math.max(1,Math.floor(img.naturalWidth*scale));canvas.height=Math.max(1,Math.floor(img.naturalHeight*scale))
+ const ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(img,0,0,canvas.width,canvas.height)
+ const data=canvas.toDataURL('image/jpeg',.9)
+ if(!data.startsWith('data:image/jpeg;base64,'))throw Error('Unable to convert this reference to JPEG.')
+ if(data.length>10600000)throw Error('Converted reference exceeds the 8 MB upload limit.')
+ return upload(data)
 }
 async function imageBytes(src){
  if(!src)throw Error('Choose an img2img source image first.')
@@ -1933,18 +2050,23 @@ function dialog(html,{confirmation=false}={}){
  $('#modalLayer').classList.toggle('confirm-lightbox',confirmation);
  $('#dialog').showModal();
 }
-function nodeDialog(old,si=activeStage,at,anchor=null){if(running)return;let n=old?{...old}:{id:uid(),type:'pause',clock:anchor?'executed':'scheduler',at:at??Math.max(0,Math.round(stateAt().p||0)),target:'0.2',recovery:'auto',mode:'matched',added:6,setting:'cfg',value:3};dialog('<div class="sectionhead"><h2>'+(old?'Edit node':'Add node')+'</h2><button id="cancel" class="ghost">Close</button></div><div class="fields"><label>Pass<select id="nPass">'+stages.map((s,i)=>'<option value="'+i+'" '+(i===si?'selected':'')+'>'+esc(s.label)+'</option>')+'</select></label><label>Type<select id="nType">'+['preview','pause','change','noise','checkpoint','render',...plugins.keys()].map(t=>'<option value="'+t+'" '+(n.type===t?'selected':'')+'>'+esc(plugins.get(t)?.title||t)+'</option>')+'</select></label><label>Position basis<select id="nClock"><option value="scheduler">Scheduler position</option><option value="executed">Executed pass step</option></select></label><label>Position<input id="nAt" type="number" min="0" value="'+n.at+'"></label></div><div id="extra"></div><div id="nError" class="notice"></div><div class="actions">'+(old?'<button id="remove" class="danger">Delete</button>':'')+'<button id="save" class="primary">Save node</button></div>');$('#nClock').value=n.clock||'scheduler';
+function nodeDialog(old,si=activeStage,at,anchor=null){if(running)return;let n=old?{...old}:{id:uid(),type:'pause',clock:anchor?'executed':'scheduler',at:at??Math.max(0,Math.round(stateAt().p||0)),target:'0.2',recovery:'auto',mode:'matched',added:6,setting:'cfg',value:3};dialog('<div class="sectionhead"><h2>'+(old?'Edit node':'Add node')+'</h2><button id="cancel" class="ghost">Close</button></div><div class="fields"><label>Pass<select id="nPass">'+stages.map((s,i)=>'<option value="'+i+'" '+(i===si?'selected':'')+'>'+esc(s.label)+'</option>')+'</select></label><label>Type<select id="nType">'+['preview','pause','change','noise','checkpoint','render',...(!old?['control-add','control-remove']:[]),...plugins.keys()].map(t=>'<option value="'+t+'" '+(n.type===t?'selected':'')+'>'+esc(plugins.get(t)?.title||({'control-add':'Add ControlNet','control-remove':'Remove ControlNet'}[t])||t)+'</option>')+'</select></label><label>Position basis<select id="nClock"><option value="scheduler">Scheduler position</option><option value="executed">Executed pass step</option></select></label><label>Position<input id="nAt" type="number" min="0" value="'+n.at+'"></label></div><div id="extra"></div><div id="nError" class="notice"></div><div class="actions">'+(old?'<button id="remove" class="danger">Delete</button>':'')+'<button id="save" class="primary">Save node</button></div>');$('#nClock').value=n.clock||'scheduler';
 let priorClock=$('#nClock').value;
 function changeClock(next){let field=$('#nAt');if(anchor&&Number(field.value)===anchor[priorClock])field.value=anchor[next];$('#nClock').value=next;priorClock=next}
 $('#nClock').onchange=()=>changeClock($('#nClock').value);
-function extra(){let type=$('#nType').value;const plug=plugins.get(type);$('#nClock').disabled=type==='noise'||!!plug;
+function extra(){let type=$('#nType').value;const plug=plugins.get(type);$('#nClock').disabled=type==='noise'||!!plug||type.startsWith('control-');
 if(plug){
  changeClock('scheduler')
  $('#extra').innerHTML='<label class="label">'+esc(plug.field||plug.title)+'</label><div class="row"><input id="nodeValue" style="flex:1" type="number" inputmode="numeric" value="'+esc(old?.type===type?old.value:plug.defaultValue??0)+'">'+(type==='seed'?'<button id="randomNodeSeed">Randomize</button>':'')+'</div>'
  if(type==='seed')$('#randomNodeSeed').onclick=()=>$('#nodeValue').value=crypto.getRandomValues(new Uint32Array(1))[0]
  return
 }if(type==='noise')changeClock('scheduler');$('#extra').innerHTML=type==='noise'?'<div class="fields" style="margin-top:12px"><label>Reset target<input id="nTarget" value="'+esc(n.target??'0.2')+'"></label><label>Noise mode<select id="nMode"><option>matched</option><option>exact</option><option>shared</option></select></label><label>Added steps<select id="nRecovery"><option value="auto">Original trajectory</option><option value="custom">Custom step count</option></select></label><label>Custom step count<input type="number" min="1" max="300" id="nAdded" value="'+(n.added||6)+'"></label><label class="wide">Noise injection seed (blank = automatic)<div class="row"><input style="flex:1" id="nSeed" inputmode="numeric" placeholder="Automatic" value="'+esc(n.noiseSeed??'')+'"><button id="randomNoiseSeed" type="button">Randomize</button></div></label></div><p class="info">Decimal target is a scheduler fraction. Integer is a position. abs0.8 is full-grid denoise strength (approximate here); 50% moves toward starting sigma.</p>':type==='checkpoint'?'<label class="label">Checkpoint name</label><input id="nCheckpointName" value="'+esc(n.name||'Checkpoint')+'"><p class="info">Automatically saves state when reached, without pausing.</p>':type==='change'?'<div class="fields" style="margin-top:12px"><label>Setting<select id="nSetting"><option value="cfg">CFG scale</option><option value="package">Prompt package</option></select></label><label id="changeValue">Value<input id="nValue" type="number" step=".1" value="'+esc(n.setting==='cfg'?n.value:3)+'"></label><label id="pkgSelect" class="wide hide">Package<select id="nPackage">'+packages.map(p=>'<option value="'+p.id+'">'+esc(p.name)+'</option>')+'</select></label></div>':'';if(type==='noise'){$('#nMode').value=n.mode||'matched';$('#nRecovery').value=n.recovery||'auto';let toggle=()=>$('#nAdded').disabled=$('#nRecovery').value==='auto';$('#nRecovery').onchange=toggle;$('#randomNoiseSeed').onclick=()=>{$('#nSeed').value=String(Math.floor(Math.random()*4294967296))};toggle()}if(type==='change'){let set=$('#nSetting');set.value=n.setting||'cfg';let toggle=()=>{let pkg=set.value==='package';$('#pkgSelect').classList.toggle('hide',!pkg);$('#changeValue').innerHTML=pkg?'State<select id="nValue"><option value="on">On</option><option value="off">Off</option></select>':'CFG scale<input id="nValue" type="number" step=".1" value="'+esc(n.setting==='cfg'?n.value:3)+'">';if(pkg){$('#nPackage').value=n.package||packages[0]?.id;$('#nValue').value=n.value==='off'?'off':'on'}};set.onchange=toggle;toggle()}}
-$('#nType').onchange=extra;extra();$('#save').onclick=()=>{let s=Number($('#nPass').value),st=stages[s],type=$('#nType').value,clock=$('#nClock').value,position=Number($('#nAt').value),err=$('#nError');let relative=anchor?.relative&&s===si&&position===anchor[clock]?anchor.relative:null;if(!Number.isInteger(position)||position<0||(clock==='scheduler'&&position>st.steps)){err.textContent='Enter a valid position in this pass.';return}if(paused||activeStep){let state=stateAt(),bound=clock==='executed'?state.local:state.p;if(s<activeStage||s===activeStage&&position<bound){err.textContent='Choose a future position.';return}}
+$('#nType').onchange=()=>{if($('#nType').value.startsWith('control-')){$('#nClock').value='scheduler';if(anchor)$('#nAt').value=anchor.scheduler}extra()};extra();$('#save').onclick=()=>{let s=Number($('#nPass').value),st=stages[s],type=$('#nType').value,clock=$('#nClock').value,position=Number($('#nAt').value),err=$('#nError');let relative=anchor?.relative&&s===si&&position===anchor[clock]?anchor.relative:null;if(!Number.isInteger(position)||position<0||(clock==='scheduler'&&position>st.steps)){err.textContent='Enter a valid position in this pass.';return}if(paused||activeStep){let state=stateAt(),bound=clock==='executed'?state.local:state.p;if(s<activeStage||s===activeStage&&position<bound){err.textContent='Choose a future position.';return}}
+if(type==='control-add'||type==='control-remove'){
+ if(clock!=='scheduler'){err.textContent='ControlNet nodes use scheduler positions.';return}
+ try{setControlNode(st,type==='control-add'?'on':'off',position)}catch(error){err.textContent=error.message;return}
+ $('#dialog').close();recompileFuture();scheduleWorkspaceSave();return
+}
 Object.assign(n,{type,clock,at:position});if(type==='noise'){n.target=$('#nTarget').value.trim();if(!/^(?:abs)?\d*\.?\d+%?$/i.test(n.target)){err.textContent='Invalid reset target.';return}n.mode=$('#nMode').value;n.recovery=$('#nRecovery').value;n.added=clamp(Number($('#nAdded').value),1,300);let seed=$('#nSeed').value.trim();if(seed!==''&&(!/^\d+$/.test(seed)||Number(seed)>4294967295)){err.textContent='Seed must be an integer from 0 to 4294967295, or blank.';return}n.noiseSeed=seed}if(type==='checkpoint'){n.name=$('#nCheckpointName').value.trim()||'Checkpoint'}if(type==='change'){n.setting=$('#nSetting').value;n.value=n.setting==='cfg'?Number($('#nValue').value):$('#nValue').value;n.package=$('#nPackage').value}let rollback=relative?copyState({config,stages,packages}):null;let prevTag=old?.tag,sourceKey=old?.tagKey||'positive',source=masterText(sourceKey);
 if(plugins.has(type)){
  const plug=plugins.get(type),field=$('#nodeValue'),value=Number(field.value)
@@ -2353,6 +2475,7 @@ function addBesideTimeline(e,side){
 }
 function removeTimelineEvent(e){
  if(!timelineMenuPermissions(e).remove)return;
+ if(e.type==='control'){removeControlNode(stages[e.stage],e.node.action);recompileFuture();scheduleWorkspaceSave();return}
  if(e.type==='img2img'){setImg2imgEnabled(false);return}
  if(e.type==='hires'){if(e.stage===1&&stages.length===2)setHiresEnabled(false);else{stages.splice(e.stage,1);recompileFuture();scheduleWorkspaceSave()}return}
  let n=e.node;

@@ -51,22 +51,45 @@ class Conditioning(unittest.TestCase):
         runner=NS(inputs=[None],alwayson_scripts=[cls()])
         modules=NS(scripts=NS(scripts_txt2img=runner))
         ext=NS(ControlNetUnit=NS,ControlMode=[NS(value='Balanced')],ResizeMode=[NS(value='Just Resize')])
-        state=NS(get_all_controlnet_names=lambda:['model'],get_all_preprocessor_names=lambda:['None'])
+        state=NS(get_all_controlnet_names=lambda:['model'],get_all_preprocessor_names=lambda:['None'],
+                 get_all_preprocessor_tags=lambda:['All','Canny'],get_filtered_controlnet_names=lambda tag:['model'],
+                 get_filtered_preprocessor_names=lambda tag:['None'],get_preprocessor=lambda name:NS(
+                     slider_resolution=NS(gradio_update_kwargs={'label':'Resolution','minimum':64,'maximum':2048,'step':8,'value':512,'visible':True})))
         mocks={'lib_controlnet':NS(global_state=state,external_code=ext),'lib_controlnet.external_code':ext,'modules':modules}
         with tempfile.TemporaryDirectory() as tmp,patch.dict(sys.modules,mocks),patch.dict(api['control_image'].__globals__,CONTROL_DIR=Path(tmp)):
+            for malformed in ['not base64!!',base64.b64encode(b'not image').decode()]:
+                with self.assertRaises(ValueError):api['control_image'](malformed)
+            catalog=api['control_catalog']()
+            self.assertEqual(catalog['filters']['Canny']['models'],['model'])
+            self.assertEqual(catalog['preprocessorSettings']['None']['processor_res']['value'],512)
             key=api['control_image'](raw)['key']
             self.assertEqual(key,api['control_image'](raw)['key'])
             preview=api['Sessions']().command(dict(action='controlPreview',key=key))
             self.assertTrue(base64.b64decode(preview['preview']).startswith(b'\xff\xd8'))
             u=dict(key=key,model='model',module='None',weight=.8,control_mode='Balanced',resize_mode='Just Resize',
-                   guidance_start=.1,guidance_end=.9,processor_res=512,threshold_a=-1,threshold_b=-1,seed=9)
+                   type_filter='Canny',guidance_start=.1,guidance_end=.9,processor_res=512,threshold_a=-1,threshold_b=-1,seed=9)
             p=NS()
             api['attach_panels'](p,dict(scripts={}),u)
             script,values=p.timeline_control
             self.assertEqual(values[0].image.shape,(16,32,3))
+            self.assertEqual(values[0].type_filter,'Canny')
             self.assertEqual(values[1:],[False,9])
             self.assertEqual(p.script_args[script.args_from:script.args_to],tuple(values))
             self.assertIsNot(script,runner.alwayson_scripts[0])
             for change in [dict(key='../file'),dict(model='unknown'),dict(guidance_start=.9)]:
                 with self.assertRaises(ValueError):
                     api['control_args']({**u,**change})
+
+    def test_lumex_preview(self):
+        import numpy as np
+        class Tensor:
+            def __getitem__(self,index):return self
+            def numpy(self):return np.full((64,64),.5)
+        core=NS(last_lumex_from_prompt=lambda tag:(True,NS(mode='tonal'),None),
+                build_reference_gray=lambda *args:Tensor(),build_influence_preview=lambda *args:(Tensor(),{}))
+        with patch.dict(sys.modules,{'lumex_core':core}):
+            d=dict(action='lumexPreview',tag='<lumex:0.2>',width=64,height=64,seed=42)
+            result=api['Sessions']().command(d)
+            self.assertEqual(result['seed'],42)
+            self.assertTrue(base64.b64decode(result['reference']).startswith(b'\x89PNG'))
+            with self.assertRaises(ValueError):api['Sessions']().command(dict(d,width=4096))

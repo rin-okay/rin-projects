@@ -8,6 +8,7 @@ async function api(path,data){const response=await fetch(path,{method:data?'POST
 function run(fn){return async()=>{try{await fn();}catch(e){notice(e.message);}};}
 function button(text,fn,cls){const b=el('button',text,cls);b.onclick=run(async()=>{b.disabled=true;try{await fn();}finally{b.disabled=false;}});return b;}
 async function refreshStatus(){const s=await api('/api/status');if(restartingController)return;csrf=s.csrf;
+if(s.controller_update&&$('controllerUpdate'))$('controllerUpdate').textContent=s.controller_update;
 const restart=$('restartController');restart.disabled=!s.can_restart_controller||s.restarting;restart.title=s.can_restart_controller?'':'Install the controller restart helper on the PC.';
 const area=$('services');area.replaceChildren();for(const item of s.services){const card=el('div',undefined,'service');card.append(el('strong',({forge:'Forge Neo',mobile:'Mobile',timeline:'Timeline'}[item.name]||item.name)),el('span',s.demo?'Demo':item.status,'state'));const controls=el('div',undefined,'toolbar');for(const action of ['start','stop','restart']){const b=button(item.name==='timeline'&&action==='restart'?'Restart + update':action[0].toUpperCase()+action.slice(1),async()=>{if(action!=='start'&&!confirm(`${action} ${item.name}? Active work will stop.`))return;const result=await api('/api/service',{name:item.name,action});if(result.update)notice(result.update);await refreshStatus();},action==='start'?'primary':'');b.disabled=s.demo;controls.append(b);}card.append(controls,el('small',`Port ${item.port} · ${item.processes} processes · ${item.uptime}s${item.pid?' · PID '+item.pid:''}`));if(item.update)card.append(el('small',item.update));if(item.url){const link=el('a','Open Timeline');link.href=item.url;link.target='_blank';link.rel='noopener noreferrer';card.append(link);}area.append(card);}if(!root){for(const r of s.roots){const o=el('option',r);o.value=r;$('root').append(o);}root=s.roots[0];}}
 $('restartController').onclick=run(async()=>{
@@ -21,8 +22,8 @@ $('restartController').onclick=run(async()=>{
     status.textContent='Requesting restart…';
     try{
         await api('/api/controller/restart',{});
-        status.textContent='Restarting controller. Waiting to reconnect…';
-        const deadline=Date.now()+45000;
+        status.textContent='Restarting controller and checking GitHub for updates…';
+        const deadline=Date.now()+90000;
         while(Date.now()<deadline){
             await new Promise(resolve=>setTimeout(resolve,1000));
             try{
@@ -62,3 +63,4 @@ $('refreshBackups').onclick=run(backups);
 for(const b of document.querySelectorAll('nav button'))b.onclick=run(async()=>{view=b.dataset.view;for(const section of document.querySelectorAll('.view'))section.hidden=section.id!==view;for(const tab of document.querySelectorAll('nav button'))tab.classList.toggle('selected',tab===b);if(view==='logs')await logs();if(view==='backups')await backups();if(view==='config')$('configText').textContent=JSON.stringify(await api('/api/config'),null,2);});
 (async()=>{try{await refreshStatus();await files();}catch(e){notice(e.message);}})();
 setInterval(()=>{if(!csrf||restartingController)return;refreshStatus().catch(e=>notice(e.message));if(view==='logs'&&$('follow').checked)logs().catch(e=>notice(e.message));},3000);
+

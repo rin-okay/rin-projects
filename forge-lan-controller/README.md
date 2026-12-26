@@ -81,13 +81,38 @@ Microsoft references: [task security contexts](https://learn.microsoft.com/en-us
 
 The controller binds a single RFC1918 IPv4 address (or loopback), on port 7869. It checks the client subnet, exact Host and Origin, and a per-start CSRF token on writes. It makes no internet calls; its only outgoing connections are local service health probes. No authentication is provided, as requested. Anyone able to connect from an allowed subnet can read/manage the configured files and services. HTTP is unencrypted. Use a trusted LAN and a narrow subnet; do not expose this service to the internet or reverse proxy it publicly. Remove any pre-existing broad firewall rules that would undermine your intended scope.
 
-Forge/mobile are third-party software. The default Forge skip flags avoid environment preparation and package installation. The controller also sets `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `GRADIO_ANALYTICS_ENABLED=False`, and noninteractive Git prompting defaults. These do not firewall arbitrary extensions; install all resources beforehand. For strict prohibition of all internet traffic from Forge/mobile, enforce that on your network/router or dedicated Windows account/host policy. The controller itself requires no outbound internet.
+Forge/mobile are third-party software. The default Forge skip flags avoid environment preparation and package installation. The controller also sets `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `GRADIO_ANALYTICS_ENABLED=False`, and noninteractive Git prompting defaults. These do not firewall arbitrary extensions; install all resources beforehand. For strict prohibition of all internet traffic from Forge/mobile, enforce that on your network/router or dedicated Windows account/host policy. The controller can run offline using its installed code; startup updates require HTTPS access to GitHub api.github.com and codeload.github.com.
 
 ## Restart the controller from the page
 
 Restart Controller asks for confirmation, then uses the separate on-demand S4U task registered by `Install-Background.ps1`. The page waits for a new controller session and reconnects automatically. Any Forge or Mobile process launched by the controller stops. Services with `autostart` enabled start again. For changes to just one service, its own Restart button keeps the controller available.
 
-For an existing installation, stop the controller from Task Scheduler or with `Stop-ScheduledTask -TaskName 'Forge LAN Controller'`. Copy the updated files into the same controller directory, keeping `config.json` and `data/`. In elevated PowerShell under the same task account, rerun `Install-Background.ps1` with the same Python interpreter and task name used before. This registers the restart helper and starts the controller. Restart attempts are logged in `data/restart.log`.
+### Automatic controller updates
+
+Every normal Windows controller startup (including Restart Controller and
+PC boot) checks the main branch of rin-okay/rin-projects. The controller
+downloads one pinned revision, validates the archive and tests Python imports
+before replacing its source files, static UI and repository-supplied scripts.
+Existing config.json, data/, local files absent from the archive and Task
+Scheduler registrations are preserved. Updates do not run the installer.
+
+The previous files and a recovery journal are kept in .controller-previous.
+If a replacement fails, the changes are rolled back; an interrupted swap is
+rolled back at the next startup. If GitHub is unavailable, the controller
+starts using the installed version. The update status is shown next to
+Restart Controller and logged in data/update.log. This checks source and
+imports, not real Windows/GPU operation. Only use automatic updates if you
+trust the repository and its main branch. To disable self-updates, set
+"controller_auto_update": false in config.json.
+
+**One-time migration:** stop the existing controller using Task Scheduler
+or `Stop-ScheduledTask -TaskName 'Forge LAN Controller'`. Replace
+controller.py and add self_update.py from this version in the same controller
+directory; leave config.json and data/ intact. Start the existing task with
+`Start-ScheduledTask -TaskName 'Forge LAN Controller'`. No task
+re-registration is needed if the restart helper was already installed.
+If the restart helper is missing, run Install-Background.ps1 as before.
+Restart attempts are logged in data/restart.log.
 
 ## Logs, configuration and maintenance
 
@@ -162,8 +187,8 @@ Forge Start and Restart check the main branch of
 https://github.com/rin-okay/rin-projects before launching Forge. One pinned
 commit supplies Timeline and the installed Rin extensions forge-lum-experiment
 and forge-multi-hiresfix. Optional extensions are updated only if their
-folders already exist. No other extensions, Forge core or the controller
-itself are updated.
+folders already exist. No other extensions or Forge core are updated by this
+mechanism. The controller has its own startup updater described above.
 
 The controller validates the selected source files before replacing any
 extension directory, preserves local files absent from the archive, and

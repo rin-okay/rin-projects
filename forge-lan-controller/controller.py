@@ -1,4 +1,10 @@
 """Forge LAN Controller — Python 3.11+, standard library only."""
+# Run before importing any controller modules, so the same scheduled task
+# executes the freshly updated source in the same process.
+if __name__ == '__main__':
+    import self_update
+    self_update.before_start(__file__)
+
 import argparse
 import base64
 import hmac
@@ -19,6 +25,7 @@ import winjob
 import zipfile
 from archives import Imports
 import timeline_update
+import self_update
 
 HERE = Path(__file__).resolve().parent
 PRIVATE = [ipaddress.ip_network(s) for s in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16','127.0.0.0/8')]
@@ -266,7 +273,7 @@ class Handler(BaseHTTPRequestHandler):
                 if path == '/api/status' and not post:
                     result = dict(csrf=self.app.csrf, station=self.app.station, demo=self.app.demo,
                         services=[s.health() for s in self.app.services.values()], roots=list(store.roots),
-                        can_restart_controller=bool(self.app.restart_helper),
+                        can_restart_controller=bool(self.app.restart_helper), controller_update=self_update.status,
                         restarting=time.monotonic() < self.app.restart_pending_until)
                 elif path == '/api/config' and not post:
                     result = {k:v for k,v in self.app.config.items() if k != 'auth'}
@@ -326,7 +333,7 @@ class Handler(BaseHTTPRequestHandler):
                     result=dict(revision=store.restore(b['id'],b.get('revision')))
                 elif path == '/api/logs' and not post:
                     name=b.get('name','forge')
-                    if name not in (*self.app.services,'audit','controller','restart'):
+                    if name not in (*self.app.services,'audit','controller','restart','update'):
                         raise ValueError('Unknown log')
                     p=self.app.data/(name+'.log')
                     text=''

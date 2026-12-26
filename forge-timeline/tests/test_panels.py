@@ -28,6 +28,7 @@ class PanelTests(unittest.TestCase):
                   modules_change=lambda v,*a,**k:opts.set('forge_additional_modules',v),
                   dtype_change=lambda v,*a,**k:opts.set('forge_unet_storage_dtype',v),
                   refresh_model_loading_parameters=lambda:None)
+        self.neo=neo
         modules = Obj(scripts=Obj(scripts_txt2img=self.runner,scripts_img2img=None),
                       sd_models=Obj(get_closet_checkpoint_match=lambda name:name),
                       shared=Obj(opts=opts,config_filename='',prompt_styles=Obj(styles={})))
@@ -52,6 +53,28 @@ class PanelTests(unittest.TestCase):
         sessions.job['state']='running'
         with self.assertRaises(ValueError):
             sessions.command(dict(action='panels',apply=change))
+
+    def test_legacy_presets(self):
+        del self.neo.ALL_PRESETS
+        self.neo.PresetArch=Obj(choices=lambda:['SDXL','SD15'])
+        self.neo.ui_forge_preset=Obj(choices=[('SD XL','SDXL'),('SD 1.5','SD15')])
+        self.opts.forge_checkpoint_SD15='B'
+        self.opts.forge_additional_modules_SD15=['vae']
+        self.opts.forge_unet_storage_dtype_SD15='Auto'
+        sessions=api['Sessions']()
+        data=sessions.command(dict(action='panels'))
+        self.assertEqual(data['preset'],'SDXL')
+        self.assertEqual(data['presets']['SD15'],dict(checkpoint='B',modules=['vae'],dtype='Auto'))
+        change=dict(preset='SD15',checkpoint='A',modules=[],dtype='Auto')
+        data=sessions.command(dict(action='panels',apply=change))
+        self.assertEqual(data['presets']['SD15'],dict(checkpoint='A',modules=[],dtype='Auto'))
+        self.assertEqual(self.opts.forge_checkpoint_SD15,'A')
+        self.assertEqual(self.opts.forge_preset,'SD15')
+        del self.neo.ui_forge_preset
+        self.assertEqual(list(sessions.command(dict(action='panels'))['presets']),['SDXL','SD15'])
+        self.neo.refresh_models=self.neo.model_choices
+        del self.neo.model_choices
+        self.assertEqual(sessions.command(dict(action='panels'))['checkpoints'],['A','B'])
 
     def test_isolated_script_arguments(self):
         p = Obj()

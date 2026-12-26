@@ -532,6 +532,33 @@ def quick_fields(opts):
 QUICK_CONTROLS = {}
 
 
+def forge_preset_names(neo, shared):
+    # Neo rewrote presets on 2026-12-11. The UI choices are authoritative
+    # on both sides of that transition, including disabled presets.
+    choices = getattr(getattr(neo,'ui_forge_preset',None),'choices',None)
+    if choices:
+        return [v[1] if isinstance(v,(tuple,list)) else v for v in choices]
+    presets = getattr(neo,'ALL_PRESETS',None)
+    if presets:
+        return list(presets)
+    arch = getattr(neo,'PresetArch',None)
+    if arch is not None:
+        cmd = getattr(shared,'cmd_opts',None)
+        names = [p for p in arch.choices() if p not in (getattr(cmd,'disable_preset',None) or [])]
+        return sorted(names) if getattr(cmd,'sort_preset',False) else names
+    current = getattr(shared.opts,'forge_preset',None)
+    return [current] if current else []
+
+
+def forge_preset_values(neo, opts, preset):
+    if hasattr(neo,'ALL_PRESETS'):
+        return (getattr(opts,'forge_preset_models',None) or {}).get(preset,{})
+    # Older Neo stores the model selections in three separate fields.
+    return dict(checkpoint=getattr(opts,'forge_checkpoint_'+preset,opts.sd_model_checkpoint),
+                modules=getattr(opts,'forge_additional_modules_'+preset,[]) or [],
+                dtype=getattr(opts,'forge_unet_storage_dtype_'+preset,'Automatic'))
+
+
 def forge_panels(data):
     from modules import shared, scripts, sd_models
     from modules_forge import main_entry as neo
@@ -541,8 +568,8 @@ def forge_panels(data):
         raise ValueError('Forge is busy. Refresh Panels when idle.')
     try:
         quick = {f['key']:f for f in quick_fields(opts)}
-        checkpoints, modules = neo.refresh_models() if data.get('refresh') else neo.model_choices()
-        presets = list(neo.ALL_PRESETS)
+        checkpoints, modules = neo.refresh_models() if data.get('refresh') or not hasattr(neo,'model_choices') else neo.model_choices()
+        presets = forge_preset_names(neo,shared)
         dtypes = list(neo.forge_unet_storage_dtype_options)
         def match_checkpoint(name):
             if name in checkpoints:
@@ -552,8 +579,8 @@ def forge_panels(data):
                                      getattr(current,'short_title',None)) if v in checkpoints),name)
         def model(values):
             return dict(checkpoint=match_checkpoint(values.get('checkpoint',opts.sd_model_checkpoint)),
-                        modules=[os.path.basename(m) if opts.sd_modules_dropdown_use_short else
-                                 neo.module_map.get(os.path.basename(m),os.path.basename(m)) for m in values.get('modules',[])],
+                        modules=[os.path.basename(m) if getattr(opts,'sd_modules_dropdown_use_short',True) else
+                                 getattr(neo,'module_map',{}).get(os.path.basename(m),os.path.basename(m)) for m in (values.get('modules') or [])],
                         dtype=values.get('dtype','Automatic'))
         if 'apply' in data:
             change = data['apply']
@@ -576,6 +603,11 @@ def forge_panels(data):
             if hasattr(neo,'_save_models_to_preset'):
                 neo._save_models_to_preset(preset,'checkpoint',change['checkpoint'])
                 neo._save_models_to_preset(preset,'modules',opts.forge_additional_modules)
+            elif not hasattr(neo,'ALL_PRESETS'):
+                # Legacy change callbacks also skip unchanged selections.
+                opts.set('forge_checkpoint_'+preset,change['checkpoint'])
+                opts.set('forge_additional_modules_'+preset,opts.forge_additional_modules)
+                opts.set('forge_unet_storage_dtype_'+preset,change['dtype'])
             opts.save(shared.config_filename)
             neo.refresh_model_loading_parameters()
         current = model(dict(checkpoint=opts.sd_model_checkpoint,modules=opts.forge_additional_modules,
@@ -584,7 +616,7 @@ def forge_panels(data):
         styles = [dict(name=s.name,positive=s.prompt,negative=s.negative_prompt)
                   for s in shared.prompt_styles.styles.values() if s.prompt or s.negative_prompt]
         return dict(control=control_catalog(data.get('refresh')),current=current, quick=list(quick_fields(opts)), preset=getattr(opts,'forge_preset',None), checkpoints=checkpoints, modules=modules,
-                    dtypes=dtypes, presets={k:model(getattr(opts,'forge_preset_models',{}).get(k,{})) for k in presets},
+                    dtypes=dtypes, presets={k:model(forge_preset_values(neo,opts,k)) for k in presets},
                     extensions=[panel for _,panel in extension_panels(runner)], styles=styles)
     finally:
         queue_lock.release()

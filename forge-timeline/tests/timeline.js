@@ -605,6 +605,16 @@ function testWorkflow(text=testSample){
  if(!$('#promptGroups').hidden||!uiSettings.promptButtonsCollapsed)throw Error('Collapse prompt buttons')
  setPromptButtonsCollapsed(false)
  if($('#promptGroups').hidden||uiSettings.promptButtonsCollapsed)throw Error('Expand prompt buttons')
+ // Horizontal gestures on the editor must not select other workspace tabs.
+ setAppView('generate')
+ const editorGestures=$('.editor-pane').listeners
+ editorGestures.touchstart?.({touches:[{clientX:260,clientY:100}],target:{closest:()=>null}})
+ editorGestures.touchend?.({touches:[],changedTouches:[{clientX:100,clientY:100}]})
+ if(appView!=='generate'||editorGestures.touchstart||editorGestures.touchend)throw Error('Editor swipe navigation must be removed')
+ $('#appTimeline').onclick()
+ if(appView!=='timeline')throw Error('Timeline tab tap navigation')
+ $('#appGenerate').onclick()
+ if(appView!=='generate')throw Error('Prompt tab tap navigation')
  $('#img2imgView').open=false
  setAppView('img2img')
  if(appView!=='params'||$('#img2imgView').hidden||!$('#img2imgView').open)throw Error('Img2img shortcut must expand settings')

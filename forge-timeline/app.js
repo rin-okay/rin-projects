@@ -2481,23 +2481,6 @@ window.addEventListener('pageshow',recheckPromptViewport)
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)recheckPromptViewport()})
 new ResizeObserver(updateViewport).observe($('#editorScroll'))
 new ResizeObserver(updateViewport).observe($('.promptgroups'))
-let swipe=null
-const pane=$('.editor-pane')
-pane.addEventListener('touchstart',e=>{
- swipe=null
- if(e.touches.length!==1||e.target.closest('input,textarea,select,button,a,label,summary,img,canvas,[contenteditable],.browser-scroll,.viewer-folders,.promptgroups,[role=slider]'))return
- const t=e.touches[0]
- if(t.clientX>24&&t.clientX<innerWidth-24)swipe={x:t.clientX,y:t.clientY}
-},{passive:true})
-pane.addEventListener('touchcancel',()=>swipe=null)
-pane.addEventListener('touchend',e=>{
- const origin=swipe;swipe=null
- if(!origin||e.touches.length||window.getSelection()?.toString())return
- const t=e.changedTouches[0],dx=t.clientX-origin.x,dy=t.clientY-origin.y
- if(Math.abs(dx)<55||Math.abs(dx)<2*Math.abs(dy))return
- const keys=Object.keys(pages),next=keys[keys.indexOf(appView)-Math.sign(dx)]
- if(next)setAppView(next)
-},{passive:true})
 window.addEventListener('resize',updateViewport);window.visualViewport?.addEventListener('resize',updateViewport);window.visualViewport?.addEventListener('scroll',updateViewport);updateViewport();
 // One registration path for direct and delegated custom hold controls.
 function registerHoldControl(root,mode='drag',selector=null,onContext=null){

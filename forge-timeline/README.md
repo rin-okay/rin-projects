@@ -13,11 +13,11 @@ If Forge runs on port 7869 use `python companion.py --forge http://127.0.0.1:786
 
 For a phone on a trusted private network, run the companion on the Forge PC with its LAN address, for example `python companion.py --host 192.168.0.43 --forge http://127.0.0.1:7869`. Open the printed link on the phone. Anyone on the permitted private LAN can generate images, read results or delete checkpoints. This uses plain HTTP. Keep both services off the public internet. Use loopback or an encrypted tunnel on untrusted networks. Forge authentication, subpath deployments and reverse proxies were not tested.
 
-## Run the sample
+## Generate or import
 
-The demo layout is served by the companion on port 7863. Generate runs the selected Forge SDXL model. The example pauses at step 12. Change the future prompt with +Prompt and resume, or duplicate the tab to keep both versions. A reset at position 14 returns to 7. With 34 base steps and 24 hires steps the sample finishes at executed step 65. The sample LoRA starts disabled.
+The companion on port 7863 opens a blank workflow on first use. Paste a prompt or import Forge metadata in Generation settings, then start generation. Imported schedules and reset tags produce timeline events. Pauses, checkpoints and intermediate previews only occur when requested through nodes or controls. The final render is automatic. Img2img requires an explicitly selected source image.
 
-Pause finishes a sampler step. Keep the page open so the client can dispatch each subsequent segment. The preview and Render current use the latest decoded denoiser prediction at intermediate stops. Render current adds it to the gallery. Save requests a PNG download. The browser contains sample images and session renders, with a separate 3k scrolling demo. It does not scan Forge's output directories.
+Pause finishes a sampler step. Keep the page open so the client can dispatch each subsequent segment. The preview and Render current use the latest decoded denoiser prediction at intermediate stops. Render current adds it to the gallery. Save requests a PNG download. The browser contains session renders and is initially empty. It does not scan Forge's output directories.
 
 ## Verify with an actual model
 

@@ -448,8 +448,8 @@ body.browser-active .shell{max-width:none;width:100%;height:100%;min-height:0;pa
 .browser-toolbar{display:flex;align-items:center;gap:5px;padding:6px 8px;background:var(--panel);border-bottom:1px solid var(--line);flex:none}
 .browser-toolbar input[type=search]{flex:1;min-width:68px;height:32px;padding:5px 8px;font-size:13px;border:1px solid var(--line);border-radius:5px;background:var(--bg)}
 .browser-toolbar select{height:32px;min-width:0;width:auto;padding:3px 5px;font-size:12px}
-.browser-demo{display:flex;align-items:center;gap:3px;white-space:nowrap;color:var(--muted);font-size:12px;cursor:pointer}
-.browser-demo input{width:15px;height:15px;margin:0;accent-color:var(--accent)}
+
+
 .browser-workspace{display:flex;flex:1;min-height:0;min-width:0}
 .viewer-folders{width:172px;flex:none;display:flex;flex-direction:column;padding:6px;gap:3px;border-right:1px solid var(--line);background:var(--panel)}
 .viewer-folders button{display:flex;align-items:center;gap:7px;min-width:0;height:34px;min-height:34px;padding:4px 7px;font-size:13px;text-align:left;background:transparent;border:1px solid transparent;white-space:nowrap}
@@ -505,7 +505,7 @@ body.browser-active .shell{max-width:none;width:100%;height:100%;min-height:0;pa
 .browser-workspace{flex-direction:column}.viewer-folders{width:100%;flex-direction:row;border-right:0;border-bottom:1px solid var(--line);padding:4px;gap:3px;overflow-x:auto;align-items:center}
 .viewer-folders button{flex:1 0 auto;font-size:11px;gap:4px;height:31px;min-height:31px;padding:3px 5px}.viewer-folders button:not([data-viewer-folder="all"]){margin-left:0}
 .viewer-folders .folder-count{font-size:10px}.viewer-folders .folder-icon{width:11px;height:8px}
-.browser-toolbar{padding:5px;gap:4px}.browser-toolbar select{font-size:11px}.browser-demo{font-size:11px}.browser-path{padding:4px 7px;min-height:27px}
+.browser-toolbar{padding:5px;gap:4px}.browser-toolbar select{font-size:11px}.browser-path{padding:4px 7px;min-height:27px}
 .lightbox-nav{min-width:30px;padding:3px 6px;min-height:42px;font-size:22px}
 }
 /* Three reserved context actions align with the generation controls above. */
@@ -514,8 +514,8 @@ body.browser-active .shell{max-width:none;width:100%;height:100%;min-height:0;pa
 .generation-dock .gallery-save-box button:disabled{opacity:.65;cursor:default}
 .generation-dock #gallerySave{border-color:#78b695;background:#214538;color:#a8dfbe}
 .generation-dock .gallery-save-box button.chip-target{outline:1px solid var(--accent);outline-offset:-2px;filter:brightness(1.3)}
-.generation-dock #gallerySave.is-saved{background:#a8dfbe;color:#172d21;animation:save-demo .45s ease-out}
-@keyframes save-demo{0%{transform:scale(.9)}45%{transform:scale(1.06);box-shadow:0 0 0 4px #a8dfbe33}100%{transform:scale(1);box-shadow:none}}
+.generation-dock #gallerySave.is-saved{background:#a8dfbe;color:#172d21;animation:save-confirm .45s ease-out}
+@keyframes save-confirm{0%{transform:scale(.9)}45%{transform:scale(1.06);box-shadow:0 0 0 4px #a8dfbe33}100%{transform:scale(1);box-shadow:none}}
 @media(prefers-reduced-motion:reduce){.generation-dock #gallerySave.is-saved{animation:none}}
 .generation-dock #galleryContext3:not(:disabled){color:var(--accent);border-color:#746299;background:#30283e}
 @media(max-width:420px){.generation-dock #galleryContext3{font-size:10px;padding:1px}}

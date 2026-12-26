@@ -10,8 +10,18 @@ global.alert=console.log
 global.fetch=async()=>({ok:true,json:async()=>({protocol:2,records:[]})})
 require('../nodes/seed/node.js')
 window.timelineNodes.push({type:'testnode',title:'Test',color:'#abcdef',badge:'test',min:1,max:10,run:({value})=>({cfg:value})})
+const sample=`<reset:0.4:0.2>, <cfg:6,15:3>,
+cucumber, vivid color, masterpiece, detailed illustration,
+[whole cucumber::0.3], [cucumber slices:0.2],
+[[water droplets::0.8]:0.4], [wooden table:plate:0.5],
+[soft lighting:0.7], green, close up,
+<lora:Cartoony_Illustrious_Style:0.0>
+Negative prompt: bad quality, blurry, watermark, [busy background::0.3], [harsh shadows:0.5]
+Steps: 34, Sampler: Euler a, Schedule type: Automatic, CFG scale: 6, Seed: 2677143280, Size: 864x488, Model: chenkinNoobXLCKXL_v02, Model hash: 18d4d20789, Denoising strength: 0.25, RNG: CPU, Original Size: 864x488, Hires Module 1: Use same choices, Hires upscale: 1.5, Lora hashes: "Cartoony_Illustrious_Style: fc326ec1b14a", Emphasis: Original, Hires upscaler: Latent, Hires steps: 24, Hires CFG Scale: 5, Version: neo-2.26, Source Identifier: Stable Diffusion web UI`;
+
 const script=fs.readFileSync('app.js','utf8')
 vm.runInThisContext(script,{filename:'app.js'})
+global.testSample=sample;
 vm.runInThisContext(`
 let records=[],jobs=[],job={}
 apiLive=async d=>{
@@ -26,23 +36,48 @@ apiLive=async d=>{
  records.push({id:job.id,step:(parent?.step||0)+x.length-1,sigma:d.config.steps-x.at(-1),position:x.at(-1),grid:Array.from({length:d.config.steps+1},(_,i)=>d.config.steps-i),model:'test'})
  return job
 }
-imageBytes=async()=> 'xxx'
+imageBytes=async(src)=> {if(!src)throw Error('Choose an img2img source image first.');return 'xxx'}
 failLive=e=>{throw e}
+function testWorkflow(text=testSample){
+ importMeta(text)
+ if(stages[0].nodes.some(n=>['preview','pause','checkpoint'].includes(n.type)))throw Error('Unexpected imported node')
+ stages[0].nodes.push({id:uid(),type:'preview',clock:'scheduler',at:6},{id:uid(),type:'checkpoint',clock:'scheduler',at:12,name:'Test checkpoint'},{id:uid(),type:'pause',clock:'scheduler',at:12})
+ draw()
+}
 ;(async()=>{
+ if(masterText('positive')||stages.length!==1||config.img2imgImage||viewerSamples.length)throw Error('Demo content at startup')
+ importMeta('<cfg:9,0.2:6> <reset:0.4:0.2> forest\\nNegative prompt: blur\\nSteps: 21, Sampler: Euler a, Schedule type: Automatic, CFG scale: 6.5, Seed: 2924056021, Size: 736x432, Hires upscale: 1.5, Denoising strength: 0.25, Hires steps: 24, Hires CFG Scale: 5.5, Hires sigma reset tags: "<reset:0.4:0.2>"')
+ if(plan.some(e=>['pause','checkpoint','preview'].includes(e.type))||plan.filter(e=>e.type==='noise').length!==2)throw Error('Legacy metadata import')
+ if(config.img2imgImage)throw Error('Fake input')
+ const beforeImport=checkpoints.length
+ await run()
+ if(paused||activeStep!==54||checkpoints.length!==beforeImport||!gallery.length)throw Error('Imported workflow must finish without pausing')
+ // Verify a saved, unstarted workflow with the old default trio migrates.
+ testWorkflow();
+ const oldState=takeSnapshot()
+ oldState.stages[0].nodes.find(n=>n.type==='checkpoint').name='Before first reset'
+ oldState.config.img2imgImage={example:true,name:'Old example',data:'data:image/png;base64,AA'}
+ loadTabState({id:branchID,name:branchName,state:oldState})
+ if(stages[0].nodes.some(n=>['pause','preview','checkpoint'].includes(n.type))||config.img2imgImage)throw Error('Old default migration')
+ setImg2imgEnabled(true)
+ const missingSourceJobs=jobs.length
+ try{await run();throw Error('missing source accepted')}catch(e){if(!e.message.includes('Choose an img2img source'))throw e}
+ if(jobs.length!==missingSourceJobs)throw Error('missing source submitted')
+ testWorkflow();
  await run();console.log('pause',activeStep,paused,checkpoints.length)
  if(activeStep!==12||!paused)throw Error('pause')
  await run();console.log('complete',activeStep,total,paused, gallery.length, jobs.length,jobs.map(x=>[x.route.points[0],x.route.points.at(-1),x.config.cfg_scale]))
  if(activeStep!==total||paused||!jobs.some(j=>j.route.reset)||!jobs.some(j=>j.route.sourceId))throw Error('completion')
  restoreSnapshot(checkpoints[0]);console.log('restored',activeStep,config._live.id);duplicateTabById(branchID);await run();console.log('branched',activeStep,total)
  if(activeStep!==total)throw Error('branch')
- resetRun();setImg2imgEnabled(true);let before=jobs.length
+ resetRun();setImg2imgEnabled(true);config.img2imgImage={name:"Test source",data:"data:image/png;base64,AA",width:864,height:488};let before=jobs.length
  await run()
  if(!jobs[before].route.image||jobs[before].route.strength!==.5||activeStep!==12)throw Error('img2img')
  if(!jobs.some(j=>j.config.cfg_scale===3))throw Error('cfg change')
  console.log('img2img paused',activeStep)
  resetRun()
  const start=jobs.length
- importMeta('<seed:0:0.3> <seed:4294967295:14> <hrseed:29:0.5> <testnode:8:4> '+sample)
+ testWorkflow('<seed:0:0.3> <seed:4294967295:14> <hrseed:29:0.5> <testnode:8:4> '+testSample)
  const seeds=plan.filter(e=>e.type==='seed')
  if(seeds.length!==3||seeds.map(e=>e.global).join()!=='10,14,53')throw Error('seed timing')
  await run()
@@ -64,7 +99,7 @@ failLive=e=>{throw e}
  if(jobs[resume].route.reseed!=null||jobs.slice(resume).find(j=>j.route.reset).route.seed!==reset.route.seed)throw Error('replay')
  if(injectionSeed({node:{noiseSeed:0}})!==0)throw Error('override')
  resetRun()
- importMeta('<seed:33:14> '+sample)
+ testWorkflow('<seed:33:14> '+testSample)
  const seed=plan.find(e=>e.type==='seed')
  const noise=plan.find(e=>e.type==='noise')
  config.eventOrder={[orderKey(seed)]:[noise.node.id,seed.node.id]}

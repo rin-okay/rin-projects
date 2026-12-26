@@ -99,16 +99,15 @@
 </div>
 </section>
 <aside class="browser-detail popout-layer" id="browserDetail" hidden><div class="lightbox-card popout-card" id="lightboxCard" role="dialog" aria-modal="true" aria-label="Image viewer">
- <div class="browser-detail-head"><b id="viewerName"></b><output id="viewerPosition" aria-live="polite"></output><button id="browserClose" type="button" aria-label="Close image viewer">×</button></div>
+ <div class="browser-detail-head"><b id="viewerName"></b><output id="viewerPosition" aria-live="polite"></output><a id="viewerOpenPNG" target="_blank" rel="noopener" title="Open the original PNG in a new tab to save it" aria-label="Open original image">PNG</a><button id="browserClose" type="button" aria-label="Close image viewer">×</button></div>
  <div class="lightbox-stage" id="lightboxStage" aria-label="Swipe left or right to browse images, or swipe down to close">
   <img id="viewerImage" alt="" draggable="false">
   <button class="lightbox-nav" id="viewerPrev" type="button" aria-label="Previous image">‹</button>
   <button class="lightbox-nav" id="viewerNext" type="button" aria-label="Next image">›</button>
  </div>
- <div class="lightbox-bottom">
+ <div class="lightbox-bottom" id="lightboxBottom">
   <div class="viewer-summary" id="viewerSummary"></div>
   <div class="viewer-imports" id="viewerImports"><button id="viewerToTxt" type="button">Import txt2img</button><button id="viewerToImg" type="button">Import img2img</button></div>
-  <button id="viewerUsePreview" type="button" hidden>Use as preview</button>
   <details class="viewer-metadata" id="viewerMetaDetails"><summary>Metadata</summary><pre id="viewerMetadata"></pre></details>
  </div>
 </div></aside>

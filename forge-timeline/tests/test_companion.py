@@ -1,4 +1,6 @@
 import sys
+import re
+import base64
 import threading
 import unittest
 from pathlib import Path
@@ -8,13 +10,16 @@ from urllib.error import HTTPError
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from companion import Handler
 
+PNG=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j6foAAAAASUVORK5CYII=')
+
 class Backend(BaseHTTPRequestHandler):
     def do_GET(self):
         assert self.headers['X-Timeline-Key']=='test-internal-key'
         self.send_response(200)
-        self.send_header('Content-Type','application/json')
+        image=bool(re.fullmatch(r'/[0-9a-f]{32}(?:-latent)?',self.path))
+        self.send_header('Content-Type','image/png' if image else 'application/json')
         self.end_headers()
-        self.wfile.write(b'{"job":{},"records":[]}')
+        self.wfile.write(PNG if image else b'{"job":{},"records":[]}')
     do_POST=do_GET
     def log_message(self,*args):pass
 
@@ -45,6 +50,19 @@ class TestCompanion(unittest.TestCase):
             self.assertIn(b'timelineNodes',res.read())
         with self.assertRaises(HTTPError):
             urlopen(self.url+'/nodes/seed/../../companion.py')
+
+    def test_png_urls(self):
+        for suffix in ('', '.png', '-latent', '-latent.png'):
+            uid='a'*32
+            with urlopen(self.url+'/'+uid+suffix) as r:
+                self.assertEqual(r.headers.get_content_type(),'image/png')
+                self.assertIn('inline; filename="timeline-'+uid+suffix.removesuffix('.png')+'.png"',r.headers['Content-Disposition'])
+                self.assertIn('private',r.headers['Cache-Control'])
+                self.assertEqual(r.read(),PNG)
+        with urlopen(self.url+'/state') as r:
+            self.assertEqual(r.headers['Cache-Control'],'no-store')
+        with self.assertRaises(HTTPError):
+            urlopen(self.url+'/state.png')
 
     def test_foreign_host_and_origin(self):
         for headers in ({'Host':'external.invalid'},{'Origin':'http://external.invalid'}):

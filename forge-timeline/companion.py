@@ -20,11 +20,13 @@ def node_scripts():
 
 
 class Handler(BaseHTTPRequestHandler):
-    def reply(self, code, data, mime='application/json'):
+    def reply(self, code, data, mime='application/json', filename=None):
         self.send_response(code)
         self.send_header('Content-Type',mime)
         self.send_header('Content-Length',str(len(data)))
-        self.send_header('Cache-Control','no-store')
+        self.send_header('Cache-Control','private, max-age=60' if filename else 'no-store')
+        if filename:
+            self.send_header('Content-Disposition',f'inline; filename="{filename}"')
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('Referrer-Policy','no-referrer')
         self.send_header('Content-Security-Policy',"default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
@@ -60,14 +62,16 @@ class Handler(BaseHTTPRequestHandler):
             if not re.fullmatch('[0-9]{1,8}',size) or not 0<int(size)<=12582912:
                 return self.reply(400,b'{"detail":"Invalid command size"}')
             body=self.rfile.read(int(size))
-        elif self.command!='GET' or not re.fullmatch('/(state|[0-9a-f]{32}(?:-latent)?)',self.path):
+        elif self.command!='GET' or not re.fullmatch(r'/(state|[0-9a-f]{32}(?:-latent)?(?:\.png)?)',self.path):
             return self.reply(404,b'{}')
-        req=request.Request(self.server.target+self.path,body,headers={
+        backend_path=self.path.removesuffix('.png')
+        req=request.Request(self.server.target+backend_path,body,headers={
             'Content-Type':'application/json','X-Timeline-Key':self.server.key})
         try:
             with request.urlopen(req,timeout=12) as res:
                 mime='image/png' if res.headers.get_content_type()=='image/png' else 'application/json'
-                return self.reply(200,res.read(),mime)
+                filename='timeline-'+backend_path[1:]+'.png' if mime=='image/png' and re.fullmatch(r'/[0-9a-f]{32}(?:-latent)?',backend_path) else None
+                return self.reply(200,res.read(),mime,filename)
         except error.HTTPError as exc:
             return self.reply(exc.code,exc.read())
         except OSError:

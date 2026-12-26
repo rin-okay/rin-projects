@@ -1030,7 +1030,7 @@ function generateCheckpointThumbnail(cp){
  }).catch(()=>{})
 }
 let decodingNow=false
-function imagePath(id,decoded=false){return '/'+id+(decoded?'-latent':'')}
+function imagePath(id,decoded=false){return '/'+id+(decoded?'-latent':'')+'.png'}
 async function decodeLive(){
  const rec=config._live
  if(!rec)throw Error('Generate a latent first.')
@@ -1678,7 +1678,7 @@ function paintLightbox(){
  let list=lightboxItems(),item=list[lightboxIndex];if(!item)return;
  let img=$('#viewerImage'),isBrowser=lightboxMode==='browser';let dims=isBrowser?item:item.spec;$('#lightboxStage').style.setProperty('--lightbox-ratio',Math.max(0.3,Math.min(4,(Number(dims.width)||864)/(Number(dims.height)||488))));
  viewerItem=isBrowser?item:null;
- $('#viewerSummary').hidden=!isBrowser;$('#viewerMetaDetails').hidden=!isBrowser;
+ $('#lightboxBottom').hidden=!isBrowser;$('#viewerSummary').hidden=!isBrowser;$('#viewerMetaDetails').hidden=!isBrowser;
  img.style.transform='';img.style.opacity='';
  if(isBrowser){
   let f=item.fields;img.src=viewerSrc(item);img.alt=item.name;$('#viewerName').textContent=browserName(item);
@@ -1692,7 +1692,10 @@ function paintLightbox(){
  }
  $('#viewerPosition').textContent=(lightboxIndex+1).toLocaleString()+' / '+list.length.toLocaleString();
  $('#viewerPrev').disabled=lightboxIndex===0;$('#viewerNext').disabled=lightboxIndex===list.length-1;
- $('#viewerImports').hidden=!isBrowser;$('#viewerUsePreview').hidden=isBrowser||!!item.transient;syncViewerLocks();browserRendered='';scheduleBrowserWindow();
+ const pngLink=$('#viewerOpenPNG'),src=isBrowser?viewerSrc(item):item.src;pngLink.href=src;
+ // Browsers block top-level navigation to data URLs; download local inputs instead.
+ if(src.startsWith('data:'))pngLink.download='timeline-source.'+(src.startsWith('data:image/jpeg')?'jpg':src.startsWith('data:image/webp')?'webp':'png');else pngLink.removeAttribute('download');
+ $('#viewerImports').hidden=!isBrowser;syncViewerLocks();browserRendered='';scheduleBrowserWindow();
 }
 function selectBrowserItem(item){if(!item)return;let index=browserItems.findIndex(i=>i.id===item.id);if(index>=0)openLightbox('browser',index)}
 function openGalleryImage(id){lightboxGallery=gallery.slice();let index=lightboxGallery.findIndex(g=>g.id===id);if(index>=0)openLightbox('gallery',index)}
@@ -1720,7 +1723,6 @@ function moveLightbox(delta){
  lightboxIndex=index;paintLightbox();
 }
 $('#viewerPrev').onclick=()=>moveLightbox(-1);$('#viewerNext').onclick=()=>moveLightbox(1);
-$('#viewerUsePreview').onclick=()=>{let g=lightboxGallery[lightboxIndex];if(running||!g||g.transient)return;browserCloseDetail();repaint(true,g.spec);gallerySelected=g.id;renderGallery()};
 let lightboxStage=$('#lightboxStage');
 // Leave contextmenu and touch-and-hold on the actual image to the browser.
 lightboxStage.addEventListener('contextmenu',()=>{lightboxGesture=null;lightboxStage.classList.remove('dragging');$('#viewerImage').style.transform='';$('#viewerImage').style.opacity=''})
@@ -1799,7 +1801,7 @@ function viewerMetadataText(item,mode){
  return item.prompt+'\nNegative prompt: '+item.negative+'\n'+Object.entries(f).map(([k,v])=>k+': '+v).join(', ');
 }
 function syncViewerLocks(){
- for(let id of ['viewerToTxt','viewerToImg','viewerUsePreview'])$('#'+id).disabled=running;
+ for(let id of ['viewerToTxt','viewerToImg'])$('#'+id).disabled=running;
 }
 function renderViewer(){buildBrowserItems();syncViewerLocks();requestAnimationFrame(layoutBrowser)}
 function importViewerImage(mode){
@@ -1818,7 +1820,7 @@ $('#galleryContext2').onclick=()=>{gallery=[];gallerySelected=null;renderGallery
 $('#gallerySave').onclick=()=>{
  const id=previewSpec?.record||config._live?.id
  if(!id)return failLive(Error('Generate a preview before saving.'))
- const decoded=!!previewSpec?.decoded;const a=document.createElement('a');a.href=imagePath(id,decoded);a.download='timeline-'+id.slice(0,10)+(decoded?'-latent':'')+'.png';a.click()
+ const decoded=!!previewSpec?.decoded;const a=document.createElement('a');a.href=imagePath(id,decoded);a.download='timeline-'+id.slice(0,10)+(decoded?'-latent':'')+'.png';document.body.appendChild(a);a.click();a.remove()
  addToBrowser(id,'saved',decoded)
  
  let b=$('#gallerySave'),label=$('#gallerySaveText');

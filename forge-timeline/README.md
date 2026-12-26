@@ -4,7 +4,7 @@ Run a mobile web companion alongside Forge Neo. A pause finishes the current ste
 
 ## Mobile workspace and generation controls
 
-Prompt opens first. Timeline is the second tab, followed by Params, Sliders, Panels and Browser. Swipe across unused editor space to change pages. Params includes collapsible img2img and Hiresfix settings. Panels includes memory management and comparison settings. Model selection remains in Forge.
+Timeline uses Forge Mobile’s Rin Neon palette and a 16px minimum prompt font to avoid iPhone focus zoom. Timeline-specific event colors remain distinct. Prompt opens first. Timeline is the second tab, followed by Params, Sliders, Panels and Browser. Swipe across unused editor space to change pages. Params includes collapsible img2img and Hiresfix settings. Panels includes memory management and comparison settings. Model selection remains in Forge.
 
 Resume starts with the configured seed or continues the active generation. New rolls a seed, clears the active checkpoint strip and keeps the previous gallery until the first new preview. Reset returns to editable settings for a specific seed. Timeline → Checkpoints & branches keeps up to ten previous checkpoints, newest first. Restoring one opens a separate tab with its saved recipe and sampler state. Duplicate a tab to branch. Keep the same model and additional modules loaded.
 

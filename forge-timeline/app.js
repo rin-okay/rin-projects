@@ -674,7 +674,7 @@ function nodeLevel(e){if(plugins.has(e.type))return 1;return e.type==='prompt'||
 function compactNode(e,previousCfg){
  const plug=plugins.get(e.type)
  if(plug)return {main:plug.label?.(e.node.value)??String(e.node.value),label:plug.title,badge:plug.badge||e.type,color:plug.color}
- let [title,detail]=describe(e),n=e.node||{},color=colors[e.type]||'#a0a6b8',badge=title,main=detail,badgeColor=null,scheduleColor=null,qualifier='';
+ let [title,detail]=describe(e),n=e.node||{},color=colors[e.type]||'#aa98a8',badge=title,main=detail,badgeColor=null,scheduleColor=null,qualifier='';
  switch(e.type){
  case'prompt':badge=n.action==='off'?'remove':n.action==='on'?'add':'switch';badgeColor=n.action==='off'?'#ff8f96':n.action==='on'?'#a8dfbe':'#f2cf82';let p=packages.find(p=>p.id===n.pkg);scheduleColor=promptScheduleColor(p);color=scheduleColor;main=p?.name||'Prompt package';qualifier=p?.negative?'(negative)':'';break;
  case'change':
@@ -691,7 +691,7 @@ function compactNode(e,previousCfg){
  case'img2img':badge='img2img';main='Img2img - '+Math.round(stages[e.stage].strength*100)+'% · σ 0 → '+e.to.toFixed(2);break;
  case'hires':badge='hires';main='Hiresfix - '+e.width+'×'+e.height+' · '+Math.round(stages[e.stage].strength*100)+'% denoise';break;
  }
- if(nodeLevel(e)===0){color=badgeColor='#c3a7ff';badge=badge||title||e.type}
+ if(nodeLevel(e)===0){color=badgeColor='#f4cae9';badge=badge||title||e.type}
  return {badge,color,badgeColor,scheduleColor,main,qualifier,label:title+' — '+detail};
 }
 // Build the activity track using the actual compiled event order, independent of generation progress.
@@ -955,7 +955,7 @@ function tagTextDialog(t,title,validate,extra=''){
 function noiseTagDialog(t){tagTextDialog(t,'Noise injection',v=>{let a=resetSource(v);return a.length===1&&a[0].text===v?null:'Enter a complete reset or hrreset tag.'})}
 function loraTagDialog(t){tagTextDialog(t,'LoRA',v=>{let a=loraSource(v);return a.length===1&&a[0].text===v?null:'Enter a complete LoRA tag.'},'<label class="label">Weight<input id="lWeight" type="range" min="'+Math.min(-1,t.weight)+'" max="'+Math.max(2,t.weight)+'" step=".05" value="'+t.weight+'"></label><output id="lWeightValue">'+t.weight+'</output>');$('#lWeight').oninput=()=>{let w=Number($('#lWeight').value);$('#lWeightValue').textContent=w;let q=loraSource($('#pText').value)[0]||t;$('#pText').value='<lora:'+q.name+':'+w+q.tail+'>'};$('#pText').oninput=()=>{let q=loraSource($('#pText').value)[0];if(q){$('#lWeight').value=q.weight;$('#lWeightValue').textContent=q.weight}}}
 function cfgTagDialog(t,part=0){tagTextDialog(t,'CFG schedule',v=>{let q=cfgSource(v,t.key);if(q.length!==1||q[0].text!==v)return 'Enter one complete cfg or hrcfg tag.';return q[0].error},'<p class="info">CFG values and inclusive endpoints: &lt;cfg:6,15:3&gt;. The last stage runs to the end. Use hrcfg for Hires Fix.</p><div id="cfgEditParts"></div>');
- function render(){let q=cfgSource($('#pText').value,t.key)[0];let rows=q?.parts||[];$('#cfgEditParts').innerHTML=rows.map((p,i)=>'<div class="fields" style="margin-bottom:6px;'+(i===part?'border-left:2px solid #9b81ce;padding-left:6px':'')+'"><label>CFG<input type="number" step=".1" data-cfg-value="'+i+'" value="'+p.value+'"></label><label>End<input data-cfg-end="'+i+'" value="'+esc(p.end.label==='end'?'':p.end.label)+'" placeholder="End of pass"></label></div>').join('');
+ function render(){let q=cfgSource($('#pText').value,t.key)[0];let rows=q?.parts||[];$('#cfgEditParts').innerHTML=rows.map((p,i)=>'<div class="fields" style="margin-bottom:6px;'+(i===part?'border-left:2px solid #805187;padding-left:6px':'')+'"><label>CFG<input type="number" step=".1" data-cfg-value="'+i+'" value="'+p.value+'"></label><label>End<input data-cfg-end="'+i+'" value="'+esc(p.end.label==='end'?'':p.end.label)+'" placeholder="End of pass"></label></div>').join('');
   document.querySelectorAll('[data-cfg-value],[data-cfg-end]').forEach(el=>el.onchange=()=>{let vals=[...document.querySelectorAll('[data-cfg-value]')],ends=[...document.querySelectorAll('[data-cfg-end]')];$('#pText').value='<'+q.kind+':'+vals.map((v,i)=>v.value+(ends[i].value.trim()?','+ends[i].value.trim():'')).join(':')+'>'});}
  $('#pText').oninput=render;render();
 }

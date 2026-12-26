@@ -13,7 +13,7 @@ now stores an immutable generation snapshot at the exact point it was added.
 Tap a thumbnail while idle to restore its seed, prompt, passes, cursor,
 scheduled events and Forge latent/RNG state in the current tab; later images
 remain available for moving forward again or making a different continuation.
-Tap the dock preview to browse in a full-height, pinch-zoomable viewer. Swiping or
+Tap the dock preview to browse in a full-height, pinch-zoomable viewer. Tap the image or its black margins to close it (long-pressing to save, horizontal swiping, and pinching do not close it). Swiping or
 using the arrows between gallery checkpoints restores the selected history
 while keeping the viewer open; Remove is beside the original format badge.
 During an active run, gallery navigation is browse-only until paused. Existing manual checkpoints remain unchanged and

@@ -317,7 +317,39 @@ function testWorkflow(text=testSample){
  fullPointer('pointerdown',1,120,375);fullPointer('pointerdown',2,180,375)
  fullPointer('pointermove',2,1000,375)
  if(!fullImg.style.transform.endsWith('scale(10)'))throw Error('Full-height panoramic pinch cover')
- console.log('Pinch, zoom bounds, pan, native menu and cancellation passed')
+ // Match Forge Mobile: stationary taps on the image element/letterbox
+ // dismiss, whereas gestures and native long-press never dismiss.
+ const tapHandlers={},tapImage={style:{},naturalWidth:300,naturalHeight:200,addEventListener(type,fn){tapHandlers[type]=fn},setPointerCapture(){}}
+ let dismissals=0
+ const tapZoom=attachImageZoom(surface,tapImage,{swipe:true,onTap:()=>dismissals++})
+ const tap=(type,id,x,y,timeStamp=0,pointerType='touch')=>tapHandlers[type]({pointerType,button:0,pointerId:id,clientX:x,clientY:y,timeStamp})
+ const click=()=>tapHandlers.click()
+ tap('pointerdown',1,100,100);tap('pointerup',1,100,100,600);click()
+ if(dismissals)throw Error('Long press dismissed viewer')
+ tap('pointerdown',1,100,100);tapHandlers.contextmenu();tap('pointerup',1,100,100,100);click()
+ if(dismissals)throw Error('Native save menu dismissed viewer')
+ tap('pointerdown',1,100,100);tap('pointerdown',2,200,100);tap('pointermove',2,250,100);tap('pointerup',2,250,100);tap('pointerup',1,100,100);click()
+ if(dismissals)throw Error('Pinch dismissed viewer')
+ tap('pointerdown',1,100,100);tap('pointermove',1,130,100);tap('pointerup',1,130,100);click()
+ if(dismissals)throw Error('Pan dismissed viewer')
+ tap('pointerdown',1,80,30);tap('pointerup',1,80,30,100);click()
+ if(dismissals!==1)throw Error('Tap after zoom did not dismiss viewer')
+ tapZoom.reset()
+ tap('pointerdown',1,30,30);tap('pointerup',1,45,30);click()
+ if(dismissals!==1)throw Error('Moved release dismissed viewer')
+ tap('pointerdown',1,100,100);tap('pointercancel',1,100,100);click()
+ if(dismissals!==1)throw Error('Canceled press dismissed viewer')
+ // A swipe triggers navigation; the click Safari may emit on release must
+ // not close the newly selected image, including when no move event arrives.
+ openGalleryImage(gallery[0].id)
+ const beforeSwipeIndex=lightboxIndex
+ running=true
+ tap('pointerdown',1,100,100);tap('pointerup',1,200,100);click()
+ if(dismissals!==1||lightboxIndex!==beforeSwipeIndex-1||$('#browserDetail').hidden)throw Error('Swipe release dismissed viewer')
+ running=false;browserCloseDetail()
+ tap('pointerdown',1,100,100,0,'mouse');tap('pointerup',1,100,100,50,'mouse');click()
+ if(dismissals!==2)throw Error('Mouse click did not dismiss viewer')
+ console.log('Pinch, zoom bounds, pan, native menu, cancellation and Mobile tap-dismiss passed')
  const savedGallery=gallery
  gallery=[{id:'new',src:'new.webp',branch:'test',spec:{step:2}},{id:'old',src:'old.webp',branch:'test',spec:{step:1}}]
  renderGallery()

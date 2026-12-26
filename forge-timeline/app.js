@@ -2204,9 +2204,10 @@ function moveLightbox(delta){
 $('#viewerPrev').onclick=()=>moveLightbox(-1);$('#viewerNext').onclick=()=>moveLightbox(1);
 // Both preview surfaces share the same pinch/pan behavior. Touch retains
 // implicit capture on the real image so Safari's native save menu still works.
-function attachImageZoom(surface,img,{swipe=false}={}){
+function attachImageZoom(surface,img,{swipe=false,onTap=null}={}){
  const pointers=new Map()
- let scale=1,x=0,y=0,gesture=null,suppressedUntil=0
+ let scale=1,x=0,y=0,gesture=null,suppressedUntil=0,tapArmed=false,pressStarted=0
+ const eventTime=e=>Number.isFinite(e.timeStamp)?e.timeStamp:Date.now()
  const clamp=(v,max)=>Math.max(-max,Math.min(max,v))
  function bounds(){
   const r=surface.getBoundingClientRect(),iw=Number(img.naturalWidth)||r.width,ih=Number(img.naturalHeight)||r.height
@@ -2221,7 +2222,7 @@ function attachImageZoom(surface,img,{swipe=false}={}){
   img.style.opacity=''
  }
  function reset(){
-  pointers.clear();gesture=null;scale=1;x=y=0
+  pointers.clear();gesture=null;scale=1;x=y=0;tapArmed=false
   surface.classList.remove('dragging');img.style.transform='';img.style.opacity=''
  }
  function center(){
@@ -2238,6 +2239,9 @@ function attachImageZoom(surface,img,{swipe=false}={}){
  }
  img.addEventListener('pointerdown',e=>{
   if(e.button!==0||pointers.size>=2)return
+  // Forge Mobile dismisses on a plain tap anywhere on the full-size image
+  // element (including object-fit letterboxing), but not on a gesture.
+  if(!pointers.size){tapArmed=true;pressStarted=eventTime(e)}else tapArmed=false
   pointers.set(e.pointerId,{x:e.clientX,y:e.clientY})
   if(e.pointerType==='mouse')img.setPointerCapture(e.pointerId)
   if(pointers.size===2)beginPinch()
@@ -2255,6 +2259,7 @@ function attachImageZoom(surface,img,{swipe=false}={}){
   }
   const dx=e.clientX-g.x,dy=e.clientY-g.y
   if(!g.moved){if(Math.hypot(dx,dy)<10)return;g.moved=true;surface.classList.add('dragging')}
+  tapArmed=false
   suppressedUntil=Date.now()+450
   if(g.mode==='pan'){x=g.tx+dx;y=g.ty+dy;paint();return}
   if(!swipe)return
@@ -2266,10 +2271,12 @@ function attachImageZoom(surface,img,{swipe=false}={}){
  function finish(e,canceled=false){
   if(!pointers.has(e.pointerId))return
   const g=gesture;pointers.delete(e.pointerId)
-  if(g?.moved||g?.afterPinch)suppressedUntil=Date.now()+450
+  const moved=!!g&&(g.moved||g.afterPinch||Math.hypot(e.clientX-g.x,e.clientY-g.y)>=10)
+  if(canceled||moved||pointers.size||eventTime(e)-pressStarted>=450)tapArmed=false
+  if(moved||canceled)suppressedUntil=Date.now()+450
   if(pointers.size){beginSingle(pointers.values().next().value,true);return}
   gesture=null;surface.classList.remove('dragging');paint()
-  if(!swipe||canceled||!g?.moved||g.mode!=='swipe')return
+  if(!swipe||canceled||!moved||g?.mode!=='swipe')return
   const dx=e.clientX-g.x,dy=e.clientY-g.y
   if(dy>85&&dy>Math.abs(dx)*1.25){browserCloseDetail();return}
   if(Math.abs(dx)>45&&Math.abs(dx)>Math.abs(dy)*1.2)moveLightbox(dx<0?1:-1)
@@ -2278,12 +2285,18 @@ function attachImageZoom(surface,img,{swipe=false}={}){
  img.addEventListener('pointercancel',e=>finish(e,true))
  img.addEventListener('lostpointercapture',e=>finish(e,true))
  img.addEventListener('contextmenu',()=>{
-  pointers.clear();gesture=null;surface.classList.remove('dragging');paint()
+  tapArmed=false;pointers.clear();gesture=null;surface.classList.remove('dragging');paint()
+ })
+ if(onTap)img.addEventListener('click',()=>{
+  // Consume the click only after an actual stationary single-pointer press.
+  // A second tap after a pinch is allowed, even inside its suppression window.
+  const dismiss=tapArmed&&!pointers.size;tapArmed=false
+  if(dismiss)onTap()
  })
  window.addEventListener('resize',paint)
  return {reset,suppressClick:()=>Date.now()<suppressedUntil}
 }
-const lightboxZoom=attachImageZoom($('#lightboxStage'),$('#viewerImage'),{swipe:true})
+const lightboxZoom=attachImageZoom($('#lightboxStage'),$('#viewerImage'),{swipe:true,onTap:browserCloseDetail})
 const dockZoom=attachImageZoom($('#dockPreviewOpen'),$('#dockImage'))
 function buildBrowserItems(reset=false){
  let catalog=browserCatalog(),query=$('#browserSearch').value.trim().toLowerCase(),sort=$('#browserSort').value;

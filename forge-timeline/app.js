@@ -2349,14 +2349,46 @@ function exportRecipe(through,total){
  for(const k of Object.keys(m.fields))if(nativeControlKey(k))fields[k]=m.fields[k]
  return {prompt:m.pos,negative:m.negative,cfg:stages[0].cfg,tags:passResetTags(0).map(t=>t.text).join(' '),total,fields}
 }
-async function readImageMetadata(file){
+// Materialize the original bytes before POSTing. Safari's Photos/Files picker
+// may supply a lazy File, and uploading that File directly can stall.
+function metadataImageBytes(file,timeoutMs=45000){
+ return new Promise((resolve,reject)=>{
+  const reader=new FileReader()
+  const timer=setTimeout(()=>{
+   reject(Error('Reading the image timed out. Make sure it is downloaded from iCloud, then retry.'))
+   reader.abort()
+  },timeoutMs)
+  const finish=(fn,value)=>{clearTimeout(timer);fn(value)}
+  reader.onload=()=>{
+   const bytes=reader.result
+   if(!(bytes instanceof ArrayBuffer)||bytes.byteLength!==file.size)finish(reject,Error('Could not read the complete original image.'))
+   else finish(resolve,bytes)
+  }
+  reader.onerror=()=>finish(reject,Error('Unable to read the original image from Photos or Files.'))
+  reader.onabort=()=>finish(reject,Error('Image reading cancelled.'))
+  try{reader.readAsArrayBuffer(file)}catch(e){finish(reject,e)}
+ })
+}
+async function readImageMetadata(file,onStatus=()=>{},timeoutMs=45000){
  if(!file.size||file.size>32*1024*1024)throw Error('Choose an image up to 32 MiB')
- const r=await fetch('/metadata',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file})
- const result=await r.json().catch(()=>({}))
- if(!r.ok)throw Error(r.status===404?'Restart Forge and Timeline to enable image metadata uploads.':result.detail||'Could not read image metadata.')
- if(typeof result.metadata!=='string')throw Error('No Forge generation metadata found.')
- metadata(result.metadata)
- return result.metadata
+ onStatus('Reading image…')
+ const bytes=await metadataImageBytes(file,timeoutMs)
+ onStatus('Reading metadata…')
+ const controller=new AbortController()
+ const timer=setTimeout(()=>controller.abort(),timeoutMs)
+ try{
+  const r=await fetch('/metadata',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:bytes,signal:controller.signal,cache:'no-store'})
+  const result=await r.json().catch(()=>({}))
+  if(controller.signal.aborted)throw Error('Metadata request timed out. Check Forge and retry.')
+  if(!r.ok)throw Error(r.status===404?'Restart Forge and Timeline to enable image metadata uploads.':result.detail||'Could not read image metadata.')
+  if(typeof result.metadata!=='string')throw Error('No Forge generation metadata found.')
+  metadata(result.metadata)
+  return result.metadata
+ }catch(e){
+  if(controller.signal.aborted)throw Error('Metadata request timed out. Check Forge and retry.')
+  if(e instanceof TypeError)throw Error('Connection to Timeline failed. Check the companion and Forge, then retry.')
+  throw e
+ }finally{clearTimeout(timer)}
 }
 $('#importBtn').onclick=()=>{
  dialog('<div class="sectionhead"><h2>Import Forge metadata</h2><button id="cancel">Close</button></div><div class="row"><button id="importImageBtn" type="button">Upload image</button><span id="importImageStatus" class="muted tiny" role="status"></span></div><input id="importImageFile" type="file" accept="image/*,.webp,.png,.jpg,.jpeg,.avif,.jxl,.heif,.heic" hidden><p class="muted">Choose an original saved image or paste generation parameters.</p><textarea id="raw" style="margin-top:12px">'+esc(currentMetadata())+'</textarea><p id="importError" class="notice" role="alert"></p><div class="actions"><button id="save" class="primary">Convert to timeline</button></div>')
@@ -2364,12 +2396,12 @@ $('#importBtn').onclick=()=>{
  upload.onclick=()=>picker.click()
  picker.onchange=async()=>{
   const file=picker.files?.[0];if(!file)return
-  picker.value='';upload.disabled=save.disabled=rawField.disabled=true;error.textContent='';status.textContent='Reading metadata…'
+  upload.disabled=save.disabled=rawField.disabled=true;error.textContent='';status.textContent='Reading image…'
   try{
-   const info=await readImageMetadata(file)
+   const info=await readImageMetadata(file,message=>{if(status.isConnected)status.textContent=message})
    if(rawField.isConnected&&$('#dialog').open){rawField.value=info;status.textContent='Metadata loaded'}
   }catch(e){if(rawField.isConnected){error.textContent=e.message;status.textContent=''}}
-  finally{if(rawField.isConnected)upload.disabled=save.disabled=rawField.disabled=false}
+  finally{picker.value='';if(rawField.isConnected)upload.disabled=save.disabled=rawField.disabled=false}
  }
  save.onclick=()=>{try{if(liveLock)throw Error('Pause generation before importing metadata.');importMeta(rawField.value);$('#dialog').close();repaint()}catch(e){error.textContent=e.message}}
 }

@@ -56,6 +56,19 @@ class TestCompanion(unittest.TestCase):
             urlopen(Request(self.url+'/metadata',PNG,{'Content-Type':'text/plain'}))
         self.assertEqual(e.exception.code,415)
 
+    def test_incomplete_metadata_upload(self):
+        import socket
+        with socket.create_connection(('127.0.0.1',self.web.server_port),timeout=3) as conn:
+            headers=(f'POST /metadata HTTP/1.1\r\nHost: 127.0.0.1:{self.web.server_port}\r\n'
+                     'Content-Type: application/octet-stream\r\nContent-Length: 100\r\n\r\n')
+            conn.sendall(headers.encode()+b'short')
+            conn.shutdown(socket.SHUT_WR)
+            response=b''
+            while part:=conn.recv(4096):
+                response+=part
+            self.assertIn(b'400 Bad Request',response)
+            self.assertIn(b'Incomplete image upload',response)
+
     def test_no_browser_key(self):
         for path in ('/','/app.js','/state'):
             with urlopen(self.url+path) as r:self.assertEqual(r.status,200)

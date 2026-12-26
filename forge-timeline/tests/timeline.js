@@ -51,17 +51,28 @@ function testWorkflow(text=testSample){
  draw()
 }
 ;(async()=>{
- const beforeUpload=global.fetch
- const file={size:40000}
+ const beforeUpload=global.fetch, beforeMetadataReader=global.FileReader
+ const file={size:40000}, originalBytes=new ArrayBuffer(file.size), uploadStatus=[]
+ new Uint8Array(originalBytes)[0]=42
+ global.FileReader=class{readAsArrayBuffer(f){assert.equal(f,file);this.result=originalBytes;this.onload()}}
  global.fetch=async(url,opts)=>{
-  assert.equal(url,'/metadata');assert.equal(opts.body,file);assert.equal(opts.headers['Content-Type'],'application/octet-stream')
+  assert.equal(url,'/metadata');assert.equal(opts.body,originalBytes);assert.equal(opts.headers['Content-Type'],'application/octet-stream')
+  assert(opts.signal)
   return {ok:true,json:async()=>({metadata:testSample})}
  }
- assert.equal(await readImageMetadata(file),testSample)
+ assert.equal(await readImageMetadata(file,s=>uploadStatus.push(s)),testSample)
+ assert.deepEqual(uploadStatus,['Reading image…','Reading metadata…'])
  global.fetch=async()=>({ok:false,status:400,json:async()=>({detail:'No Forge metadata'})})
  await assert.rejects(readImageMetadata(file),/No Forge metadata/)
  await assert.rejects(readImageMetadata({size:0}),/32 MiB/)
- global.fetch=beforeUpload
+ global.fetch=async(url,{signal})=>new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(new Error('Aborted'))))
+ await assert.rejects(readImageMetadata(file,()=>{},10),/Metadata request timed out/)
+ global.FileReader=class{readAsArrayBuffer(){} abort(){this.onabort()}}
+ await assert.rejects(readImageMetadata(file,()=>{},10),/Reading the image timed out/)
+ global.FileReader=class{readAsArrayBuffer(){this.result=new ArrayBuffer(1);this.onload()}}
+ await assert.rejects(readImageMetadata(file),/complete original image/)
+ global.fetch=beforeUpload;global.FileReader=beforeMetadataReader
+ console.log('Original metadata upload, file-read errors, truncated input and request timeouts passed')
 
  if(masterText('positive')||stages.length!==1||config.img2imgImage||viewerSamples.length)throw Error('Demo content at startup')
  if(!$('#createCheckpointBtn').disabled||$('#createCheckpointBtn').onclick()!==undefined||checkpoints.length)throw Error('Cannot create checkpoint without latent')

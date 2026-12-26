@@ -86,7 +86,17 @@ class Handler(BaseHTTPRequestHandler):
             size=self.headers.get('Content-Length','')
             if not re.fullmatch('[0-9]{1,8}',size) or not 0<int(size)<=32*1024*1024:
                 return self.reply(413,b'{"detail":"Choose an image up to 32 MiB"}')
-            body=self.rfile.read(int(size))
+            # Never leave a partial/stalled browser upload occupying a worker indefinitely.
+            old_timeout=self.connection.gettimeout()
+            self.connection.settimeout(25)
+            try:
+                body=self.rfile.read(int(size))
+            except TimeoutError:
+                return self.reply(408,b'{"detail":"Image upload timed out. Retry with the original image."}')
+            finally:
+                self.connection.settimeout(old_timeout)
+            if len(body)!=int(size):
+                return self.reply(400,b'{"detail":"Incomplete image upload. Please retry."}')
         elif self.command=='POST' and self.path in ('/command','/workflow'):
             if self.headers.get_content_type()!='application/json':
                 return self.reply(415,b'{"detail":"Expected application/json"}')
@@ -107,7 +117,7 @@ class Handler(BaseHTTPRequestHandler):
             'Content-Type':'application/octet-stream' if backend_path=='/metadata' else 'application/json','X-Timeline-Key':self.server.key})
         # Large photo normalization can take longer than a generation command.
         # Bounded image operations get an extended timeout.
-        timeout=12
+        timeout=30 if backend_path=='/metadata' else 12
         if body and self.path=='/command':
             try:
                 if json.loads(body).get('action') in ('controlImage','controlDetect','lumexPreview'):timeout=60

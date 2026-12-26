@@ -8,12 +8,14 @@ global.Image=class{set src(v){this.width=864;this.height=488;this.onload()}}
 global.MutationObserver=global.ResizeObserver;global.Element=class{}
 global.alert=console.log
 global.fetch=async()=>({ok:true,json:async()=>({protocol:2,records:[]})})
+require('../nodes/seed/node.js')
+window.timelineNodes.push({type:'testnode',title:'Test',color:'#abcdef',badge:'test',min:1,max:10,run:({value})=>({cfg:value})})
 const script=fs.readFileSync('app.js','utf8')
 vm.runInThisContext(script,{filename:'app.js'})
 vm.runInThisContext(`
 let records=[],jobs=[],job={}
 apiLive=async d=>{
- if(!d)return {records,job}
+ if(!d)return {records,job,seed_nodes:true}
  if(d.action==='delete'){records=records.filter(r=>r.id!==d.id);return {}}
  let parent=records.find(r=>r.id===d.parent)
  if(d.parent&&!parent)throw Error('missing parent')
@@ -38,5 +40,38 @@ failLive=e=>{throw e}
  if(!jobs[before].route.image||jobs[before].route.strength!==.5||activeStep!==12)throw Error('img2img')
  if(!jobs.some(j=>j.config.cfg_scale===3))throw Error('cfg change')
  console.log('img2img paused',activeStep)
+ resetRun()
+ const start=jobs.length
+ importMeta('<seed:0:0.3> <seed:4294967295:14> <hrseed:29:0.5> <testnode:8:4> '+sample)
+ const seeds=plan.filter(e=>e.type==='seed')
+ if(seeds.length!==3||seeds.map(e=>e.global).join()!=='10,14,53')throw Error('seed timing')
+ await run()
+ if(config._noiseSeed!==0||activeStep!==12)throw Error('paused seed')
+ const cp=tabCheckpoints().find(x=>x.state.config._noiseSeed===0)
+ if(!cp)throw Error('missing checkpoint')
+ await run()
+ const segments=jobs.slice(start)
+ if(segments.some(j=>j.config.prompt.includes('<seed:')||j.config.prompt.includes('<hrseed:')||j.config.prompt.includes('<testnode:')))throw Error('tag leaked')
+ if(segments.filter(j=>j.route.reseed!=null).map(j=>j.route.reseed).join()!=='0,4294967295,29')throw Error('seed sequence')
+ if(!segments.some(j=>j.config.cfg_scale===8))throw Error('plugin')
+ if(segments.find(j=>j.route.sourceId).route.reseed!=null)throw Error('hires isolation')
+ const reset=segments.find(j=>j.route.reset)
+ if(reset.route.reseed!==4294967295)throw Error('reset order')
+ restoreSnapshot(cp)
+ if(config._noiseSeed!==0||config._reseed!=null)throw Error('restore')
+ const resume=jobs.length
+ await run()
+ if(jobs[resume].route.reseed!=null||jobs.slice(resume).find(j=>j.route.reset).route.seed!==reset.route.seed)throw Error('replay')
+ if(injectionSeed({node:{noiseSeed:0}})!==0)throw Error('override')
+ resetRun()
+ importMeta('<seed:33:14> '+sample)
+ const seed=plan.find(e=>e.type==='seed')
+ const noise=plan.find(e=>e.type==='noise')
+ config.eventOrder={[orderKey(seed)]:[noise.node.id,seed.node.id]}
+ const first=jobs.length
+ await run();await run()
+ const route=jobs.slice(first).find(j=>j.route.reset).route
+ if(route.reseed!=null||route.afterSeed!==33)throw Error('post-reset seed order')
+ console.log('seed scheduling, plugin and restore passed')
 })().catch(e=>{console.error(e);process.exitCode=1})
 `)

@@ -37,6 +37,15 @@ class TestCompanion(unittest.TestCase):
         with urlopen(Request(self.url+'/command',b'{}',{'Content-Type':'application/json'})) as r:
             self.assertEqual(r.status,200)
 
+    def test_node_discovery(self):
+        with urlopen(self.url+'/') as res:
+            page=res.read().decode()
+        self.assertLess(page.index('/nodes/seed/node.js'),page.index('/app.js'))
+        with urlopen(self.url+'/nodes/seed/node.js') as res:
+            self.assertIn(b'timelineNodes',res.read())
+        with self.assertRaises(HTTPError):
+            urlopen(self.url+'/nodes/seed/../../companion.py')
+
     def test_foreign_host_and_origin(self):
         for headers in ({'Host':'external.invalid'},{'Origin':'http://external.invalid'}):
             with self.assertRaises(HTTPError) as e:urlopen(Request(self.url+'/state',headers=headers))

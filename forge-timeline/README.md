@@ -48,3 +48,29 @@ Use its Open Timeline link or open port 7863 directly. No browser login is neede
 Forge bridge changes, stop Timeline, restart Forge, then start Timeline.
 Restarting only the companion leaves latent checkpoints in the Forge process.
 Stopping/restarting Forge clears those checkpoints.
+
+## Change seed
+
+Use `<seed:12345:0.5>` in the positive prompt to reseed future noise at the halfway position of the original base schedule. Use `<hrseed:4321:8>` in the positive or hires positive prompt for position 8 of hires fix. Integers represent positions, decimals from 0.0 to 1.0 represent fractions rounded to the nearest position. Each node fires once per pass. Use + Node → Change seed to insert a tag or tap its button to edit it.
+
+Seeds range from 0 through 4294967295. The initial image seed stays unchanged. Euler a draws from the new stream beginning with the next stochastic step. Euler only shows a difference on a later noise injection. Automatic independent reset seeds derive from the active seed and event position. Shared mode consumes the current stream. An explicit injection seed overrides either for that reset. Use the ordering arrows when two events share a position. Hires starts a separate stream. Checkpoints preserve the stream and any pending changes.
+
+## Custom nodes
+
+Timeline loads trusted JavaScript from `nodes/<name>/node.js` and `~/.rin-forge-timeline/nodes/<name>/node.js` on the companion computer. On Windows use `%USERPROFILE%\.rin-forge-timeline\nodes\<name>\node.js` for personal nodes that survive controller updates. Use lowercase folder names with letters, digits and underscores starting with a letter. Bundled folders take priority. Refresh the page to discover changes. Only install code you trust, since scripts run with the app's full browser permissions.
+
+See [the seed implementation](nodes/seed/node.js). For example, save this as `inspection/node.js` in the personal nodes folder.
+
+```js
+(window.timelineNodes ??= []).push({
+  type: 'inspection', title: 'Inspect', badge: 'inspect', color: '#ffbb66',
+  field: 'Pause every N visits', min: 1, max: 20, defaultValue: 1,
+  label: value => 'Inspect every ' + value + ' visits',
+  run({value, state}) {
+    state.visits = (state.visits || 0) + 1
+    return {preview: true, pause: state.visits % value === 0}
+  }
+})
+```
+
+Use `<inspection:2:5> <inspection:2:10>` to preview twice and pause on the second visit. The app supplies a numeric editor, tags with an optional hr prefix, prompt buttons and timeline ordering. The run hook receives value, pass, step, position, sigma and JSON-compatible per-type state that persists in checkpoints for this pass. It can return reseed, cfg, pause and preview. The first API supports integer-valued scheduled actions. Raw latent access, custom Python hooks and custom plot curves are outside this API. Existing built-in nodes continue to run in the core.

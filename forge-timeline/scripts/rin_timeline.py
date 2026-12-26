@@ -87,11 +87,26 @@ def route_options(d, c, parent):
         raise ValueError('Schedule changed before the checkpoint. Reset the run first.')
     if 1-strength+strength*points[0]/c['steps'] < -.02:
         raise ValueError('Reset is outside the full sigma schedule')
+    reseed=route.get('reseed')
+    after=route.get('afterSeed')
+    for value in (reseed,after):
+        if value is not None and (type(value)!=int or not 0<=value<=4294967295):
+            raise ValueError('Invalid scheduled noise seed')
     image=route.get('image')
     if image and (parent or not isinstance(image,str) or len(image)>12000000):
         raise ValueError('Invalid initial image')
-    return dict(points=points,strength=strength,seed=seed,image=image,mode=route.get('mode','exact'),
+    return dict(reseed=reseed,afterSeed=after,points=points,strength=strength,seed=seed,image=image,mode=route.get('mode','exact'),
                 reset=bool(route.get('reset')),resize=route.get('resize','crop'),upscaler=route.get('upscaler',''))
+
+
+def restore_noise(rng, parent, route):
+    active=parent.get('noise_seed') if parent else None
+    if parent:
+        rng.set_state(parent['rng'])
+    if route and route.get('reseed') is not None:
+        active=route['reseed']
+        rng.manual_seed(active)
+    return active
 
 
 def source_latent(route, c, sd, initial, processing, shared):
@@ -163,7 +178,7 @@ def generate(c, parent, stop, pause, progress, route=None):
                     if not torch.equal(schedule, parent['schedule']) or x.shape != parent['x'].shape:
                         raise ValueError('Forge schedule or latent shape changed. Restore the original settings.')
                     x = parent['x'].to(device=x.device, copy=True)
-                    rng.set_state(parent['rng'])
+                active_seed=restore_noise(rng,parent,route)
                 def noise(a,b):
                     return torch.randn(x.shape, generator=rng, device='cpu').to(x)
                 strength=route['strength'] if route else 1
@@ -186,6 +201,9 @@ def generate(c, parent, stop, pause, progress, route=None):
                     gen=torch.Generator(device='cpu').manual_seed(route['seed'])
                     if route['mode']=='shared':gen=rng
                     x=x+torch.randn(x.shape,generator=gen,device='cpu').to(x)*math.sqrt(power)
+                if route and route.get('afterSeed') is not None:
+                    active_seed=route['afterSeed']
+                    rng.manual_seed(active_seed)
                 shared.state.sampling_step=start
                 def report(d):callback(dict(d,i=d['i']+start))
                 def advance(i):progress(start+i)
@@ -198,7 +216,7 @@ def generate(c, parent, stop, pause, progress, route=None):
                         noise if c['sampler_name']=='Euler a' else None,pause,advance)
                 end=start+count
                 a,b=float(path[count-1]),float(path[count])
-                result.update(strength=strength,position=points[count],grid=schedule.tolist(),
+                result.update(noise_seed=active_seed,strength=strength,position=points[count],grid=schedule.tolist(),
                               fresh=math.sqrt(max(0,b*b*(1-b*b/max(a*a,1e-20)))) if c['sampler_name']=='Euler a' else 0.)
                 saved = latent.detach().cpu().contiguous().clone()
                 result.update(step=end, x=saved, schedule=schedule, rng=rng.get_state().clone(),
@@ -228,7 +246,7 @@ def generate(c, parent, stop, pause, progress, route=None):
                 from PIL.PngImagePlugin import PngInfo
                 info = PngInfo()
                 history = parent['history'][:] if parent else []
-                history.append(dict(start=start,end=result['step'],config=c))
+                history.append(dict(start=start,end=result['step'],config=c,noise_seed=result['noise_seed']))
                 info.add_itxt('Timeline', json.dumps(dict(model=result['model'],segments=history,digest=result['digest'])))
                 output.images[0].save(buf, format='PNG', pnginfo=info)
                 result['png'] = buf.getvalue()
@@ -249,7 +267,7 @@ class Sessions:
 
     def status(self):
         with self.lock:
-            return dict(protocol=2,job=self.job.copy(), records=[
+            return dict(protocol=2,seed_nodes=True,job=self.job.copy(), records=[
                 {k:v for k,v in r.items() if k not in ('png','x','schedule','rng','identity','history')}
                 for r in self.records.values()])
 

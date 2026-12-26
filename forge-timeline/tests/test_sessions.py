@@ -82,6 +82,23 @@ class Tests(unittest.TestCase):
                 route(dict(route=dict(points=invalid,reset=True)),C,parent)
         self.assertEqual(api['config'](dict(C,prompt=''))['prompt'],' ')
 
+    def test_scheduled_seed(self):
+        class Generator(random.Random):
+            set_state=random.Random.setstate
+            manual_seed=random.Random.seed
+        rng=Generator(23)
+        parent=dict(rng=rng.getstate(),noise_seed=23)
+        restore=api['restore_noise']
+        self.assertEqual(restore(rng,parent,dict(reseed=0)),0)
+        self.assertEqual(rng.random(),Generator(0).random())
+        child=dict(rng=rng.getstate(),noise_seed=0)
+        expected=rng.random()
+        self.assertEqual(restore(rng,child,{}),0)
+        self.assertEqual(rng.random(),expected)
+        for value in (-1,False,3.5,4294967296):
+            with self.assertRaises(ValueError):
+                api['route_options'](dict(route=dict(points=[0,1],reseed=value)),C,None)
+
     def test_validation(self):
         for changes in [dict(steps=0),dict(cfg_scale=float('nan')),dict(width=257),dict(prompt='<reset:1:2>')]:
             with self.assertRaises(ValueError):api['config'](dict(C,**changes))

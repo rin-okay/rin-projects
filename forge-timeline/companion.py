@@ -9,6 +9,16 @@ from urllib import request, error, parse
 ROOT = Path(__file__).resolve().parent
 
 
+def node_scripts():
+    scripts = {}
+    for folder in (ROOT/'nodes', Path.home()/'.rin-forge-timeline'/'nodes'):
+        for script in sorted(folder.glob('*/node.js')):
+            name = script.parent.name
+            if re.fullmatch('[a-z][a-z0-9_]*', name) and script.is_file():
+                scripts.setdefault('/nodes/'+name+'/node.js', script)
+    return scripts
+
+
 class Handler(BaseHTTPRequestHandler):
     def reply(self, code, data, mime='application/json'):
         self.send_response(code)
@@ -30,7 +40,16 @@ class Handler(BaseHTTPRequestHandler):
         origin=self.headers.get('Origin')
         if origin and origin != 'http://'+host:
             return self.reply(403,b'{"detail":"Cross-origin request rejected"}')
-        if self.command=='GET' and self.path in ('/','/app.js','/style.css'):
+        if self.command=='GET' and (self.path=='/' or self.path.startswith('/nodes/')):
+            scripts = node_scripts()
+            if self.path=='/':
+                tags=''.join(f'<script defer src="{url}"></script>' for url in scripts)
+                page=(ROOT/'index.html').read_text(encoding='utf-8')
+                return self.reply(200,page.replace('<script defer src="/app.js"',tags+'<script defer src="/app.js"').encode(),'text/html; charset=utf-8')
+            if self.path in scripts:
+                return self.reply(200,scripts[self.path].read_bytes(),'text/javascript; charset=utf-8')
+            return self.reply(404,b'{}')
+        if self.command=='GET' and self.path in ('/app.js','/style.css'):
             name,mime={'/':('index.html','text/html; charset=utf-8'),'/app.js':('app.js','text/javascript'),'/style.css':('style.css','text/css')}[self.path]
             return self.reply(200,(ROOT/name).read_bytes(),mime)
         body=None

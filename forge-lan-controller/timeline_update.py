@@ -1,9 +1,10 @@
-"""Fetch only the Timeline directory from Rin's GitHub repository."""
+"""Fetch the allowlisted Rin extensions from one pinned GitHub revision."""
 import io
 import json
 from pathlib import Path
 import re
 import shutil
+import stat
 import tempfile
 import urllib.request
 import zipfile
@@ -23,16 +24,19 @@ def fetch(url, limit=LIMIT):
     return data
 
 
-def extract(raw, target):
+def extract(raw, target, subdir=SUBDIR, required=REQUIRED):
     seen=set()
     total=0
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         for info in archive.infolist():
             parts=info.filename.split('/')
-            if len(parts)<3 or parts[1]!=SUBDIR or info.is_dir():
+            if len(parts)<3 or parts[1:1+len(subdir.split('/'))]!=subdir.split('/') or info.is_dir():
                 continue
-            rel='/'.join(parts[2:])
-            if any(not re.fullmatch(r'[A-Za-z0-9_.-]+',p) or p in ('.','..') or p.endswith('.') for p in parts[2:]):
+            parts=parts[1+len(subdir.split('/')):]
+            if not parts:
+                continue
+            rel='/'.join(parts)
+            if any(not re.fullmatch(r'[A-Za-z0-9_.-]+',p) or p in ('.','..') or p.endswith('.') or p.split('.')[0].upper() in {'CON','PRN','AUX','NUL',*(f'COM{i}' for i in range(1,10)),*(f'LPT{i}' for i in range(1,10))} for p in parts):
                 raise ValueError('Unsafe Timeline archive path')
             if info.external_attr>>16 & 0o170000 == 0o120000:
                 raise ValueError('Timeline archive contains symbolic link')
@@ -42,10 +46,10 @@ def extract(raw, target):
             total+=info.file_size
             if total>LIMIT:
                 raise ValueError('Timeline archive too large')
-            out=target.joinpath(*parts[2:])
+            out=target.joinpath(*parts)
             out.parent.mkdir(parents=True,exist_ok=True)
             out.write_bytes(archive.read(info))
-    if not REQUIRED.issubset(seen):
+    if not required.issubset(seen):
         raise ValueError('Incomplete Timeline archive')
     for path in target.rglob('*.py'):
         compile(path.read_bytes(),str(path),'exec')
@@ -106,3 +110,104 @@ def update(target, forge_running):
         if installed:
             return 'Using installed version · '+str(exc)
         raise ValueError('Timeline update failed: '+str(exc)) from exc
+
+
+
+# Only update these Rin-owned extensions; optional extensions are never installed
+# unless already present.
+MANAGED = {
+    'forge-timeline': (SUBDIR, REQUIRED),
+    'forge-lum-experiment': ('extensions/forge-lum-experiment',
+        {'lumex_core.py', 'lumex_range.py', 'scripts/lum_experiment.py'}),
+    'forge-multi-hiresfix': ('extensions/forge-multi-hiresfix',
+        {'multi_hires_core.py', 'multi_hires_sampler.py', 'scripts/multi_hiresfix.py'}),
+}
+
+
+def regular_tree(path):
+    """Reject symlinks and Windows junctions before copying an installation."""
+    for item in [path, *path.rglob('*')]:
+        st = item.lstat()
+        if stat.S_ISLNK(st.st_mode) or getattr(st, 'st_file_attributes', 0) & 1024:
+            raise ValueError('Linked extension path: '+str(item))
+
+
+def update_managed(root, include_timeline):
+    root = Path(root)
+    extensions = root/'extensions'
+    selected = {name: (source, required) for name, (source, required) in MANAGED.items()
+                if (include_timeline if name == SUBDIR else (extensions/name).is_dir())}
+    if not selected:
+        return ''
+    installed = all((extensions/name).is_dir() for name in selected)
+    try:
+        if extensions.exists():
+            st = extensions.lstat()
+            if stat.S_ISLNK(st.st_mode) or getattr(st, 'st_file_attributes', 0) & 1024:
+                raise ValueError('Linked extensions directory')
+        for name in selected:
+            target = extensions/name
+            if target.exists() or target.is_symlink():
+                regular_tree(target)
+        ref = json.loads(fetch('https://api.github.com/repos/'+REPO+'/git/ref/heads/main',256*1024))
+        sha = ref['object']['sha']
+        if not re.fullmatch('[0-9a-f]{40}',sha):
+            raise ValueError('Invalid GitHub revision')
+        def current(name, required):
+            target = extensions/name
+            marker = target/'.github-revision'
+            return marker.is_file() and marker.read_text().strip()==sha and all(
+                (target/p).is_file() for p in required)
+        pending = {name: spec for name,spec in selected.items() if not current(name,spec[1])}
+        if not pending:
+            return 'Current · '+sha[:8]
+        raw = fetch('https://codeload.github.com/'+REPO+'/zip/'+sha)
+        extensions.mkdir(parents=True,exist_ok=True)
+        # Validate the whole set before touching any installed code. Keep local
+        # files, including configuration, that are not part of the source tree.
+        with tempfile.TemporaryDirectory(prefix='rin-update-',dir=root) as tmp:
+            tmp = Path(tmp)
+            for name,(source,required) in pending.items():
+                incoming = tmp/'incoming'/name
+                incoming.mkdir(parents=True)
+                extract(raw,incoming,source,required)
+                stage = tmp/'staged'/name
+                target = extensions/name
+                if target.exists():
+                    shutil.copytree(target,stage,ignore=shutil.ignore_patterns('__pycache__'))
+                else:
+                    stage.mkdir(parents=True)
+                shutil.copytree(incoming,stage,dirs_exist_ok=True)
+                (stage/'.github-revision').write_text(sha+'\n')
+            # Retain the previous installed directories outside Forge's
+            # extension discovery tree. Roll back the whole batch on failure.
+            backup = root/'.rin-extension-previous'
+            backup.mkdir(exist_ok=True)
+            regular_tree(backup)
+            moved = []
+            try:
+                for name in pending:
+                    target = extensions/name
+                    old = backup/name
+                    if old.exists():
+                        shutil.rmtree(old)
+                    had_old = target.exists()
+                    if had_old:
+                        target.rename(old)
+                    moved.append((target,old,had_old))
+                    (tmp/'staged'/name).rename(target)
+            except BaseException:
+                try:
+                    for target,old,had_old in reversed(moved):
+                        if target.exists():
+                            shutil.rmtree(target)
+                        if had_old:
+                            old.rename(target)
+                except OSError as exc:
+                    raise RuntimeError('Extension rollback failed; inspect '+str(backup)) from exc
+                raise
+        return 'Updated · '+sha[:8]+' · '+', '.join(pending)
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile, SyntaxError) as exc:
+        if installed:
+            return 'Using installed versions · '+str(exc)
+        raise ValueError('Extension update failed: '+str(exc)) from exc

@@ -158,29 +158,36 @@ private LAN address as the controller, on port 7863.
 
 ### Updates
 
-Timeline Start and Restart + update query the main branch of
-https://github.com/rin-okay/rin-projects and download only the forge-timeline
-directory from the pinned commit archive. Existing files are retained if
-the network fails or the downloaded archive is invalid. A successful
-update atomically switches the installed directory, keeping the previous
-one in Forge's root as .timeline-previous. The updater never updates the
-controller itself, Forge core, or other extensions.
+Forge Start and Restart check the main branch of
+https://github.com/rin-okay/rin-projects before launching Forge. One pinned
+commit supplies Timeline and the installed Rin extensions forge-lum-experiment
+and forge-multi-hiresfix. Optional extensions are updated only if their
+folders already exist. No other extensions, Forge core or the controller
+itself are updated.
 
-If the Forge-side Python bridge has changed and Forge is running, the
-controller reports "Update waiting". Stop Timeline, restart Forge, then
-start Timeline. The new bridge must be imported by Forge. If the controller
-has previously installed (or attempted to install) Timeline, Forge startup
-also checks for the latest Timeline revision before launching Forge, as long
-as the companion is stopped.
+The controller validates the selected source files before replacing any
+extension directory, preserves local files absent from the archive, and
+keeps the previous installed directories in Forge's root under
+.rin-extension-previous. Source files with matching paths are replaced.
+A failed swap rolls back the batch; network or archive errors fall back to
+installed versions. Files removed from GitHub are not automatically deleted.
+
+When Forge is restarted through the controller, a running controller-managed
+Timeline companion is stopped and restarted automatically. An unmanaged
+Timeline listener prevents updates; the controller does not terminate it.
+Starting Timeline while Forge is running uses the existing installation
+rather than replacing live Python code; restart Forge to check for updates.
+Starting Timeline while Forge is stopped can install/update the managed set.
 
 The Timeline service stops only its own background process. A submitted
 generation belongs to the Forge worker and may finish even if the companion
 is stopped. Checkpoints remain in Forge's RAM across companion restarts.
-Restarting Forge or the controller clears them. The controller does not
-automatically restart Forge during a Timeline update.
+Restarting Forge or the controller clears them. Merely restarting Timeline
+does not restart Forge.
 
 The controller log service list includes timeline. If GitHub is unreachable
 from the S4U task, the installed version remains available. GitHub access
 uses public HTTPS and no credentials. Keep this service on a trusted private
 LAN. The included proof of concept still requires validation on an actual
 Forge Neo installation and GPU.
+

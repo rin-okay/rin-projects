@@ -9,7 +9,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from storage import Store, digest
 from controller import App, Server, Handler, validate
@@ -56,6 +56,30 @@ class StorageTests(unittest.TestCase):
         self.store.mutate('rename','forge','dir/a',digest(b'hello'),'dir/b')
         self.assertEqual(self.store.read('forge','dir/b'),b'hello')
         with self.assertRaises(ValueError):self.store.mutate('delete','forge','')
+
+
+class ServiceRestartTests(unittest.TestCase):
+    def test_forge_restart_cycles_managed_companion(self):
+        app = App.__new__(App)
+        calls = []
+        forge = Mock()
+        timeline = Mock()
+        forge.health.return_value = {'running':True,'listening':True}
+        timeline.health.return_value = {'running':True,'listening':True}
+        forge.action.side_effect = lambda action: calls.append(('forge',action)) or {'running':True}
+        timeline.action.side_effect = lambda action: calls.append(('timeline',action)) or {'running':action=='start'}
+        app.services = {'forge':forge,'timeline':timeline}
+        app.service_action('forge','restart')
+        self.assertEqual(calls,[('timeline','stop'),('forge','restart'),('timeline','start')])
+
+    def test_start_already_running_does_not_cycle_companion(self):
+        app = App.__new__(App)
+        forge = Mock()
+        timeline = Mock()
+        forge.health.return_value = {'running':True,'listening':True}
+        app.services = {'forge':forge,'timeline':timeline}
+        app.service_action('forge','start')
+        timeline.action.assert_not_called()
 
 
 class HTTPTests(unittest.TestCase):
@@ -147,3 +171,4 @@ class HTTPTests(unittest.TestCase):
 
 
 if __name__=='__main__':unittest.main()
+

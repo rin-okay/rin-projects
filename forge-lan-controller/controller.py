@@ -127,16 +127,20 @@ class App:
         def prepare_timeline():
             (self.data/'timeline-enabled').touch()
             health = self.services['forge'].health()
-            return timeline_update.update(timeline, health['listening'] or health['running'])
+            if health['listening'] or health['running']:
+                if not all((timeline/p).is_file() for p in timeline_update.REQUIRED):
+                    raise ValueError('Timeline installation requires Forge stopped. Restart Forge first.')
+                return self.services['forge'].update_status or 'Installed version · restart Forge to check updates'
+            return timeline_update.update_managed(Path(forge['cwd']), True)
         self.services['timeline'].prepare = prepare_timeline
         def prepare_forge():
-            if not timeline.exists() and not (self.data/'timeline-enabled').exists():
-                return ''
-            # A live companion must finish before replacing files it serves.
-            if self.services['timeline'].health()['running'] or self.services['timeline'].health()['listening']:
-                return 'Timeline is running · stop it before applying bridge updates'
+            include = timeline.exists() or (self.data/'timeline-enabled').exists()
+            # Never replace live companion files, including unmanaged listeners.
+            state = self.services['timeline'].health()
+            if state['running'] or state['listening']:
+                return 'Update waiting · stop Timeline before restarting Forge'
             try:
-                result = timeline_update.update(timeline, False)
+                result = timeline_update.update_managed(Path(forge['cwd']), include)
             except ValueError as exc:
                 result = str(exc)
             self.services['timeline'].update_status = result
@@ -147,6 +151,25 @@ class App:
         self.restart_helper = restart_helper if not demo and sys.platform == 'win32' else None
         self.restart_pending_until = 0
         self.station = 'DEMO — process launch disabled' if demo else winjob.isolation()
+
+    def service_action(self, name, action):
+        service = self.services[name]
+        if name != 'forge' or action not in ('start','restart'):
+            return service.action(action)
+        state = service.health()
+        if (action == 'start' and state['running']) or (state['listening'] and not state['running']):
+            return service.action(action)
+        companion = self.services['timeline']
+        was_running = companion.health()['running']
+        if was_running:
+            companion.action('stop')
+        result = service.action(action)
+        if was_running and result['running']:
+            try:
+                companion.action('start')
+            except (OSError, ValueError, RuntimeError) as exc:
+                companion.update_status = 'Restart Timeline manually · '+str(exc)
+        return result
 
     def request_restart(self):
         if not self.restart_helper:
@@ -255,7 +278,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif path == '/api/service' and post:
                     if self.app.demo:
                         raise ValueError('Demo mode cannot launch processes')
-                    result = self.app.services[b['name']].action(b['action'])
+                    result = self.app.service_action(b['name'],b['action'])
                 elif path == '/api/files' and not post:
                     p = store.path(b['root'], b.get('path',''))
                     entries=[]
@@ -372,7 +395,7 @@ def main():
         if not args.demo:
             for service in app.services.values():
                 if service.config.get('autostart'):
-                    service.action('start')
+                    app.service_action(service.name,'start')
         server.serve_forever()
     finally:
         for service in app.services.values():
@@ -383,3 +406,4 @@ def main():
 
 if __name__=='__main__':
     main()
+

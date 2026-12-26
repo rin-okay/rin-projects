@@ -53,4 +53,67 @@ class Updates(unittest.TestCase):
         with self.assertRaises(ValueError):self.apply(running=True)
         self.assertFalse(self.target.exists())
 
+
+
+
+class ManagedUpdates(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root=Path(self.temp.name)
+        self.extensions=self.root/'extensions'
+        self.extensions.mkdir()
+        self.lum=self.extensions/'forge-lum-experiment'
+        self.lum.mkdir()
+        (self.lum/'local.json').write_text('keep')
+
+    def fake_zip(self, bad=False):
+        data=io.BytesIO()
+        with zipfile.ZipFile(data,'w') as z:
+            for name,(source,required) in u.MANAGED.items():
+                for p in required:
+                    z.writestr('repo/'+source+'/'+p, 'not valid python !!!' if bad and name=='forge-lum-experiment' else 'pass')
+        return data.getvalue()
+
+    def apply(self, sha='a', bad=False, include=True):
+        with patch.object(u,'fetch',side_effect=[json.dumps({'object':{'sha':sha*40}}).encode(),self.fake_zip(bad)]) as fetch:
+            result=u.update_managed(self.root,include)
+            return result, fetch.call_count
+
+    def test_single_revision_preserve_local_and_skip_optional(self):
+        result,count=self.apply()
+        self.assertIn('Updated',result)
+        self.assertEqual(count,2)
+        self.assertEqual((self.lum/'local.json').read_text(),'keep')
+        self.assertEqual((self.lum/'.github-revision').read_text().strip(),'a'*40)
+        self.assertFalse((self.extensions/'forge-multi-hiresfix').exists())
+        self.assertEqual(self.apply()[1],1)
+        self.assertEqual(self.apply('b')[1],2)
+        self.assertEqual((self.root/'.rin-extension-previous'/'forge-lum-experiment'/'.github-revision').read_text().strip(),'a'*40)
+
+    def test_invalid_batch_and_offline_keep_revision(self):
+        self.apply()
+        self.assertIn('Using installed',self.apply('b',bad=True)[0])
+        for name in ['forge-timeline','forge-lum-experiment']:
+            self.assertEqual((self.extensions/name/'.github-revision').read_text().strip(),'a'*40)
+        with patch.object(u,'fetch',side_effect=OSError('offline')):
+            self.assertIn('Using installed',u.update_managed(self.root,True))
+
+    def test_rollback_on_swap_failure(self):
+        self.apply()
+        rename=Path.rename
+        def fail_one(path, dest):
+            if path.parent.name=='staged' and path.name=='forge-lum-experiment':
+                raise OSError('simulated swap failure')
+            return rename(path,dest)
+        with patch.object(Path,'rename',fail_one):
+            self.assertIn('Using installed',self.apply('b')[0])
+        for name in ['forge-timeline','forge-lum-experiment']:
+            self.assertEqual((self.extensions/name/'.github-revision').read_text().strip(),'a'*40)
+
+    def test_optional_update_without_timeline(self):
+        result,count=self.apply(include=False)
+        self.assertIn('Updated',result)
+        self.assertFalse((self.extensions/'forge-timeline').exists())
+
 if __name__=='__main__':unittest.main()

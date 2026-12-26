@@ -116,5 +116,30 @@ function testWorkflow(text=testSample){
  const route=jobs.slice(first).find(j=>j.route.reset).route
  if(route.reseed!=null||route.afterSeed!==33)throw Error('post-reset seed order')
  console.log('seed scheduling, plugin and restore passed')
+ resetRun();importMeta(testSample)
+ const hiresIndex=rows.findIndex(e=>e.type==='hires')
+ const attrs={}
+ const previewButton={dataset:{previewBefore:String(hiresIndex)},setAttribute(k,v){attrs[k]=v}}
+ const oldQuery=document.querySelectorAll
+ document.querySelectorAll=sel=>sel==='[data-preview-before]'?[previewButton]:[]
+ renderTimeline()
+ const beforeHTML=$('#timeline').innerHTML
+ previewButton.onclick()
+ if(attrs['aria-pressed']!=='true'||!previewBeforeEnabled(rows[hiresIndex])||!previewButton.title.startsWith('Disable')||$('#timeline').innerHTML!==beforeHTML)throw Error('Preview first tap')
+ previewButton.onclick()
+ if(attrs['aria-pressed']!=='false'||previewBeforeEnabled(rows[hiresIndex])||!previewButton.title.startsWith('Enable'))throw Error('Preview second tap')
+ document.querySelectorAll=oldQuery
+ $('#pauseBeforeHiresOption').onchange({target:{checked:true}})
+ const jobStart=jobs.length
+ await run()
+ const boundary=plan[cursor]
+ if(!paused||boundary?.type!=='hires'||activeStage!==0||!config._live||config._live.sigma!==0||jobs.slice(jobStart).some(j=>j.route.sourceId))throw Error('Must pause before hires')
+ const base=config._live.id
+ const snapshot=takeSnapshot()
+ loadTabState({id:branchID,name:branchName,state:snapshot})
+ await run()
+ if(paused||cursor!==plan.length||!jobs.slice(jobStart).some(j=>j.route.sourceId===base))throw Error('Resume must enter hires')
+ $('#pauseBeforeHiresOption').onchange({target:{checked:false}})
+ console.log('Preview toggle and automatic hiresfix pause passed')
 })().catch(e=>{console.error(e);process.exitCode=1})
 `)

@@ -585,8 +585,13 @@ function rowIsDone(e){
  const key=previewEventKey(e),index=key?plan.findIndex(x=>previewEventKey(x)===key):-1;
  return index>=0?index<cursor:e.global<activeStep;
 }
+function stepPreviewLabel(e){return (previewBeforeEnabled(e)?'Disable':'Enable')+' preview before '+describe(e)[0]+' at step '+e.global+' · Scheduler position '+Math.round(e.p)+' of '+stages[e.stage].steps}
+function syncPreviewButton(b,e){
+ b.setAttribute('aria-pressed',String(previewBeforeEnabled(e)));
+ const label=stepPreviewLabel(e);b.title=label;b.setAttribute('aria-label',label);
+}
 function stepPreviewHtml(e,i){
- let selected=previewBeforeEnabled(e),disabled=!previewToggleAllowed(e),max=stages[e.stage].steps,position=clamp(e.p/max*100,0,100),label=(selected?'Disable':'Enable')+' preview before '+describe(e)[0]+' at step '+e.global+' · Scheduler position '+Math.round(e.p)+' of '+max;
+ let selected=previewBeforeEnabled(e),disabled=!previewToggleAllowed(e),max=stages[e.stage].steps,position=clamp(e.p/max*100,0,100),label=stepPreviewLabel(e);
  return '<button type="button" class="step" title="'+esc(label)+'" aria-label="'+esc(label)+'" aria-pressed="'+selected+'" data-preview-before="'+i+'" '+(disabled?'disabled':'')+'><strong>'+e.global+'</strong><span class="position-line" style="--position:'+position+'%" aria-hidden="true"><i></i></span></button>';
 }
 function stepRanges(numbers){
@@ -658,7 +663,7 @@ function renderTimeline(){
 
  document.querySelectorAll('[data-quick-jump]').forEach(b=>b.onclick=()=>{let [kind,i]=b.dataset.quickJump.split(':');let target=document.querySelector(kind==='pass'?'[data-pass-index="'+i+'"]':'[data-row-index="'+i+'"]');if(target){setTimelineCollapsed(false);let group=target.closest('[data-pass-content]');if(group?.hidden)setPassCollapsed(group.dataset.passContent,false);else if(kind==='pass'&&target.dataset.passToggle&&passCollapsed(target.dataset.passToggle))setPassCollapsed(target.dataset.passToggle,false);target.scrollIntoView({block:'center',behavior:'smooth'})}});
  document.querySelectorAll('[data-order]').forEach(b=>b.onclick=()=>{let [i,d]=b.dataset.order.split(',').map(Number);if(moveEventOrder(rows[i],d)){recompileFuture();scheduleWorkspaceSave()}});
- document.querySelectorAll('[data-preview-before]').forEach(b=>b.onclick=()=>{let e=rows[Number(b.dataset.previewBefore)];if(e&&togglePreviewBefore(e)){renderTimeline();scheduleWorkspaceSave()}});
+ document.querySelectorAll('[data-preview-before]').forEach(b=>b.onclick=()=>{let e=rows[Number(b.dataset.previewBefore)];if(e&&togglePreviewBefore(e)){syncPreviewButton(b,e);scheduleWorkspaceSave()}});
  document.querySelectorAll('[data-insert]').forEach(b=>b.onclick=()=>{let [s,local,p]=b.dataset.insert.split(',').map(Number);nodeDialog(null,s,local,{executed:local,scheduler:p})});
  document.querySelectorAll('[data-edit]').forEach(b=>{b.setAttribute('aria-haspopup','menu');b.setAttribute('aria-expanded','false');bindDockHold(b,()=>{let key=b.dataset.edit;if(key.startsWith('img2img-'))return setAppView('img2img');if(key.startsWith('hires-'))return hiresDialog(stages.findIndex(s=>'hires-'+s.id===key));let e=rows.find(e=>e.node?.id===key);if(e?.type==='prompt'){pkgDialog(e.node.pkg);return}if(e?.node?.cfgTag){cfgTagDialog(e.node.cfgTag,e.node.cfgPart);return}if(e?.type==='checkpoint'&&doneEvents.has(e.node.id)){let item=tabCheckpoints().find(c=>c.nodeId===e.node.id);if(item){$('.checkpoints').open=true;$('.checkpoints').scrollIntoView({block:'start',behavior:'smooth'});return}}if(e)nodeDialog(e.node,e.stage)},()=>openTimelineMenu(b),'vertical')})
 }
@@ -850,9 +855,9 @@ function setHiresEnabled(enabled){
  recompileFuture();scheduleWorkspaceSave();return true;
 }
 const uiSettingsKey='forge-timeline-ui-settings-v1';
-let uiSettings={confirmCheckpoint:false,confirmTab:false};try{let x=JSON.parse(localStorage.getItem(uiSettingsKey)||'{}');uiSettings.confirmCheckpoint=x?.confirmCheckpoint===true;uiSettings.confirmTab=x?.confirmTab===true}catch{}
-function renderUiSettings(){refreshMemory().catch(failLive);$('#confirmCheckpointOption').checked=uiSettings.confirmCheckpoint;$('#confirmTabOption').checked=uiSettings.confirmTab}
-for(let [id,key] of [['confirmCheckpointOption','confirmCheckpoint'],['confirmTabOption','confirmTab']])$('#'+id).onchange=e=>{uiSettings[key]=e.target.checked;try{localStorage.setItem(uiSettingsKey,JSON.stringify(uiSettings))}catch{}};
+let uiSettings={confirmCheckpoint:false,confirmTab:false,pauseBeforeHires:false};try{let x=JSON.parse(localStorage.getItem(uiSettingsKey)||'{}');uiSettings.confirmCheckpoint=x?.confirmCheckpoint===true;uiSettings.confirmTab=x?.confirmTab===true;uiSettings.pauseBeforeHires=x?.pauseBeforeHires===true}catch{}
+function renderUiSettings(){refreshMemory().catch(failLive);$('#confirmCheckpointOption').checked=uiSettings.confirmCheckpoint;$('#confirmTabOption').checked=uiSettings.confirmTab;$('#pauseBeforeHiresOption').checked=uiSettings.pauseBeforeHires}
+for(let [id,key] of [['confirmCheckpointOption','confirmCheckpoint'],['confirmTabOption','confirmTab'],['pauseBeforeHiresOption','pauseBeforeHires']])$('#'+id).onchange=e=>{uiSettings[key]=e.target.checked;try{localStorage.setItem(uiSettingsKey,JSON.stringify(uiSettings))}catch{}};
 let appView='generate',appScroll={generate:0,img2img:0,viewer:0,settings:0};
 function setAppView(view){
  if(!['generate','img2img','viewer','settings'].includes(view))return;
@@ -1179,6 +1184,8 @@ async function run(){
  if(stages[0].img2img&&!config.img2imgImage&&!config._live&&activeStage===0)return failLive(Error('Choose an img2img source image first.'))
  if(String(config.seed).trim()==='-1'||!String(config.seed).trim())config.seed=String(crypto.getRandomValues(new Uint32Array(1))[0])
  compile()
+ // Resuming an already paused pass boundary permits that transition exactly once.
+ const resumedHires=paused&&plan[cursor]?.type==='hires'?plan[cursor].id:null
  liveLock=running=true;paused=pauseRequested=false
  renderTimeline();renderPackages();configUI();uiState();renderSaves()
  try{
@@ -1191,6 +1198,7 @@ async function run(){
   if(config._live&&!state.records.some(r=>r.id===config._live.id))throw Error('Checkpoint expired when Forge restarted. Reset this tab to start again.')
   while(cursor<plan.length&&!pauseRequested){
    const e=plan[cursor]
+   if(uiSettings.pauseBeforeHires&&e.type==='hires'&&e.id!==resumedHires){pauseRequested=true;break}
    if(e.type==='step')await segmentLive()
    else await liveEvent(e)
    refreshProgress();uiState()

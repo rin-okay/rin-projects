@@ -61,6 +61,8 @@ function testWorkflow(text=testSample){
  const beforeImport=checkpoints.length
  await run()
  if(paused||activeStep!==54||checkpoints.length!==beforeImport||!gallery.length)throw Error('Imported workflow must finish without pausing')
+ const autoBase=config._baseImage
+ if(!autoBase||gallery.filter(g=>g.spec.record===autoBase).length!==1||gallery[0].spec.record!==config._live.id)throw Error('Automatic hires gallery')
  // Verify a saved, unstarted workflow with the old default trio migrates.
  testWorkflow();
  const oldState=takeSnapshot()
@@ -147,10 +149,12 @@ function testWorkflow(text=testSample){
  const boundary=plan[cursor]
  if(!paused||boundary?.type!=='hires'||activeStage!==0||!config._live||config._live.sigma!==0||jobs.slice(jobStart).some(j=>j.route.sourceId))throw Error('Must pause before hires')
  const base=config._live.id
+ if(!gallery.some(g=>g.spec.record===base&&g.spec.render)||!viewerSamples.some(g=>g.file===base))throw Error('Base gallery before paused hires')
  const snapshot=takeSnapshot()
  loadTabState({id:branchID,name:branchName,state:snapshot})
  await run()
  if(paused||cursor!==plan.length||!jobs.slice(jobStart).some(j=>j.route.sourceId===base))throw Error('Resume must enter hires')
+ if(gallery.filter(g=>g.spec.record===base&&!g.spec.decoded).length!==1||gallery[0].spec.record!==config._live.id)throw Error('Base preserved and hires newest')
  $('#pauseBeforeHiresOption').onchange({target:{checked:false}})
  console.log('Preview toggle and automatic hiresfix pause passed')
  resetRun();testWorkflow()
@@ -200,10 +204,32 @@ function testWorkflow(text=testSample){
  const beforeHires=jobs.length
  await hiresNow()
  if(jobs.length!==beforeHires+1||jobs.at(-1).route.sourceId!==completed||activeStage!==1)throw Error('One tap hires')
+ if(gallery.filter(g=>g.spec.record===completed&&!g.spec.decoded).length!==1||gallery[0].spec.record!==config._live.id)throw Error('One tap hires preserves base')
  for(let i=0;i<12;i++)saveCheckpoint('item '+i)
  archiveCurrent()
  if(archive.length!==10||archive[0].name!=='item 11')throw Error('FIFO archive')
  console.log('Grouped pass, New, gallery, archived state and one-tap hires passed')
+ // Test real pointer handler paths with independent mock surfaces.
+ const handlers={},surface={classList:{add(){},remove(){}},getBoundingClientRect(){return {left:0,top:0,width:300,height:200}}}
+ const img={style:{},naturalWidth:300,naturalHeight:200,addEventListener(type,fn){handlers[type]=fn}}
+ const zoom=attachImageZoom(surface,img)
+ const pointer=(type,id,x,y)=>handlers[type]({pointerType:'touch',button:0,pointerId:id,clientX:x,clientY:y})
+ pointer('pointerdown',1,100,100);pointer('pointerdown',2,200,100)
+ pointer('pointermove',1,50,100);pointer('pointermove',2,250,100)
+ if(img.style.transform!=='translate(0px,0px) scale(2)'||!zoom.suppressClick())throw Error('Pinch zoom')
+ pointer('pointerup',2,250,100);pointer('pointermove',1,1000,1000)
+ if(img.style.transform!=='translate(150px,100px) scale(2)')throw Error('Bounded zoom pan')
+ pointer('pointerup',1,1000,1000)
+ if(!img.style.transform.endsWith('scale(2)'))throw Error('Zoom persists')
+ handlers.contextmenu()
+ if(!img.style.transform.endsWith('scale(2)'))throw Error('Native menu preserves zoom')
+ zoom.reset()
+ if(img.style.transform!=='')throw Error('Reset zoom')
+ pointer('pointerdown',1,100,100);pointer('pointerdown',2,200,100)
+ pointer('pointermove',2,1000,100)
+ if(!img.style.transform.endsWith('scale(6)'))throw Error('Zoom maximum')
+ pointer('pointercancel',2,1000,100);pointer('pointercancel',1,100,100);zoom.reset()
+ console.log('Pinch, zoom bounds, pan, native menu and cancellation passed')
  const savedGallery=gallery
  gallery=[{id:'new',src:'new.webp',branch:'test',spec:{step:2}},{id:'old',src:'old.webp',branch:'test',spec:{step:1}}]
  renderGallery()

@@ -590,3 +590,6 @@ body.prompt-editing .editor-scroll{padding-bottom:env(safe-area-inset-bottom)}
 @media(max-width:720px){.promptmodes #negativeMode,.promptmodes #hiresMode,.promptmodes #promptGroupsToggle{height:21px;min-height:21px}}
 
 body.prompt-active .shell{padding-bottom:2px}
+
+/* Pinch and pan stay on the real preview image; retain native image callouts. */
+#dockPreviewOpen,#dockImage,#viewerImage{touch-action:none}

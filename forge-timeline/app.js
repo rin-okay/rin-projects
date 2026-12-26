@@ -1126,11 +1126,11 @@ async function paintLive(render=false,saved=null,record=false,decoded=false){
  const fmt=imageFormat(saved?.format||(decoded?rec?.decoded_format:rec?.format));
  const src=id?imagePath(id,decoded,fmt):stages[0].img2img?config.img2imgImage?.data:null
  if(config.waitForPreview&&!id)return
- if(!src){$('#dockImage').hidden=true;$('#dockImage').removeAttribute('src');c.width=480;c.height=270;previewSpec=null;paintedPreviewSpec=null;paintedPreviewBranch=null;gallerySelected=null;renderGallery();return}
+ if(!src){dockZoom.reset();$('#dockImage').hidden=true;$('#dockImage').removeAttribute('src');c.width=480;c.height=270;previewSpec=null;paintedPreviewSpec=null;paintedPreviewBranch=null;gallerySelected=null;renderGallery();return}
  const img=await loadPixels(src)
  if(rev!==paintRevision)return
  c.width=img.width;c.height=img.height;c.getContext('2d').drawImage(img,0,0)
- $('#dockImage').src=src;$('#dockImage').hidden=false
+ if($('#dockImage').getAttribute('src')!==src){dockZoom.reset();$('#dockImage').src=src}$('#dockImage').hidden=false
  const spec=saved||{step:activeStep,sigma:rec?.sigma??0,width:c.width,height:c.height,seed:config.seed,latentKey,lastNoiseSeed,record:id,render,decoded,format:fmt,metadata:id?currentMetadata():null,folder:stages[0].img2img?'img2img':'txt2img',branch:branchName}
  previewSpec=copyState(spec);paintedPreviewBranch=branchID;paintedPreviewSpec=copyState(spec)
  lastPreview=spec.step;gallerySelected=null
@@ -1234,6 +1234,9 @@ function applyRecord(rec,count){
  if(rec.sigma===0){
   if(lastDigest)$('#compareLive').textContent=lastDigest===rec.digest?'Last two passes match':'Last two passes differ'
   lastDigest=rec.digest;$('#digestLive').textContent=rec.digest
+  // Save the completed pass even if execution pauses before the hires event.
+  const nextSampling=plan.slice(cursor).find(event=>event.type==='step'||event.type==='hires')
+  if(nextSampling?.type==='hires')captureRemote(true)
  }
 }
 function captureRemote(render=false,decoded=false){
@@ -1248,12 +1251,18 @@ function captureRemote(render=false,decoded=false){
  }
  if((render||rollover)&&!gallery.some(x=>x.spec.record===id&&!!x.spec.decoded===decoded)){
   gallery.unshift({id:uid(),src:imagePath(id,decoded,fmt),spec:copyState(previewSpec),branch:branchName})
-  gallery=gallery.slice(0,96);storeGallery();if(render)addToBrowser(id,previewSpec.folder,decoded)
+  gallery=gallery.slice(0,96);storeGallery()
+ }
+ if(render){
+  const existing=gallery.find(x=>x.spec.record===id&&!!x.spec.decoded===decoded)
+  if(existing&&!existing.spec.render){existing.spec.render=true;storeGallery()}
+  addToBrowser(id,previewSpec.folder,decoded)
  }
 }
 function applyRemoteEvent(entry){
  const e=plan[cursor],effects=entry.event
- if(previewBeforeEnabled(e)||effects.preview)captureRemote()
+ if(e.type==='hires'&&config._live?.sigma===0)captureRemote(true)
+ else if(previewBeforeEnabled(e)||effects.preview)captureRemote()
  cursor++;activeStep=e.global;activeStage=e.stage
  if(e.node)doneEvents.add(e.node.id)
  if(e.type==='noise'&&e.target<e.p)applyInjection(e)
@@ -1900,10 +1909,10 @@ function browserName(item){return item.filename||item.name+'.'+imageFormat(item.
 function browserCatalog(){
  return viewerSamples.map((item,order)=>({...item,id:item.file+'-'+item.folder+(item.decoded?'-latent':''),filename:item.name+'.'+imageFormat(item.format),order}))
 }
-let lightboxMode='browser',lightboxGallery=[],lightboxIndex=0,lightboxGesture=null;
+let lightboxMode='browser',lightboxGallery=[],lightboxIndex=0;
 function browserCloseDetail(){
  let detail=$('#browserDetail');if(detail.hidden)return;
- detail.hidden=true;$('#lightboxStage').classList.remove('dragging');$('#viewerImage').style.transform='';$('#viewerImage').style.opacity='';lightboxGesture=null;
+ detail.hidden=true;lightboxZoom.reset();
  if(lightboxMode==='browser'&&viewerItem&&appView==='viewer'){
   let index=browserItems.findIndex(i=>i.id===viewerItem.id),box=$('#browserScroll'),top=Math.floor(index/browserColumns)*browserRowHeight;
   if(index>=0&&(top<box.scrollTop||top+browserRowHeight>box.scrollTop+box.clientHeight))box.scrollTop=Math.max(0,top-browserRowHeight);
@@ -1923,7 +1932,7 @@ function paintLightbox(){
  let img=$('#viewerImage'),isBrowser=lightboxMode==='browser';let dims=isBrowser?item:item.spec;$('#lightboxStage').style.setProperty('--lightbox-ratio',Math.max(0.3,Math.min(4,(Number(dims.width)||864)/(Number(dims.height)||488))));
  viewerItem=isBrowser?item:null;
  $('#lightboxBottom').hidden=!isBrowser;$('#viewerSummary').hidden=!isBrowser;$('#viewerMetaDetails').hidden=!isBrowser;
- img.style.transform='';img.style.opacity='';
+ lightboxZoom.reset();
  if(isBrowser){
   let f=item.fields;img.alt=item.name;$('#viewerName').textContent=browserName(item);
   $('#viewerSummary').textContent=f.Steps+' steps · '+f.Sampler+' / '+f['Schedule type']+' · CFG '+f['CFG scale']+' · '+item.width+'×'+item.height;
@@ -1961,42 +1970,97 @@ function openDockPreview(){
 let dockPressAt=0,dockMenuAt=0
 $('#dockPreviewOpen').addEventListener('pointerdown',()=>{dockPressAt=Date.now();dockMenuAt=0})
 $('#dockPreviewOpen').addEventListener('contextmenu',()=>{dockMenuAt=Date.now()})
-$('#dockPreviewOpen').onclick=e=>{if(e.detail!==0&&(dockMenuAt||Date.now()-dockPressAt>450))return;openDockPreview()};
+$('#dockPreviewOpen').onclick=e=>{if(e.detail!==0&&(dockZoom.suppressClick()||dockMenuAt||Date.now()-dockPressAt>450))return;openDockPreview()};
 $('#dockPreviewOpen').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openDockPreview()}});
 
 function moveLightbox(delta){
  if($('#browserDetail').hidden)return;
- let index=lightboxIndex+delta;if(index<0||index>=lightboxItems().length){$('#viewerImage').style.transform='';$('#viewerImage').style.opacity='';return}
+ let index=lightboxIndex+delta;if(index<0||index>=lightboxItems().length){lightboxZoom.reset();return}
  lightboxIndex=index;paintLightbox();
 }
 $('#viewerPrev').onclick=()=>moveLightbox(-1);$('#viewerNext').onclick=()=>moveLightbox(1);
-let lightboxStage=$('#lightboxStage'),lightboxImage=$('#viewerImage');
-// Like Forge Mobile: touch uses the actual image's implicit capture. Never
-// retarget a touch to the wrapper or cancel the native context menu.
-lightboxImage.addEventListener('contextmenu',()=>{if(lightboxGesture?.dragging){lightboxStage.classList.remove('dragging');lightboxImage.style.transform='';lightboxImage.style.opacity=''}lightboxGesture=null})
-lightboxImage.addEventListener('pointerdown',e=>{
- if(!e.isPrimary||e.button!==0)return;
- lightboxGesture={id:e.pointerId,x:e.clientX,y:e.clientY};
- if(e.pointerType==='mouse')lightboxImage.setPointerCapture(e.pointerId);
-});
-lightboxImage.addEventListener('pointermove',e=>{
- let g=lightboxGesture;if(!g||g.id!==e.pointerId)return;
- let x=e.clientX-g.x,y=e.clientY-g.y,img=lightboxImage;
- if(!g.dragging){if(Math.hypot(x,y)<10)return;g.dragging=true;lightboxStage.classList.add('dragging')}
- if(Math.abs(x)>Math.abs(y)){let edge=(x>0&&lightboxIndex===0)||(x<0&&lightboxIndex===lightboxItems().length-1);img.style.transform='translateX('+(edge?x*.22:x*.8)+'px)';img.style.opacity=''}
- else if(y>0){img.style.transform='translateY('+y*.65+'px)';img.style.opacity=String(Math.max(.35,1-y/450))}
-});
-function finishLightboxGesture(e,canceled=false){
- let g=lightboxGesture;if(!g||g.id!==e.pointerId)return;
- lightboxGesture=null;lightboxStage.classList.remove('dragging');let x=e.clientX-g.x,y=e.clientY-g.y;
- $('#viewerImage').style.transform='';$('#viewerImage').style.opacity='';
- if(canceled||!g.dragging)return;
- if(y>85&&y>Math.abs(x)*1.25){browserCloseDetail();return}
- if(Math.abs(x)>45&&Math.abs(x)>Math.abs(y)*1.2)moveLightbox(x<0?1:-1);
+// Both preview surfaces share the same pinch/pan behavior. Touch retains
+// implicit capture on the real image so Safari's native save menu still works.
+function attachImageZoom(surface,img,{swipe=false}={}){
+ const pointers=new Map()
+ let scale=1,x=0,y=0,gesture=null,suppressedUntil=0
+ const clamp=(v,max)=>Math.max(-max,Math.min(max,v))
+ function bounds(){
+  const r=surface.getBoundingClientRect(),iw=Number(img.naturalWidth)||r.width,ih=Number(img.naturalHeight)||r.height
+  const fit=Math.min(r.width/Math.max(1,iw),r.height/Math.max(1,ih))
+  return {r,maxX:Math.max(0,(iw*fit*scale-r.width)/2),maxY:Math.max(0,(ih*fit*scale-r.height)/2)}
+ }
+ function paint(){
+  const {maxX,maxY}=bounds()
+  x=clamp(x,maxX);y=clamp(y,maxY)
+  img.style.transform=scale===1?'':'translate('+x+'px,'+y+'px) scale('+scale+')'
+  img.style.opacity=''
+ }
+ function reset(){
+  pointers.clear();gesture=null;scale=1;x=y=0
+  surface.classList.remove('dragging');img.style.transform='';img.style.opacity=''
+ }
+ function center(){
+  const [a,b]=pointers.values(),r=surface.getBoundingClientRect()
+  return {x:(a.x+b.x)/2-r.left-r.width/2,y:(a.y+b.y)/2-r.top-r.height/2,d:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y))}
+ }
+ function beginPinch(){
+  const c=center()
+  gesture={mode:'pinch',...c,scale,tx:x,ty:y,moved:true}
+  suppressedUntil=Date.now()+450;surface.classList.add('dragging')
+ }
+ function beginSingle(p,afterPinch=false){
+  gesture={mode:scale>1||afterPinch?'pan':'swipe',x:p.x,y:p.y,tx:x,ty:y,moved:false,afterPinch}
+ }
+ img.addEventListener('pointerdown',e=>{
+  if(e.button!==0||pointers.size>=2)return
+  pointers.set(e.pointerId,{x:e.clientX,y:e.clientY})
+  if(e.pointerType==='mouse')img.setPointerCapture(e.pointerId)
+  if(pointers.size===2)beginPinch()
+  else beginSingle(pointers.get(e.pointerId))
+ })
+ img.addEventListener('pointermove',e=>{
+  if(!pointers.has(e.pointerId)||!gesture)return
+  pointers.set(e.pointerId,{x:e.clientX,y:e.clientY})
+  const g=gesture
+  if(g.mode==='pinch'){
+   const c=center()
+   scale=Math.max(1,Math.min(6,g.scale*c.d/g.d))
+   x=c.x-(g.x-g.tx)*scale/g.scale;y=c.y-(g.y-g.ty)*scale/g.scale
+   suppressedUntil=Date.now()+450;paint();return
+  }
+  const dx=e.clientX-g.x,dy=e.clientY-g.y
+  if(!g.moved){if(Math.hypot(dx,dy)<10)return;g.moved=true;surface.classList.add('dragging')}
+  suppressedUntil=Date.now()+450
+  if(g.mode==='pan'){x=g.tx+dx;y=g.ty+dy;paint();return}
+  if(!swipe)return
+  if(Math.abs(dx)>Math.abs(dy)){
+   const edge=(dx>0&&lightboxIndex===0)||(dx<0&&lightboxIndex===lightboxItems().length-1)
+   img.style.transform='translateX('+(edge?dx*.22:dx*.8)+'px)';img.style.opacity=''
+  }else if(dy>0){img.style.transform='translateY('+dy*.65+'px)';img.style.opacity=String(Math.max(.35,1-dy/450))}
+ })
+ function finish(e,canceled=false){
+  if(!pointers.has(e.pointerId))return
+  const g=gesture;pointers.delete(e.pointerId)
+  if(g?.moved||g?.afterPinch)suppressedUntil=Date.now()+450
+  if(pointers.size){beginSingle(pointers.values().next().value,true);return}
+  gesture=null;surface.classList.remove('dragging');paint()
+  if(!swipe||canceled||!g?.moved||g.mode!=='swipe')return
+  const dx=e.clientX-g.x,dy=e.clientY-g.y
+  if(dy>85&&dy>Math.abs(dx)*1.25){browserCloseDetail();return}
+  if(Math.abs(dx)>45&&Math.abs(dx)>Math.abs(dy)*1.2)moveLightbox(dx<0?1:-1)
+ }
+ img.addEventListener('pointerup',e=>finish(e))
+ img.addEventListener('pointercancel',e=>finish(e,true))
+ img.addEventListener('lostpointercapture',e=>finish(e,true))
+ img.addEventListener('contextmenu',()=>{
+  pointers.clear();gesture=null;surface.classList.remove('dragging');paint()
+ })
+ window.addEventListener('resize',paint)
+ return {reset,suppressClick:()=>Date.now()<suppressedUntil}
 }
-lightboxImage.addEventListener('pointerup',e=>finishLightboxGesture(e));
-lightboxImage.addEventListener('pointercancel',e=>finishLightboxGesture(e,true));
-lightboxImage.addEventListener('lostpointercapture',e=>finishLightboxGesture(e,true));
+const lightboxZoom=attachImageZoom($('#lightboxStage'),$('#viewerImage'),{swipe:true})
+const dockZoom=attachImageZoom($('#dockPreviewOpen'),$('#dockImage'))
 function buildBrowserItems(reset=false){
  let catalog=browserCatalog(),query=$('#browserSearch').value.trim().toLowerCase(),sort=$('#browserSort').value;
  browserItems=catalog.filter(i=>(viewerFolder==='all'||i.folder===viewerFolder)&&(!query||(browserName(i)+' '+i.name+' '+i.prompt+' '+Object.values(i.fields).join(' ')).toLowerCase().includes(query)));

@@ -47,8 +47,25 @@ class Conditioning(unittest.TestCase):
         data=io.BytesIO()
         Image.new('RGB',(32,16),'red').save(data,'PNG')
         raw=base64.b64encode(data.getvalue()).decode()
-        cls=type('ControlNetForForgeOfficial',(),dict(name='controlnet',controls=[],_seedtools_patched=True))
-        runner=NS(inputs=[None],alwayson_scripts=[cls()])
+        calls=[]
+        def process(self,p,*args):
+            calls.append(args)
+            if getattr(p,'fail',False):
+                raise RuntimeError('native preprocessing error')
+            if not getattr(p,'empty',False):
+                self.current_params={0:NS(model=None if getattr(p,'no_model',False) else object())}
+        cls=type('ControlNetForForgeOfficial',(),dict(name='controlnet',controls=[],_seedtools_patched=True,process=process))
+        class Runner:
+            inputs=[None]
+            alwayson_scripts=[cls()]
+            def process(self,p):
+                if getattr(p,'skip_callback',False):return
+                for script in self.alwayson_scripts:
+                    try:
+                        script.process(p,*p.script_args[script.args_from:script.args_to])
+                    except Exception:
+                        pass  # Neo logs callback failures without rethrowing.
+        runner=Runner()
         modules=NS(scripts=NS(scripts_txt2img=runner))
         ext=NS(ControlNetUnit=NS,ControlMode=[NS(value='Balanced')],ResizeMode=[NS(value='Just Resize')])
         state=NS(get_all_controlnet_names=lambda:['model'],get_all_preprocessor_names=lambda:['None'],
@@ -71,12 +88,31 @@ class Conditioning(unittest.TestCase):
             p=NS()
             api['attach_panels'](p,dict(scripts={}),u)
             script,values=p.timeline_control
+            self.assertTrue(values[0].enabled)
             self.assertEqual(values[0].image.shape,(16,32,3))
             self.assertEqual(values[0].type_filter,'Canny')
             self.assertEqual(values[1:],[False,9])
             self.assertEqual(api['control_args']({**u,'vary_seed':True})[1:],[True,9])
             self.assertEqual(p.script_args[script.args_from:script.args_to],tuple(values))
             self.assertIsNot(script,runner.alwayson_scripts[0])
+            p.scripts.process(p)
+            self.assertEqual(len(calls),1)
+            self.assertIsNotNone(script.current_params[0].model)
+            for flag,message in [('fail','native preprocessing error'),('empty','did not prepare an enabled unit'),
+                                 ('no_model','could not load the control model')]:
+                failing=NS(**{flag:True})
+                api['attach_panels'](failing,dict(scripts={}),u)
+                before=len(calls)
+                with self.assertRaisesRegex(ValueError,message):
+                    failing.scripts.process(failing)
+                self.assertEqual(len(calls),before+1)
+            skipped=NS(skip_callback=True)
+            api['attach_panels'](skipped,dict(scripts={}),u)
+            before=len(calls)
+            skipped.scripts.process(skipped)
+            self.assertEqual(len(calls),before+1)
+            self.assertIsNotNone(skipped.timeline_control[0].current_params[0].model)
+            self.assertFalse(hasattr(runner.alwayson_scripts[0],'current_params'))
             for change in [dict(key='../file'),dict(model='unknown'),dict(guidance_start=.9)]:
                 with self.assertRaises(ValueError):
                     api['control_args']({**u,**change})

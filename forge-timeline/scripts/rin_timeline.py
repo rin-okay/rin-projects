@@ -465,7 +465,7 @@ def control_args(unit):
     if control_type not in catalog['types']:raise ValueError('Unavailable ControlNet type')
     if 'type_filter' in unit:args['type_filter']=control_type
     from lib_controlnet.external_code import ControlNetUnit
-    native=ControlNetUnit(**args,image=pixels,image_fg=np.zeros((*pixels.shape[:2],4),dtype=np.uint8),
+    native=ControlNetUnit(**args,enabled=True,image=pixels,image_fg=np.zeros((*pixels.shape[:2],4),dtype=np.uint8),
                           pixel_perfect=bool(unit.get('pixel_perfect')),save_detected_map=False)
     vary=unit.get('vary_seed',False)
     if type(vary) is not bool:raise ValueError('Invalid ControlNet vary seed option')
@@ -610,6 +610,50 @@ def valid_panel_value(field, value):
             and (field['max'] is None or value<=field['max']))
 
 
+def require_control_model(script, unit):
+    label=f"{unit.model} (preprocessor: {unit.module})"
+    params=script.current_params
+    if not params:
+        raise ValueError(f'ControlNet did not prepare an enabled unit: {label}. Check that ControlNet is enabled in Forge.')
+    if getattr(params[0],'model',None) is None:
+        raise ValueError(f'ControlNet could not load the control model: {label}. Check the selected model and model family.')
+
+
+def track_control_process(runner, script, values):
+    """Preserve Neo's native process ordering, but propagate its swallowed CN errors."""
+    native_process=script.process
+    runner_process=runner.process
+
+    def process(p, *args, **kwargs):
+        script.timeline_process_called=True
+        try:
+            native_process(p,*args,**kwargs)
+            require_control_model(script,values[0])
+        except Exception as exc:
+            script.timeline_process_error=exc
+            raise
+
+    def process_runner(p):
+        script.timeline_process_called=False
+        script.timeline_process_error=None
+        runner_process(p)
+        if not script.timeline_process_called:
+            # Some runner versions skip dynamically attached scripts. Prepare
+            # our isolated unit at the same lifecycle point, not in sampling.
+            try:
+                process(p,*values)
+            except Exception:
+                pass
+        exc=script.timeline_process_error
+        if exc is not None:
+            unit=values[0]
+            raise ValueError(f'ControlNet preparation failed for {unit.model} '
+                             f'(preprocessor: {unit.module}): {type(exc).__name__}: {exc}') from exc
+
+    script.process=process
+    runner.process=process_runner
+
+
 def attach_panels(p, options, control=None):
     from modules import scripts
     runner = copy(scripts.scripts_img2img if options.get('img2img') else scripts.scripts_txt2img)
@@ -638,6 +682,7 @@ def attach_panels(p, options, control=None):
         script.args_to=len(args)
         script.current_params={}
         p.timeline_control=(script,values)
+        track_control_process(runner,script,values)
         enabled.append(script)
     runner.alwayson_scripts = runner.scripts = enabled
     runner.callback_map = {}
@@ -804,8 +849,7 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
             if getattr(self,'timeline_control',None):
                 original_control=getattr(sd.forge_objects.unet,'controlnet_linked_list',None)
                 script,values=self.timeline_control
-                if not script.current_params or script.current_params[0].model is None:
-                    raise ValueError('ControlNet preprocessing or model loading failed. Check the Forge console.')
+                require_control_model(script,values[0])
                 script.process_before_every_sampling(self,*values,x=initial if source is None else source,
                     noise=initial,c=conditioning,uc=unconditional_conditioning)
                 if route['control'].get('exact'):

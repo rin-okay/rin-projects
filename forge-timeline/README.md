@@ -1,4 +1,4 @@
-# Forge Timeline · proof of concept
+# Forge Timeline · mobile companion
 
 Run a mobile web companion alongside Forge Neo. A pause finishes the current step, saves the noisy latent to CPU RAM, decodes a preview, and ends the Forge job. While paused, Forge can handle another job. Select the original checkpoint repeatedly to try alternative continuations.
 
@@ -13,13 +13,11 @@ If Forge runs on port 7869 use `python companion.py --forge http://127.0.0.1:786
 
 For a phone on a trusted private network, run the companion on the Forge PC with its LAN address, for example `python companion.py --host 192.168.0.43 --forge http://127.0.0.1:7869`. Open the printed link on the phone. Anyone on the permitted private LAN can generate images, read results or delete checkpoints. This uses plain HTTP. Keep both services off the public internet. Use loopback or an encrypted tunnel on untrusted networks. Forge authentication, subpath deployments and reverse proxies were not tested.
 
-## First experiment
+## Run the sample
 
-1. Leave 30 steps and Pause after 15. Press Generate. The preview appears after step 15 and a checkpoint thumbnail is added.
-2. Leave the prompt unchanged and resume to End. Save the PNG. The Timeline PNG metadata contains the segment settings, model name and latent digest.
-3. Select the step 15 thumbnail again. Change the prompt or CFG and resume. The source thumbnail remains available. The branch strip shows parent and child numbers.
-4. To pause manually, choose End, start generation and tap Pause during sampling. The request is handled at the next completed update. If the last step is already finishing, the run completes.
-5. New run keeps the displayed configuration and starts at zero. Rerun on a final result uses the displayed settings for the entire pass. It does not replay the branch history. Delete removes only the selected record immediately.
+The demo layout is served by the companion on port 7863. Generate runs the selected Forge SDXL model. The example pauses at step 12. Change the future prompt with +Prompt and resume, or duplicate the tab to keep both versions. A reset at position 14 returns to 7. With 34 base steps and 24 hires steps the sample finishes at executed step 65. The sample LoRA starts disabled.
+
+Pause finishes a sampler step. Keep the page open so the client can dispatch each subsequent segment. The preview and Render current use the latest decoded denoiser prediction at intermediate stops. Render current adds it to the gallery. Save requests a PNG download. The browser contains sample images and session renders, with a separate 3k scrolling demo. It does not scan Forge's output directories.
 
 ## Verify with an actual model
 
@@ -30,15 +28,16 @@ Each test spends 75 sampling steps across four jobs. It compares the SHA-256 dig
 ## Implementation and scope
 
 - Target source is [Forge Neo](https://github.com/Haoming02/sd-webui-forge-classic/tree/neo). The bridge registers /rin-timeline/v1 on Forge and uses its normal queue lock. A generated key lives in the user's home directory as .rin-forge-timeline-key. To rotate the bridge key, stop both processes, delete that key file and restart both.
-- One image per job, SDXL txt2img, Euler or Euler a, Automatic or Karras. No hires fix, img2img, reset tags, LoRAs, extra script runner or multistep samplers. Use plain text prompts. Forge global callbacks may still run. Keep model and Forge options unchanged between segments.
-- Each request builds fresh conditioning. The sampler instance runs Neo's Euler function on successive pairs of sigmas with the absolute step index. The noisy latent after the update is retained separately from the denoiser prediction used for the preview. The prediction is from the last evaluation, so it is only an estimate of the finished image. On resume Forge prepares a normal initial tensor, which is replaced with a copy of the saved latent before the first resumed evaluation. No preview image is re-encoded.
+- One standard SDXL image at a time, Euler or Euler a. The UI resolves scheduled prompts, LoRAs, CFG and reset tags before submitting segments. Unsupported extension tags must be removed. Use installed model resources. Select the checkpoint in Forge.
+- Img2img encodes the source with the VAE. Latent hires interpolates the completed base tensor. Named upscalers process the decoded image. Both passes use a strength-adjusted sigma path on the selected schedule and can differ from stock Forge. The graph estimates sigma until the first segment reports the Forge grid. Each segment incurs conditioning and decoding overhead.
+- Each request builds fresh conditioning. The sampler instance runs Neo's Euler function on successive pairs of sigmas with the absolute step index. The noisy latent after the update is retained separately from the denoiser prediction used for the preview. The prediction is from the last evaluation, so it is only an estimate of the finished image. On resume Forge prepares a normal initial tensor, which is replaced with a copy of the saved latent before the first resumed evaluation. Resume uses the saved tensor.
 - Euler uses zero churn. Euler a uses eta 1 and noise multiplier 1 with a dedicated CPU random generator seeded from the image seed XOR 0x52494E. The generator state is restored for each continuation. Euler a results can differ from Forge's ordinary seed stream. Compare two companion runs.
-- The bridge checks model identity, additional modules, shape and sigma schedule before continuing. A mismatch requires restoring the original setup. Other global settings are not frozen. The companion allows only one active segment. Up to 24 shared records are held in RAM. Restarting Forge clears them. PNGs preserve settings but cannot restore latent checkpoints.
+- The bridge checks model identity, additional modules, shape and sigma schedule before continuing. A mismatch requires restoring the original setup. Other global settings are not frozen. The companion allows only one active segment. Up to 96 shared records (managed in Settings → Forge memory) are held in RAM. Restarting Forge clears them. PNGs preserve settings but cannot restore latent checkpoints.
 - Stop the companion with Ctrl+C. Disable the extension and restart Forge to remove its routes.
 
-## Validation performed before packaging
+## Local tests
 
-Run `python tests/test_sessions.py` for the included CPU tests. They exercise split sampling, RNG continuity, branching, pause requests, deletion, validation and concurrent job rejection with test doubles. The Neo Euler function bodies were also compared on NumPy stand-ins with an artificial denoiser. Both matched across the split. The client logic and HTTP relay were exercised with a simulated Forge worker and a Node DOM stub. No actual Forge GPU generation or mobile browser rendering was verified here. The live verification script is the acceptance check for your installation.
+Run `python -m unittest discover -s tests` and `node tests/timeline.js` from this folder. The latter uses a simulated bridge and DOM. Use verify.py to test the actual Forge sampler.
 
 ## LAN Controller integration
 

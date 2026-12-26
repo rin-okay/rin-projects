@@ -1,4 +1,7 @@
 """Forge Neo timeline bridge. Only companion requests get a custom sampler."""
+import base64
+import math
+import re
 import hashlib
 import io
 import json
@@ -12,33 +15,33 @@ from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 PREFIX = '/rin-timeline/v1'
-LIMIT = 24
+LIMIT = 96
 
 
 def config(data):
     if not isinstance(data, dict):
         raise ValueError('Missing generation settings')
     c = {}
-    for name, low, high in [('width', 256, 1536), ('height', 256, 1536),
-                            ('seed', 0, 4294967295), ('steps', 2, 100)]:
+    for name, low, high in [('width', 64, 2048), ('height', 64, 2048),
+                            ('seed', 0, 4294967295), ('steps', 1, 300)]:
         v = data.get(name)
         if type(v) != int or not low <= v <= high or (name in ('width','height') and v % 8):
             raise ValueError(f'Invalid {name} ({low}–{high}, dimensions in multiples of 8)')
         c[name] = v
-    for k, values in [('sampler_name', ['Euler','Euler a']), ('scheduler',['Automatic','Karras'])]:
+    for k, values in [('sampler_name', ['Euler','Euler a']), ('scheduler',['Automatic','Karras','Exponential','Normal','Simple','SGM Uniform'])]:
         if data.get(k) not in values:
             raise ValueError('Unsupported '+k)
         c[k] = data[k]
     for k in ('prompt','negative_prompt'):
         v = data.get(k)
-        if not isinstance(v,str) or len(v)>2500 or '<' in v:
-            raise ValueError('Use text prompts up to 2500 characters without extension tags')
+        if not isinstance(v,str) or len(v)>8000 or '<' in re.sub(r'<lora:[^<>\r\n]+>', '', v, flags=re.I):
+            raise ValueError('Only LoRA tags are supported after scheduling (8000 characters maximum)')
         c[k] = v
     if not c['prompt'].strip():
-        raise ValueError('Enter a prompt first')
+        c['prompt']=' '
     cfg = data.get('cfg_scale')
-    if type(cfg) not in (int,float) or not 1 <= cfg <= 25:
-        raise ValueError('CFG must be between 1 and 25')
+    if type(cfg) not in (int,float) or not 0 <= cfg <= 30:
+        raise ValueError('CFG must be between 0 and 30')
     c['cfg_scale'] = float(cfg)
     return c
 
@@ -61,7 +64,63 @@ def walk(native, model, x, sigmas, start, stop, extra_args, callback, noise, pau
     return i+1, x, last
 
 
-def generate(c, parent, stop, pause, progress):
+def route_options(d, c, parent):
+    route = d.get('route')
+    if route is None:
+        return None
+    if not isinstance(route,dict):
+        raise ValueError('Invalid route')
+    points = route.get('points')
+    if not isinstance(points,list) or not 2 <= len(points) <= 301 or any(
+            type(x) not in (int,float) or not -100000 <= x <= c['steps'] for x in points
+            ) or any(b<=a for a,b in zip(points,points[1:])):
+        raise ValueError('Invalid sigma positions')
+    strength = route.get('strength',1)
+    if type(strength) not in (int,float) or not .01<=strength<=1:
+        raise ValueError('Invalid denoise strength')
+    seed=route.get('seed',c['seed'])
+    if type(seed)!=int or not 0<=seed<=4294967295:
+        raise ValueError('Invalid injection seed')
+    if parent and parent.get('strength',1)!=strength:
+        raise ValueError('Denoise strength changed since checkpoint')
+    if parent and points[0] != parent.get('position',parent['step']) and not route.get('reset'):
+        raise ValueError('Schedule changed before the checkpoint. Reset the run first.')
+    if 1-strength+strength*points[0]/c['steps'] < -.02:
+        raise ValueError('Reset is outside the full sigma schedule')
+    image=route.get('image')
+    if image and (parent or not isinstance(image,str) or len(image)>12000000):
+        raise ValueError('Invalid initial image')
+    return dict(points=points,strength=strength,seed=seed,image=image,mode=route.get('mode','exact'),
+                reset=bool(route.get('reset')),resize=route.get('resize','crop'),upscaler=route.get('upscaler',''))
+
+
+def source_latent(route, c, sd, initial, processing, shared):
+    from PIL import Image,ImageOps
+    import numpy as np
+    import torch
+    import modules.devices as devices
+    with Image.open(io.BytesIO(route['source']['png'] if route.get('source') else base64.b64decode(route['image'],validate=True))) as src:
+        if src.width*src.height>20000000:
+            raise ValueError('Image exceeds 20 megapixels')
+        image=ImageOps.exif_transpose(src).convert('RGB')
+    size=(c['width'],c['height'])
+    up=route['upscaler']
+    if up and not up.lower().startswith('latent'):
+        scaler=next((u for u in shared.sd_upscalers if u.name==up),None)
+        if not scaler:
+            raise ValueError('Missing Forge upscaler: '+up)
+        image=scaler.scaler.upscale(image,size[0]/image.width,scaler.data_path)
+    if not up.lower().startswith('latent'):
+        resize={'fit':ImageOps.pad,'crop':ImageOps.fit}.get(route['resize'])
+        image=resize(image,size,method=Image.Resampling.LANCZOS) if resize else image.resize(size,Image.Resampling.LANCZOS)
+    x=torch.from_numpy(np.asarray(image,dtype=np.float32)/255).permute(2,0,1).unsqueeze(0).to(devices.device)
+    latent=processing.images_tensor_to_samples(x,processing.approximation_indexes.get(shared.opts.sd_vae_encode_method),sd)
+    if latent.shape[-2:]!=initial.shape[-2:]:
+        latent=torch.nn.functional.interpolate(latent,size=initial.shape[-2:],mode='bilinear')
+    return latent.to(initial)
+
+
+def generate(c, parent, stop, pause, progress, route=None):
     import torch
     from modules import processing, shared, sd_samplers
     from modules.call_queue import queue_lock
@@ -86,6 +145,14 @@ def generate(c, parent, stop, pause, progress):
             sd.forge_objects = sd.forge_objects_after_applying_lora.shallow_copy()
             apply_token_merging(sd, self.get_token_merging_ratio())
 
+            source=None
+            base=route.get('source') if route else None
+            if base and base['identity']!=identity:
+                raise ValueError('Restore the base pass model before hires fix')
+            if base and route['upscaler'].lower().startswith('latent'):
+                source=torch.nn.functional.interpolate(base['x'].to(initial),size=initial.shape[-2:],mode='bilinear')
+            elif base or (route and route['image']):
+                source=source_latent(route,c,sd,initial,processing,shared)
             @torch.no_grad()
             def segment(model, x, sigmas, extra_args=None, callback=None, disable=None):
                 schedule = sigmas.detach().cpu().clone()
@@ -99,14 +166,45 @@ def generate(c, parent, stop, pause, progress):
                     rng.set_state(parent['rng'])
                 def noise(a,b):
                     return torch.randn(x.shape, generator=rng, device='cpu').to(x)
-                shared.state.sampling_step = start
-                end, latent, preview = walk(native, model, x, sigmas, start, stop, extra_args,
-                        callback, noise if c['sampler_name']=='Euler a' else None, pause, progress)
+                strength=route['strength'] if route else 1
+                points=route['points'] if route else list(range(start,stop+1))
+                def value(pos):
+                    if pos>=c['steps']:return sigmas[-1]
+                    idx=max(0,min(c['steps'],c['steps']*(1-strength)+pos*strength))
+                    lo=int(idx)
+                    if idx==lo:return sigmas[lo]
+                    return sigmas[lo].lerp(sigmas[lo+1],idx-lo)
+                path=torch.stack([value(pos) for pos in points])
+                if source is not None:
+                    x=source.to(x)+initial.to(x)*path[0]
+                if parent and route and route['reset']:
+                    a,b=parent['sigma'],float(path[0])
+                    power=max(0,b*b-a*a)
+                    if route['mode']=='matched' and c['sampler_name']=='Euler a' and points[0]>0:
+                        prev=float(value(points[0]-1))
+                        power=max(0,b*b*(1-b*b/max(prev*prev,1e-20))-parent.get('fresh',0)**2)
+                    gen=torch.Generator(device='cpu').manual_seed(route['seed'])
+                    if route['mode']=='shared':gen=rng
+                    x=x+torch.randn(x.shape,generator=gen,device='cpu').to(x)*math.sqrt(power)
+                shared.state.sampling_step=start
+                def report(d):callback(dict(d,i=d['i']+start))
+                def advance(i):progress(start+i)
+                def step(m,*args,**kwargs):
+                    m.step=start+step.count
+                    step.count+=1
+                    return native(m,*args,**kwargs)
+                step.count=0
+                count,latent,preview=walk(step,model,x,path,0,len(path)-1,extra_args,report,
+                        noise if c['sampler_name']=='Euler a' else None,pause,advance)
+                end=start+count
+                a,b=float(path[count-1]),float(path[count])
+                result.update(strength=strength,position=points[count],grid=schedule.tolist(),
+                              fresh=math.sqrt(max(0,b*b*(1-b*b/max(a*a,1e-20)))) if c['sampler_name']=='Euler a' else 0.)
                 saved = latent.detach().cpu().contiguous().clone()
                 result.update(step=end, x=saved, schedule=schedule, rng=rng.get_state().clone(),
-                              identity=identity, model=str(self.sd_model_name), sigma=float(schedule[end]),
+                              identity=identity, model=str(self.sd_model_name), sigma=b,
                               digest=hashlib.sha256(saved.view(torch.uint8).numpy().tobytes()).hexdigest())
-                return latent if end == c['steps'] else preview
+                return latent if b==0 else preview
 
             self.sampler.func = segment
             try:
@@ -151,8 +249,8 @@ class Sessions:
 
     def status(self):
         with self.lock:
-            return dict(job=self.job.copy(), records=[
-                {k:v for k,v in r.items() if k not in ('png','x','schedule','rng','identity')}
+            return dict(protocol=2,job=self.job.copy(), records=[
+                {k:v for k,v in r.items() if k not in ('png','x','schedule','rng','identity','history')}
                 for r in self.records.values()])
 
     def command(self, d):
@@ -172,7 +270,7 @@ class Sessions:
                 del self.records[d['id']]
                 return {}
             if action != 'run' or len(self.records) >= LIMIT:
-                raise ValueError('Delete a saved result first (24 maximum) or check the action')
+                raise ValueError('Delete a saved result first (96 maximum) or check the action')
             c = config(d.get('config'))
             pid = d.get('parent')
             parent = self.records.get(pid)
@@ -182,8 +280,14 @@ class Sessions:
                               if k not in ('prompt','negative_prompt','cfg_scale')):
                 raise ValueError('Only prompts and CFG may change on resume')
             start = parent['step'] if parent else 0
-            stop = d.get('stop',c['steps'])
-            if type(stop)!=int or not start < stop <= c['steps']:
+            route=route_options(d,c,parent)
+            if route and 'sourceId' in d['route']:
+                source=self.records.get(d['route']['sourceId'])
+                if parent or not source or source['sigma']!=0 or route['image']:
+                    raise ValueError('Hires fix requires a completed base pass in Forge memory')
+                route['source']=source
+            stop=start+len(route['points'])-1 if route else d.get('stop',c['steps'])
+            if type(stop)!=int or not start < stop <= (2500 if route else c['steps']):
                 raise ValueError('Choose a future step or start a new image')
             uid = uuid4().hex
             self.pause.clear()
@@ -193,7 +297,7 @@ class Sessions:
                     self.job['step']=i
             def work():
                 try:
-                    r = self.runner(c,parent,stop,self.pause,progress)
+                    r = self.runner(c,parent,stop,self.pause,progress,*([route] if route else []))
                     with self.lock:
                         history = parent['history'][:] if parent else []
                         history.append(dict(start=start,end=r['step'],config=c))
@@ -201,7 +305,7 @@ class Sessions:
                         r.update(id=uid,parent=pid,config=c,history=history,number=self.sequence,
                                  source=parent['number'] if parent else None)
                         self.records[uid]=r
-                        self.job.update(state='complete' if r['step']==c['steps'] else 'paused',step=r['step'])
+                        self.job.update(state='complete' if r.get('position',r['step'])==c['steps'] else 'paused',step=r['step'])
                 except Exception as exc:
                     traceback.print_exc()
                     with self.lock:

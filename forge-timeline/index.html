@@ -1,31 +1,117 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Forge · Timeline</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
-<body><main>
-<header><strong>Timeline</strong><span id="connection">Connecting…</span></header>
-<section><div class="row"><b>Prompt</b><button id="negative">Negative</button></div>
-<textarea id="prompt" aria-label="Prompt">a cucumber in a glass terrarium, sunlight through the leaves, botanical illustration</textarea>
-<textarea id="negative_prompt" aria-label="Negative prompt" hidden>blurry, text, watermark</textarea>
-<div class="row"><label for="cfg_scale">CFG</label><input id="cfg_scale" type="range" value="6" min="1" max="25" step=".1"><output id="scale">6</output></div></section>
-<details open><summary>Generation settings</summary>
-<div class="grid">
-<label>Sampler<select id="sampler_name"><option>Euler a</option><option>Euler</option></select></label>
-<label>Schedule<select id="scheduler"><option>Automatic</option><option>Karras</option></select></label>
-<label>Width<input id="width" type="number" min="256" max="1536" step="8" value="864"></label>
-<label>Height<input id="height" type="number" min="256" max="1536" step="8" value="488"></label>
-<label>Steps<input id="steps" type="number" min="2" max="100" value="30"></label>
-<label>Seed<input id="seed" type="number" value="2677143280" min="0" max="4294967295"></label>
-</div></details>
-<section><div class="row"><b>Base pass</b><span id="model">SDXL · txt2img</span></div>
-<div class="row"><label for="stop">Pause after</label><input type="range" id="stop" min="1" max="30" value="15"><output id="at"></output></div>
-<div id="events"></div></section>
-<details id="proof"><summary>Compare final latents</summary><div id="results"></div></details>
-</main>
-<footer>
-<div class="row"><b>Branches</b><button id="fresh">＋ New run</button></div>
-<nav id="branches"></nav>
-<div class="bottom"><div id="frame"><span id="empty">Preview at pause</span><img id="image" alt="Generated preview" hidden></div>
-<div class="controls"><span id="position">0 / 30</span><progress id="progress" max="30" value="0"></progress>
-<button id="save" disabled>Save PNG</button><button id="remove" disabled>Delete</button>
-<button id="run" disabled>Generate</button></div></div><div role="status" id="status">Waiting for Forge</div>
-</footer></body></html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Forge · Timeline</title>
+<link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head><body>
+<div class="editor-pane">
+<nav class="app-tabs" aria-label="Application sections"><div class="app-tabs-inner"><button type="button" id="appGenerate" aria-current="page" class="active" aria-controls="generationView">Generate</button><div class="app-imgtab"><button type="button" id="appImg2img" aria-controls="img2imgView">img2img</button><label title="Enable image-to-image"><input id="img2imgEnabled" type="checkbox" aria-label="Enable img2img"></label></div><button type="button" id="appViewer" aria-controls="viewerView">Browser</button><button type="button" id="appSettings" aria-controls="settingsView">Settings</button></div></nav>
+<div class="editor-scroll" id="editorScroll" role="region" aria-label="Generation editor" tabindex="0">
+<div class="shell">
+<div class="layout" id="generationView">
+<div class="main">
+<section class="panel promptdeck" id="promptDeck">
+<div class="promptfield"><textarea id="masterPrompt" spellcheck="false" aria-label="Positive prompt"></textarea><span id="promptModeLabel">Positive</span></div>
+<div class="promptgroups" role="group" aria-label="Prompt tags"><div class="subbuttons" id="scheduleButtons"></div><div class="subbuttons" id="loraButtons"></div><div class="subbuttons" id="cfgButtons"></div><div class="subbuttons" id="noiseList"></div></div>
+<div class="promptmodes"><button id="negativeMode" aria-pressed="false">Negative</button><button id="hiresMode" aria-pressed="false">Hires</button></div>
+</section>
+<details class="panel config"><summary><h2>Generation settings</h2><span id="configSummary" class="tiny muted"></span></summary><div class="pad divider fields" id="configFields"></div><div class="pad divider metadata-action"><button type="button" id="importBtn" class="ghost">Import metadata</button></div></details>
+<details class="panel lorabar hiresbar" id="hiresSettings"><summary><h2>Hires fix</h2><span class="tiny muted" id="hiresSummary"></span><label class="hirescheck" aria-label="Enable Hires fix"><input type="checkbox" id="hiresEnabled" aria-label="Enable Hires fix"></label></summary><div class="pad divider fields" id="hiresFields"></div></details>
+<details class="panel lorabar" id="loraDetails"><summary><h2>Sliders</h2><span class="tiny muted" id="loraCount"></span></summary><div class="divider slider-editor"><div class="slider-tabs" role="tablist" aria-label="Slider editor"><button type="button" id="promptSliderTab" role="tab" aria-controls="promptSliderList">Prompts</button><button type="button" id="loraSliderTab" role="tab" aria-controls="loraList">LoRAs</button></div><div id="promptSliderList" role="tabpanel" aria-labelledby="promptSliderTab"></div><div id="loraList" role="tabpanel" aria-labelledby="loraSliderTab"></div></div></details>
+
+<section class="panel" id="timelinePanel"><div class="timeline-bar"><h2><button type="button" id="timelineToggle" aria-expanded="true" aria-controls="timelineBody">Timeline</button></h2><button id="addBtn">+ Node</button></div><div id="totalSummary" aria-label="Timeline quick links"></div><div id="timelineBody">
+<div class="graphhead"><span title="Add node at this step; colors show scheduled prompt activity">Add</span><span title="Click a step to toggle preview before its event">Step</span><span>Events</span><span class="right">Noise →</span></div><div id="timeline"></div><div class="pad divider timeline-legend"><div class="legend"><span><i class="dot" style="background:var(--blue)"></i>Target σ</span><span><i class="dot" style="background:#b9a2ff"></i>Repeat σ</span><span><i class="dot" style="background:#ffb68a"></i>Sampler noise</span><span><i class="dot" style="background:#ff709e"></i>Injection noise</span><span><i class="dot" style="background:#65d9ab"></i>Hiresfix noise</span><span><i class="dot" style="background:#e3d765"></i>Img2img noise</span><span>Log scale · est.</span></div></div></div></section>
+<details class="panel checkpoints" open><summary><h2>Checkpoints & branches</h2><span id="cpCount" class="muted tiny"></span></summary><div class="branchbar"><span>Active branch: <span id="branchName"></span></span><button id="renameTab" class="ghost">Rename</button></div><div id="checkpointList"></div><div id="branchList"></div><div class="pad divider"><button id="checkpointBtn" class="ghost">Save checkpoint</button><p class="info" id="cpNotice">Tabs are saved here. Checkpoints expire when Forge restarts.</p></div></details>
+</div></div>
+<section class="panel img2img-panel" id="img2imgView" hidden aria-label="Img2img settings">
+ <div class="img2img-head"><h2>Img2img settings</h2><label class="img-mode-toggle"><span>Enable Img2img</span><input type="checkbox" id="img2imgPanelEnabled" aria-label="Enable img2img in settings"></label></div>
+ <div class="pad img2img-body">
+  <div class="img-source">
+   <div class="img-source-preview"><img id="imgSourcePreview" alt="Source image" hidden><span id="imgSourceEmpty">Choose a source image</span></div>
+   <div class="img-source-actions"><label class="img-upload">Choose image<input id="imgSourceFile" type="file" accept="image/*"></label><button type="button" id="imgSourceExample" class="ghost">Example</button><button type="button" id="imgSourceClear" class="ghost">Clear</button></div>
+   <span class="tiny muted" id="imgSourceName"></span>
+  </div>
+  <div class="img-settings">
+   <label><span class="sliderhead">Denoising strength<output id="imgStrengthValue">50%</output></span><input id="imgStrength" type="range" min="1" max="100" step="1" value="50"></label>
+   <div class="img-metrics" aria-live="polite"><span>Noise target <b id="imgSigma">0.00</b></span><span>Base steps <b id="imgSteps">30</b></span></div>
+   <label>Resize mode<select id="imgResize"><option value="crop">Crop to fit</option><option value="fit">Fit with padding</option><option value="stretch">Stretch</option></select></label>
+   <div class="fields">
+    <label><span class="sliderhead">Width<output id="imgWidthValue"></output></span><input id="imgWidth" type="range" min="64" max="2048" step="8"></label>
+    <label><span class="sliderhead">Height<output id="imgHeightValue"></output></span><input id="imgHeight" type="range" min="64" max="2048" step="8"></label>
+   </div>
+   <button id="imgUseSize" type="button" class="ghost">Use source dimensions</button>
+   <p class="info" id="imgModeNotice"></p>
+  </div>
+ </div>
+</section>
+<section id="viewerView" hidden aria-label="Image browser">
+ <div class="browser-toolbar">
+  <input id="browserSearch" type="search" placeholder="Search images…" aria-label="Search image names and metadata">
+  <select id="browserDensity" aria-label="Thumbnail size"><option value="82">Small</option><option value="112" selected>Medium</option><option value="176">Large</option></select>
+  <select id="browserSort" aria-label="Sort images"><option value="newest">Newest</option><option value="oldest">Oldest</option><option value="name">Name</option></select>
+  <label class="browser-demo" title="Repeat the three samples to demonstrate large-folder scrolling"><input id="browserDemo" type="checkbox">3k demo</label>
+ </div>
+ <div class="browser-workspace">
+  <nav class="viewer-folders" aria-label="Image folder tree">
+   <button type="button" data-viewer-folder="all" aria-pressed="true"><span class="folder-icon" aria-hidden="true"></span>Images <span class="folder-count"></span></button>
+   <button type="button" data-viewer-folder="txt2img" aria-pressed="false"><span class="folder-icon" aria-hidden="true"></span>txt2img <span class="folder-count"></span></button>
+   <button type="button" data-viewer-folder="img2img" aria-pressed="false"><span class="folder-icon" aria-hidden="true"></span>img2img <span class="folder-count"></span></button>
+   <button type="button" data-viewer-folder="saved" aria-pressed="false"><span class="folder-icon" aria-hidden="true"></span>saved <span class="folder-count"></span></button>
+  </nav>
+  <div class="browser-main">
+   <div class="browser-path"><b id="browserPath">Images</b><span id="browserCount"></span></div>
+   <div class="browser-scroll" id="browserScroll" aria-label="Image thumbnails" tabindex="0"><div class="browser-space" id="browserSpace"><div class="browser-window" id="browserWindow"></div></div><div id="browserEmpty" class="browser-empty" hidden>No matching images</div></div>
+   <div class="browser-position"><output id="browserPosition">0 / 0</output><input type="range" id="browserJump" min="0" max="0" value="0" aria-label="Quick scroll through images"></div>
+  </div>
+ </div>
+</section>
+<section class="panel" id="settingsView" hidden aria-label="Application settings">
+ <div class="img2img-head"><h2>Settings</h2></div>
+ <div class="pad"><div id="compareLive">Final latent SHA-256</div><small id="digestLive" style="overflow-wrap:anywhere"></small></div><details class="pad"><summary id="memoryCount">Forge memory</summary><div id="memoryList"></div></details><div class="settings-options">
+  <label><span>Confirm checkpoint deletion</span><input type="checkbox" id="confirmCheckpointOption"></label>
+  <label><span>Confirm tab closure</span><input type="checkbox" id="confirmTabOption"></label>
+ </div>
+</section>
+</div>
+</div></div>
+<section class="footer generation-dock" aria-label="Generation controls">
+<div class="dock-collapse-row"><button type="button" class="dock-collapse-handle" id="dockCollapseHandle" aria-label="Hide generation controls" aria-expanded="true" aria-controls="dockInner" title="Swipe down to hide controls; swipe up to show"></button><button type="button" id="collapsedRunBtn" class="primary" title="Start the generation.">Start</button></div>
+<div class="dock-inner" id="dockInner">
+ <div id="remoteScroll" role="scrollbar" tabindex="0" aria-label="Scroll upper pane" aria-controls="editorScroll" aria-orientation="vertical" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-disabled="false" title="Swipe to scroll the upper pane; press and hold to jump, then drag to scrub"><span id="remoteScrollGrip" aria-hidden="true"></span><span id="remoteScrollTrack" aria-hidden="true"><span id="remoteScrollThumb"></span></span></div>
+ <nav class="dock-nav" aria-label="Workspace navigation">
+  <button id="dockMode" type="button" aria-haspopup="menu" aria-expanded="false" title="Choose shortcuts, checkpoints or tabs">Shortcuts<span aria-hidden="true">⌄</span></button>
+  <div class="dock-nav-items" id="dockShortcuts"><button data-jump="packages">Prompts</button><button data-jump="settings">Generation</button><button data-jump="timeline">Timeline</button></div>
+  <div class="dock-nav-items" id="dockCheckpoints" hidden aria-label="Saved checkpoints"></div>
+  <div class="dock-nav-items tab-scroll" id="tabStrip" hidden role="tablist" aria-label="Generation branches"></div>
+  <button id="dockCheckpointAdd" hidden title="Save current latent checkpoint" aria-label="Save current checkpoint">+</button>
+  <button id="dockTabAdd" hidden aria-haspopup="menu" aria-expanded="false" title="New blank configuration; hold for more options" aria-label="New tab; hold for options">+</button>
+ </nav>
+ <div class="dock-grid">
+  <div class="dock-preview">
+   <div class="preview" id="dockPreviewOpen" role="button" tabindex="0" aria-label="Open preview and browse gallery"><canvas id="canvas" width="480" height="270" aria-label="image preview"></canvas><span class="overlay" id="previewLabel">Latent preview</span></div>
+   <div class="dock-status"><div class="dock-status-line"><b id="stateTitle">Ready</b><span id="stepMetric">0 / 70</span><span>σ <b id="sigmaMetric">14.61</b></span><span>CFG <b id="cfgMetric">6</b></span></div><div class="progress"><i id="progressBar" style="width:0%"></i></div><div class="dock-status-line secondary"><span id="sizeText">864 × 488</span><span id="footerStatus" role="status">Ready</span></div></div>
+  </div>
+  <div class="dock-actions">
+   <button id="previewBtn" title="Update the latent preview at the current step.">Preview</button>
+   <button id="renderBtn" title="Decode the current latent, update preview and add to Gallery. Does not advance the timeline.">Render current</button>
+   <div class="dock-action-pair"><button id="resetBtn" class="ghost" title="Return this branch to step zero, retaining its timeline.">Reset</button><button id="lastCheckpointBtn" class="ghost" title="Restore the most recent checkpoint in this tab.">Last checkpoint</button></div>
+   <button id="runBtn" class="primary" title="Start generation. While running, pause after the current step completes.">Start</button>
+  </div>
+ </div>
+ <div class="dock-gallery"><span>Gallery</span><div id="galleryList" class="gallery-list" aria-label="Rendered images"><span class="gallery-empty">No renders yet</span></div><div class="gallery-save-box" role="group" aria-label="Context actions"><button id="galleryContext2" type="button" disabled aria-label="Reserved context action 2"></button><button id="galleryContext3" type="button" title="Add a scheduled prompt at the current generation position" aria-label="Add prompt">+Prompt</button><button id="gallerySave" type="button" title="Download current preview" aria-label="Download preview"><span id="gallerySaveText">Save</span></button><span id="gallerySaveStatus" class="visually-hidden" role="status"></span></div></div>
+</div>
+</section>
+<aside class="browser-detail popout-layer" id="browserDetail" hidden><div class="lightbox-card popout-card" id="lightboxCard" role="dialog" aria-modal="true" aria-label="Image viewer">
+ <div class="browser-detail-head"><b id="viewerName"></b><output id="viewerPosition" aria-live="polite"></output><button id="browserClose" type="button" aria-label="Close image viewer">×</button></div>
+ <div class="lightbox-stage" id="lightboxStage" aria-label="Swipe left or right to browse images, or swipe down to close">
+  <img id="viewerImage" alt="" draggable="false">
+  <button class="lightbox-nav" id="viewerPrev" type="button" aria-label="Previous image">‹</button>
+  <button class="lightbox-nav" id="viewerNext" type="button" aria-label="Next image">›</button>
+ </div>
+ <div class="lightbox-bottom">
+  <div class="viewer-summary" id="viewerSummary"></div>
+  <div class="viewer-imports" id="viewerImports"><button id="viewerToTxt" type="button">Import txt2img</button><button id="viewerToImg" type="button">Import img2img</button></div>
+  <button id="viewerUsePreview" type="button" hidden>Use as preview</button>
+  <details class="viewer-metadata" id="viewerMetaDetails"><summary>Metadata</summary><pre id="viewerMetadata"></pre></details>
+ </div>
+</div></aside>
+<div id="dockMenu" role="menu" aria-label="Workspace options" hidden></div>
+<div id="modalLayer" class="modal-layer popout-layer" aria-hidden="true"><div id="dialog" class="modal popout-card" role="dialog" aria-modal="true" tabindex="-1"><div id="dialogBody"></div></div></div>
+<button id="liveMessage" role="alert" hidden></button></body></html>

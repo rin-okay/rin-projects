@@ -17,7 +17,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control','no-store')
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('Referrer-Policy','no-referrer')
-        self.send_header('Content-Security-Policy',"default-src 'self'; connect-src 'self'; img-src blob:; frame-ancestors 'none'; base-uri 'none'")
+        self.send_header('Content-Security-Policy',"default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
         self.end_headers()
         self.wfile.write(data)
 
@@ -38,7 +38,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get_content_type()!='application/json':
                 return self.reply(415,b'{"detail":"Expected application/json"}')
             size=self.headers.get('Content-Length','')
-            if not re.fullmatch('[0-9]{1,5}',size) or not 0<int(size)<=65536:
+            if not re.fullmatch('[0-9]{1,8}',size) or not 0<int(size)<=12582912:
                 return self.reply(400,b'{"detail":"Invalid command size"}')
             body=self.rfile.read(int(size))
         elif self.command!='GET' or not re.fullmatch('/(state|[0-9a-f]{32})',self.path):

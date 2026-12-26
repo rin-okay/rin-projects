@@ -68,6 +68,20 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(s.records),2)
         self.assertNotIn('x',s.status()['records'][0])
 
+    def test_rewind_and_resume(self):
+        route=api['route_options']
+        parent=dict(step=14,position=14,strength=1)
+        with self.assertRaises(ValueError):
+            route(dict(route=dict(points=[7,8])),C,parent)
+        data=dict(points=[7,10.5,14],reset=True,seed=0)
+        self.assertEqual(route(dict(route=data),C,parent)['seed'],0)
+        parent.update(step=15,position=10.5)
+        self.assertEqual(route(dict(route=dict(points=[10.5,14])),C,parent)['points'],[10.5,14])
+        for invalid in ([14,12],[14,14],[14,31],[14,float('nan')]):
+            with self.assertRaises(ValueError):
+                route(dict(route=dict(points=invalid,reset=True)),C,parent)
+        self.assertEqual(api['config'](dict(C,prompt=''))['prompt'],' ')
+
     def test_validation(self):
         for changes in [dict(steps=0),dict(cfg_scale=float('nan')),dict(width=257),dict(prompt='<reset:1:2>')]:
             with self.assertRaises(ValueError):api['config'](dict(C,**changes))

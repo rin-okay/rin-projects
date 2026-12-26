@@ -575,6 +575,77 @@ def gate_control(control,window,position):
     control.timestep_range=None if window[0]<=position<window[1] else (-math.inf,math.inf)
 
 
+def last_control_use(parts,window):
+    """Last (segment, update) that can use exact-step control, including rewinds."""
+    for index in range(len(parts)-1,-1,-1):
+        points=parts[index][0]['points']
+        for step in range(len(points)-2,-1,-1):
+            if window[0]<=points[step]<window[1]:
+                return index,step
+    return None
+
+
+class ControlResidency:
+    """Manage only a standard, unchained Neo ControlNet on a request-local clone."""
+    def __init__(self,unet,control,mm):
+        self.unet,self.control,self.mm=unet,control,mm
+        self.extra=unet.extra_model_patchers_during_sampling
+        self.reserve=unet.extra_preserved_memory_during_sampling
+        # Neo sampling_prepare extends this list in-place.
+        unet.extra_model_patchers_during_sampling=list(self.extra)
+        self.released=False
+
+    def prepare(self,x,batch_cond_uncond):
+        patcher=self.control.control_model_wrapped
+        if getattr(patcher.load_device,'type',None)!='cuda' or patcher.load_device==patcher.offload_device:
+            return
+        # Neo uses half the UNet estimate as its minimum during placement.
+        # Ask the allocator for 2 GiB total minimum headroom on this clone,
+        # counting existing reserves. Leave global Forge settings untouched.
+        shape=list(x.shape)
+        if batch_cond_uncond:shape[0]*=2
+        minimum=self.reserve+self.mm.extra_reserved_memory()+self.unet.memory_required(shape)//2
+        extra=max(0,2048*1024*1024-minimum)
+        if extra:
+            self.unet.add_extra_preserved_memory_during_sampling(extra)
+            print('[Timeline] ControlNet additional sampling reserve',extra//1048576,'MiB',flush=True)
+
+    def release(self,native_cleaned=False):
+        if self.released:return
+        self.released=True
+        unet,control=self.unet,self.control
+        if unet.controlnet_linked_list is control:
+            unet.controlnet_linked_list=None
+        unet.extra_model_patchers_during_sampling=self.extra
+        unet.extra_preserved_memory_during_sampling=self.reserve
+        patcher=control.control_model_wrapped
+        if not native_cleaned:
+            control.cleanup()
+        # Neo's unload_model removes tracking, but its model cache can still
+        # own the underlying CUDA weights. Use the patcher's offload policy.
+        if patcher.load_device!=patcher.offload_device and patcher.loaded_size()>0:
+            size=patcher.loaded_size()
+            patcher.detach()
+            self.mm.soft_empty_cache()
+            print('[Timeline] ControlNet offloaded',size//1048576,'MiB',flush=True)
+
+
+def control_residency(original,unet,control):
+    if (unet is original or control is None or getattr(control,'previous_controlnet',None) is not None
+            or type(control).__name__!='ControlNet' or type(control).__module__!='backend.patcher.controlnet'):
+        return None
+    from backend import memory_management as mm
+    patcher=getattr(control,'control_model_wrapped',None)
+    if not all(hasattr(patcher,k) for k in ('loaded_size','detach','load_device','offload_device')):
+        return None
+    if not all(hasattr(unet,k) for k in ('extra_model_patchers_during_sampling',
+            'extra_preserved_memory_during_sampling','add_extra_preserved_memory_during_sampling','memory_required')):
+        return None
+    if not hasattr(mm,'extra_reserved_memory') or not hasattr(mm,'soft_empty_cache'):return None
+    if any(p is patcher for p in unet.extra_model_patchers_during_sampling):return None
+    return ControlResidency(unet,control,mm)
+
+
 def initial_lumex(p,noise,route,parent):
     if parent or not route or not route.get('lumex') or route.get('source') or route.get('image'):
         return noise
@@ -1033,9 +1104,10 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
                 from modules import devices
                 devices.torch_gc()
             mark("source")
-            gate=None
+            gate=residency=last_use=None
             if getattr(self,'timeline_control',None):
-                original_control=getattr(sd.forge_objects.unet,'controlnet_linked_list',None)
+                original_unet=sd.forge_objects.unet
+                original_control=getattr(original_unet,'controlnet_linked_list',None)
                 script,values=self.timeline_control
                 require_control_model(script,values[0])
                 script.process_before_every_sampling(self,*values,x=initial if source is None else source,
@@ -1045,6 +1117,10 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
                     if gate is original_control or not hasattr(gate,'timestep_range'):
                         raise ValueError('This adapter needs native percentage timing. Disable exact steps in ControlNet.')
                     window=control_window(route['control'],c['steps'])
+                    last_use=last_control_use(parts,window)
+                if original_control is None:
+                    patched=sd.forge_objects.unet
+                    residency=control_residency(original_unet,patched,getattr(patched,'controlnet_linked_list',None))
                 if getattr(self,'modified_noise',None) is not None:
                     initial,self.modified_noise=self.modified_noise,None
             mark("adapters")
@@ -1111,10 +1187,14 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
                     def advance(i):progress(offset+i)
                     def step(m,*args,**kwargs):
                         nonlocal step_count
-                        if gate is not None:gate_control(gate,window,points[step_count])
+                        if gate is not None and (not residency or not residency.released):
+                            gate_control(gate,window,points[step_count])
                         m.step=offset+step_count
                         step_count+=1
-                        return native(m,*args,**kwargs)
+                        updated=native(m,*args,**kwargs)
+                        if residency and last_use==(index,step_count-1):
+                            residency.release()
+                        return updated
                     count,latent,preview=walk(step,model,x,path,0,len(path)-1,extra_args,report,
                             noise if c['sampler_name']=='Euler a' else None,pause,advance,eta,s_noise)
                     end=offset+count
@@ -1132,12 +1212,27 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
                 return latent if b==0 else preview
 
             self.sampler.func = segment
+            completed=False
             try:
-                return self.sampler.sample(self, initial, conditioning, unconditional_conditioning,
-                                           image_conditioning=self.txt2img_image_conditioning(initial))
+                if residency:
+                    if gate is not None and last_use is None:
+                        # An inactive resumed segment needs no ControlNet GPU load.
+                        print('[Timeline] ControlNet outside this segment, skipping GPU attachment',flush=True)
+                        residency.release()
+                    else:
+                        residency.prepare(initial,getattr(shared,'batch_cond_uncond',False))
+                samples=self.sampler.sample(self, initial, conditioning, unconditional_conditioning,
+                                            image_conditioning=self.txt2img_image_conditioning(initial))
+                completed=True
+                return samples
             finally:
-                if gate is not None:gate.timestep_range=None
                 self.sampler.func = native
+                if gate is not None:gate.timestep_range=None
+                if residency:
+                    try:
+                        residency.release(native_cleaned=completed)
+                    finally:
+                        if sd.forge_objects.unet is patched:sd.forge_objects.unet=original_unet
                 mark("sampling")
 
     with (nullcontext() if forge_job else queue_lock):

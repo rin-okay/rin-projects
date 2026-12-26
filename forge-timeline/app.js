@@ -6,14 +6,79 @@ for(const plugin of window.timelineNodes||[]){
  }
  plugins.set(id,plugin)
 }
+const passPrefix=si=>si?'hr'+(si===1?'':si):''
+function tagPass(kind){let m=kind.match(/^hr(\d*)/i);return m?Number(m[1]||1):0}
+function hiresTags(text){
+ return [...maskPromptComments(text).matchAll(/<hr(\d*)fix\s*:\s*([^<>]*)>/gi)].map(m=>{
+  const index=Number(m[1]||1),parts=m[2].split(':').map(x=>x.trim()),[scale,strength,steps,cfg]=parts.slice(0,4).map(Number)
+  if(!Number.isInteger(index)||index<1||index>32||parts.length<4||!parts.slice(0,4).every(x=>x&&Number.isFinite(Number(x)))||scale<1||scale>8||strength<.01||strength>1||!Number.isInteger(steps)||steps<1||steps>300||cfg<0||cfg>30)throw Error('Invalid Hiresfix tag: '+m[0])
+  const result={index,scale,strength,steps,cfg,upscaler:'Latent',text:m[0],start:m.index,end:m.index+m[0].length}
+  for(const part of parts.slice(4)){
+   const [key,...rest]=part.split('='),v=rest.join('=')
+   if(key==='upscaler'&&v)result.upscaler=decodeURIComponent(v)
+   else if(key==='seed'&&/^\d+$/.test(v)&&Number(v)<=4294967295)result.seed=Number(v)
+   else throw Error('Invalid Hiresfix option: '+part)
+  }
+  return result
+ })
+}
+function withoutHiresTags(text){
+ const matches=[...maskPromptComments(text).matchAll(/<hr\d*fix\s*:[^<>]*>/gi)]
+ for(const m of matches.reverse())text=text.slice(0,m.index)+text.slice(m.index+m[0].length)
+ return text
+}
+function canonicalHiresTag(st,index){return '<hr'+index+'fix:'+ [st.scale,st.strength,st.steps,st.cfg].join(':')+':upscaler='+encodeURIComponent(st.upscaler||'Latent')+(st.seed==null?'':':seed='+st.seed)+'>'}
+function portablePrompt(text,through=stages.length-1){
+ const clean=withoutHiresTags(text).replace(/<hr(\d+)(?:reset|rewind|cfg|seed)\s*:[^<>]*>/gi,(tag,n)=>Number(n)>through?'':tag)
+ // The legacy unnumbered hires instructions belong to pass one.
+ const scoped=through===0?clean.replace(/<hr(?:reset|rewind|cfg|seed)\s*:[^<>]*>/gi,''):clean
+ const tags=stages.slice(1,through+1).map((st,i)=>canonicalHiresTag(st,i+1))
+ return scoped.trimEnd()+(tags.length?'\n'+tags.join(' '):'')
+}
+function syncHiresTags(){
+ if(!config.master)return
+ for(const [si,st] of stages.entries())for(const n of st.nodes){
+  if(n.type!=='noise'||n.tag)continue
+  n.tag=resetTag(n,si);n.tagKey='positive'
+  config.master.positive=config.master.positive.trimEnd()+'\n'+n.tag
+ }
+ // Keep dormant hires scheduling instructions when Hiresfix is toggled off.
+ const raw=withoutHiresTags(config.master.positive).trimEnd(),tags=stages.slice(1).map((st,i)=>canonicalHiresTag(st,i+1))
+ const next=raw+(tags.length?'\n'+tags.join(' '):'')
+ if(next!==config.master.positive){config.master.positive=next;rebuildPackages()}
+}
+function applyHiresTags(text,{initial=false}={}){
+ const tags=hiresTags(text),seen=new Set()
+ if(!tags.length)return
+ for(const t of tags){
+  if(seen.has(t.index))throw Error('Duplicate Hiresfix pass '+t.index)
+  seen.add(t.index)
+ }
+ const max=Math.max(...seen)
+ for(let i=1;i<=max;i++)if(!seen.has(i)&&!(i===1&&stages[1]))throw Error('Missing Hiresfix pass '+i)
+ for(const t of tags.sort((a,b)=>a.index-b.index)){
+  const existing=stages[t.index]
+  if(!initial&&activeStep&&t.index<=activeStage){
+   if(!existing||canonicalHiresTag(existing,t.index)!==canonicalHiresTag(t,t.index))throw Error('Completed Hiresfix passes cannot be changed')
+   continue
+  }
+  const st=existing||stage(t.index===1?'Hiresfix':'Hiresfix '+t.index,t.steps,t.cfg,t.strength,t.scale),old=st.steps
+  for(const k of ['scale','strength','steps','cfg','upscaler'])st[k]=t[k]
+  if(t.seed==null)delete st.seed;else st.seed=t.seed
+  for(const n of st.nodes)if(n.clock==='scheduler')n.at=n.type==='render'&&n.at===old?st.steps:clamp(n.at,0,st.steps)
+  stages[t.index]=st
+ }
+ // Native tags are authoritative for the future passes when a prompt is pasted.
+ if(initial||!activeStep)stages.splice(max+1)
+}
 function extensionTags(text,key){
  const tags=[]
- for(const m of maskPromptComments(text).matchAll(/<(hr)?([a-z][a-z0-9_]*):([^:<>]*):([^<>]*)>/gi)){
+ for(const m of maskPromptComments(text).matchAll(/<(hr\d*)?([a-z][a-z0-9_]*):([^:<>]*):([^<>]*)>/gi)){
   const type=m[2].toLowerCase(),plugin=plugins.get(type)
   if(!plugin)continue
-  const value=Number(m[3]),trigger=m[4].trim(),hr=!!m[1]
+  const value=Number(m[3]),trigger=m[4].trim(),hr=!!m[1],pass=tagPass(m[1]||'')
   if(!/^-?\d+$/.test(m[3].trim())||!Number.isSafeInteger(value)||value<plugin.min||value>plugin.max||!/^\d+$|^(?:0?\.\d+|1\.0+)$/.test(trigger))continue
-  tags.push({type,value,trigger,hr,key,text:m[0],start:m.index,end:m.index+m[0].length})
+  tags.push({type,value,trigger,hr,pass,key,text:m[0],start:m.index,end:m.index+m[0].length})
  }
  return tags
 }
@@ -22,11 +87,10 @@ function removeExtensionTags(text){
  return text
 }
 function extensionNodes(si,st,old,used){
- if(si>1)return []
- const tags=extensionTags(masterText('positive'),'positive').filter(t=>Number(t.hr)===si)
+ const tags=extensionTags(masterText('positive'),'positive').filter(t=>t.pass===si)
  if(si&&config.master.hrpositive!=null){
   const duplicates=tags.map(t=>t.text)
-  for(const t of extensionTags(masterText('hrpositive'),'hrpositive').filter(t=>t.hr)){
+  for(const t of extensionTags(masterText('hrpositive'),'hrpositive').filter(t=>t.pass===si)){
    const i=duplicates.indexOf(t.text)
    if(i===-1)tags.push(t);else duplicates.splice(i,1)
   }
@@ -38,7 +102,7 @@ function extensionNodes(si,st,old,used){
  })
 }
 function locateTag(source,n){
- return plugins.has(n.type)?extensionTags(source).find(t=>t.start===n.tagStart&&t.text===n.tag):locateTag(source,n)
+ return plugins.has(n.type)?extensionTags(source).find(t=>t.start===n.tagStart&&t.text===n.tag):resetSource(source).find(t=>t.text===n.tag)
 }
 async function planEffects(e,ctx,currentSigma){
  if(!plugins.has(e.type))return {}
@@ -340,15 +404,24 @@ function importMasters(m){
  config.promptView='positive';
 }
 function ensureMasters(){if(!config.master)importMasters(metadata(raw));if(!('hrpositive' in config.master)){let m=metadata(raw);config.master.hrpositive=m.fields['Hires prompt']||null;config.master.hrnegative=m.fields['Hires negative prompt']||null;}rebuildPackages();syncTagNodes();}
-function resetSource(text){return [...maskPromptComments(text).matchAll(/<(hrreset|reset|rewind)\s*:\s*([^:>]+):([^:>]+)(?::([^>]+))?>/gi)].map(m=>({kind:m[1].toLowerCase(),trigger:m[2].trim(),target:m[3].trim(),mode:m[4]?.trim()||(/^abs/i.test(m[3].trim())?'exact':'matched'),text:m[0],start:m.index,end:m.index+m[0].length}))}
+function resetSource(text){
+ return [...maskPromptComments(text).matchAll(/<((?:hr\d*)?(?:reset|rewind))\s*:\s*([^:>]+):([^:>]+)(?::([^>]*))?>/gi)].map(m=>{
+  const options=(m[4]||'').split(':').filter(Boolean),mode=['matched','exact','shared'].includes(options[0])?options.shift():(/^abs/i.test(m[3].trim())?'exact':'matched')
+  const t={kind:m[1].toLowerCase(),pass:tagPass(m[1]),trigger:m[2].trim(),target:m[3].trim(),mode,text:m[0],start:m.index,end:m.index+m[0].length}
+  for(const option of options){let [k,v]=option.split('=');if(k==='steps'&&/^\d+$/.test(v)&&Number(v)<=300){t.recovery='custom';t.added=Number(v)}else if(k==='seed'&&/^\d+$/.test(v)&&Number(v)<=4294967295)t.noiseSeed=v}
+  return t
+ })
+}
+function resetTag(n,si,trigger=String(n.at)){
+ return '<'+passPrefix(si)+'reset:'+trigger+':'+n.target+(n.mode==='matched'?'':':'+(n.mode||'exact'))+(n.recovery==='custom'?':steps='+n.added:'')+(n.noiseSeed!==undefined&&n.noiseSeed!==''&&n.noiseSeed!=='auto'?':seed='+n.noiseSeed:'')+'>'
+}
 function loraSource(text){return [...maskPromptComments(text).matchAll(/<lora:([^:>]+):(-?\d*\.?\d+)([^>]*)>/gi)].map(m=>({name:m[1],weight:Number(m[2]),tail:m[3],text:m[0],start:m.index,end:m.index+m[0].length}))}
 function passResetTags(si){
  let main=resetSource(masterText('positive')).map(t=>({...t,key:'positive'}));
- if(!si)return main.filter(t=>t.kind!=='hrreset');
- if(si>1)return [];
- let tags=main.filter(t=>t.kind==='hrreset'),count=new Map();
+ if(!si)return main.filter(t=>t.pass===0);
+ let tags=main.filter(t=>t.pass===si),count=new Map();
  for(let t of tags)count.set(t.text,(count.get(t.text)||0)+1);
- if(config.master.hrpositive!=null)for(let t of resetSource(config.master.hrpositive).filter(t=>t.kind==='hrreset')){
+ if(config.master.hrpositive!=null)for(let t of resetSource(config.master.hrpositive).filter(t=>t.pass===si)){
   if(count.get(t.text)>0)count.set(t.text,count.get(t.text)-1);else tags.push({...t,key:'hrpositive'});
  }
  return tags;
@@ -357,7 +430,7 @@ function syncTagNodes(){
  for(let [si,st] of stages.entries()){
   let old=st.nodes.filter(n=>n.tag),used=new Set();let tags=passResetTags(si);
   let nodes=tags.map(t=>{let found=old.find(n=>!used.has(n.id)&&n.tag===t.text&&(!n.tagKey||n.tagKey===t.key))||old.find(n=>!used.has(n.id)&&n.at===posOf(t.trigger,st.steps)&&n.target===t.target);
-    if(found)used.add(found.id);return {...found,id:found?.id||uid(),type:'noise',clock:'scheduler',at:posOf(t.trigger,st.steps),target:t.target,mode:t.mode,recovery:found?.recovery||'auto',added:found?.added||0,tag:t.text,tagKey:t.key};});
+    if(found)used.add(found.id);return {...found,id:found?.id||uid(),type:'noise',clock:'scheduler',at:posOf(t.trigger,st.steps),target:t.target,mode:t.mode,recovery:t.recovery||found?.recovery||'auto',added:t.added??found?.added??0,noiseSeed:t.noiseSeed??found?.noiseSeed,tag:t.text,tagKey:t.key};});
   st.nodes=[...st.nodes.filter(n=>!n.tag),...nodes,...extensionNodes(si,st,old,used)];
  }
 }
@@ -367,11 +440,11 @@ function metadata(s){let match=s.match(/(?:^|\n)Steps:\s*/i);if(!match)throw Err
 const number=(v,d)=>Number.isFinite(Number(v))&&v!==''&&v!=null?Number(v):d;
 function stage(label,n,cfg,strength=1,scale=1){return {id:uid(),label,steps:clamp(Math.round(n),1,300),cfg,strength,scale,nodes:[]}}
 function posOf(v,n){let f=Number(v);if(!Number.isFinite(f))return 0;return clamp(Math.round(String(v).includes('.')&&f<=1?f*n:f),0,n)}
-function importMeta(s){if(liveLock)return;let {pos,negative,fields:f}=metadata(s);if(workspaceReady)archiveCurrent();raw=s;imported=f;packages=[];let sz=(f.Size||'864x488').split('x').map(Number);config={generationId:uid()+uid(),steps:number(f.Steps,30),sampler:f.Sampler||'Euler a',scheduler:f['Schedule type']||'Automatic',cfg:number(f['CFG scale'],6),seed:f.Seed||'-1',width:sz[0]||864,height:sz[1]||488,model:f.Model||'',rng:f.RNG||'CPU'};
+function importMeta(s){if(liveLock)return;let {pos,negative,fields:f}=metadata(s);hiresTags(pos);if(workspaceReady)archiveCurrent();raw=s;imported=f;packages=[];let sz=(f.Size||'864x488').split('x').map(Number);config={generationId:uid()+uid(),steps:number(f.Steps,30),sampler:f.Sampler||'Euler a',scheduler:f['Schedule type']||'Automatic',cfg:number(f['CFG scale'],6),seed:f.Seed||'-1',width:sz[0]||864,height:sz[1]||488,model:f.Model||'',rng:f.RNG||'CPU'};
 let hasHires=!!(f['Hires upscale']||f['Hires steps']),imgStrength=f['Img2img denoising strength']??(!hasHires?f['Denoising strength']:null);
 let isImg2img=imgStrength!=null&&imgStrength!==''&&Number.isFinite(Number(imgStrength));
 let base=stage('Base pass',config.steps,config.cfg,isImg2img?clamp(Number(imgStrength),.01,1):1);base.img2img=isImg2img;stages=[base];importMasters({pos,negative,fields:f});rebuildPackages();
-if(f['Hires upscale']||f['Hires steps']){let hs=stage('Hiresfix',number(f['Hires steps'],config.steps)||config.steps,number(f['Hires CFG Scale'],config.cfg),number(f['Denoising strength'],.35),number(f['Hires upscale'],1.5));hs.upscaler=f['Hires upscaler']||'Latent';hs.reported=number(f['Hires sigma reset steps'],0);stages.push(hs)}syncTagNodes();
+if(f['Hires upscale']||f['Hires steps']){let hs=stage('Hiresfix',number(f['Hires steps'],config.steps)||config.steps,number(f['Hires CFG Scale'],config.cfg),number(f['Denoising strength'],.35),number(f['Hires upscale'],1.5));hs.upscaler=f['Hires upscaler']||'Latent';hs.reported=number(f['Hires sigma reset steps'],0);stages.push(hs)}applyHiresTags(masterText('positive'),{initial:true});syncHiresTags();syncTagNodes();
 stages.at(-1).nodes.push({id:uid(),type:'render',clock:'scheduler',at:stages.at(-1).steps});resetRun();draw()}
 function sigma(st,p){
  if(st.grid?.length===st.steps+1&&st.gridKey===gridKey(st)){
@@ -453,17 +526,16 @@ function parseCfg(payload){
  return result;
 }
 function cfgSource(text,key){
- return [...maskPromptComments(text).matchAll(/<\s*(hrcfg|cfg)\s*:\s*([^>]*)>/gi)].map(m=>{
-  let t={kind:m[1].toLowerCase(),text:m[0],key,start:m.index,end:m.index+m[0].length,parts:null,error:null};
+ return [...maskPromptComments(text).matchAll(/<\s*((?:hr\d*)?cfg)\s*:\s*([^>]*)>/gi)].map(m=>{
+  let t={kind:m[1].toLowerCase(),pass:tagPass(m[1]),text:m[0],key,start:m.index,end:m.index+m[0].length,parts:null,error:null};
   try{t.parts=parseCfg(m[2])}catch(e){t.error=e.message}return t;
  });
 }
 function activeCfgTag(si){
  let a=cfgSource(masterText('positive'),'positive');
- if(si===0)return a.filter(t=>t.kind==='cfg').at(-1);
- if(si!==1)return undefined;
- let b=config.master.hrpositive!=null?cfgSource(masterText('hrpositive'),'hrpositive').filter(t=>t.kind==='hrcfg'):[];
- return b.at(-1)||a.filter(t=>t.kind==='hrcfg').at(-1);
+ if(si===0)return a.filter(t=>t.pass===0).at(-1);
+ let b=config.master.hrpositive!=null?cfgSource(masterText('hrpositive'),'hrpositive').filter(t=>t.pass===si):[];
+ return b.at(-1)||a.filter(t=>t.pass===si).at(-1);
 }
 function resolveCfg(t,n){
  if(!t?.parts)return null;let prev=0,result=[];
@@ -820,24 +892,24 @@ function renderPackages(){
  document.querySelectorAll('[data-lora-chip]').forEach(b=>b.onclick=()=>loraTagDialog(loras[Number(b.dataset.loraChip)]));
  let tags=resetSource(value).map(t=>({...t,key})),si=isHiresKey(key)?1:0;
  let manual=isNegativeKey(key)?[]:stages.flatMap((st,i)=>i===si?st.nodes.filter(n=>n.type==='noise'&&!n.tag).map(n=>({n,si:i})):[]);
- $('#noiseList').innerHTML=tags.map((t,i)=>'<button class="noisechip" data-noise="'+i+'" title="'+esc(t.text)+'" '+disabled+'>'+esc((t.kind==='hrreset'?'HR ':'')+t.trigger+' → '+t.target)+'</button>').join('')+manual.map(({n,si},i)=>'<button class="noisechip" data-manual-noise="'+i+'" title="'+esc(stages[si].label+' · Sigma reset at '+n.at+' to '+n.target+(n.mode?' · '+n.mode:'')+(n.noiseSeed!=null&&n.noiseSeed!==''?' · seed '+n.noiseSeed:''))+'" '+disabled+'>'+esc(stages[si].label+' '+n.at+' → '+n.target)+'</button>').join('');
+ $('#noiseList').innerHTML=tags.map((t,i)=>'<button class="noisechip" data-noise="'+i+'" title="'+esc(t.text)+'" '+disabled+'>'+esc((t.pass?'HR'+t.pass+' ':'')+t.trigger+' → '+t.target)+'</button>').join('')+manual.map(({n,si},i)=>'<button class="noisechip" data-manual-noise="'+i+'" title="'+esc(stages[si].label+' · Sigma reset at '+n.at+' to '+n.target+(n.mode?' · '+n.mode:'')+(n.noiseSeed!=null&&n.noiseSeed!==''?' · seed '+n.noiseSeed:''))+'" '+disabled+'>'+esc(stages[si].label+' '+n.at+' → '+n.target)+'</button>').join('');
  document.querySelectorAll('[data-manual-noise]').forEach(b=>b.onclick=()=>{let q=manual[Number(b.dataset.manualNoise)];nodeDialog(q.n,q.si)});
  document.querySelectorAll('[data-noise]').forEach(b=>b.onclick=()=>noiseTagDialog(tags[Number(b.dataset.noise)]));
  let cfgs=cfgSource(value,key);
  $('#cfgButtons').innerHTML=cfgs.flatMap((t,i)=>{
-  let pass=t.kind==='hrcfg'?1:0,active=activeCfgTag(pass),sourceKey=isHiresKey(key)&&config.master[key]==null?key.replace(/^hr/,''):key;
+  let pass=t.pass,active=activeCfgTag(pass),sourceKey=isHiresKey(key)&&config.master[key]==null?key.replace(/^hr/,''):key;
   let selected=active?.key===sourceKey&&active?.start===t.start,invalid=t.error||(stages[pass]&&(!resolveCfg(t,stages[pass].steps)||!resolveCfg(t,plan.filter(e=>e.type==='step'&&e.stage===pass).length))?'Endpoints do not fit pass':null);
   let parts=t.parts||[{value:'?',end:{label:'invalid'}}];
-  return parts.map((q,j)=>'<button class="cfgchip '+(invalid?'invalid':selected?'':'inactive')+'" data-cfg-tag="'+i+'" data-cfg-part="'+j+'" title="'+esc(t.text+(invalid?' · '+invalid:!selected?' · inactive in this pass':''))+'" '+disabled+'>'+esc((pass?'hrcfg':'cfg')+q.value+'@'+q.end.label)+'</button>');
+  return parts.map((q,j)=>'<button class="cfgchip '+(invalid?'invalid':selected?'':'inactive')+'" data-cfg-tag="'+i+'" data-cfg-part="'+j+'" title="'+esc(t.text+(invalid?' · '+invalid:!selected?' · inactive in this pass':''))+'" '+disabled+'>'+esc((passPrefix(pass)+'cfg')+q.value+'@'+q.end.label)+'</button>');
  }).join('');
  const sourceKey=isHiresKey(key)&&config.master[key]==null?key.replace(/^hr/,''):key
  const extension=extensionTags(value,sourceKey)
  $('#cfgButtons').insertAdjacentHTML('beforeend',extension.map((t,i)=>{
   const plug=plugins.get(t.type)
-  return '<button class="cfgchip" style="color:'+plug.color+';border-color:'+plug.color+'" data-plugin="'+i+'" title="'+esc(t.text)+'" '+disabled+'>'+esc((t.hr?'hr':'')+t.type+t.value+'@'+t.trigger)+'</button>'
+  return '<button class="cfgchip" style="color:'+plug.color+';border-color:'+plug.color+'" data-plugin="'+i+'" title="'+esc(t.text)+'" '+disabled+'>'+esc(passPrefix(t.pass)+t.type+t.value+'@'+t.trigger)+'</button>'
  }).join(''))
  document.querySelectorAll('[data-plugin]').forEach(b=>b.onclick=()=>{
-  const t=extension[Number(b.dataset.plugin)],si=Number(t.hr),n=stages[si]?.nodes.find(n=>n.tagStart===t.start&&n.tagKey===t.key)
+  const t=extension[Number(b.dataset.plugin)],si=t.pass,n=stages[si]?.nodes.find(n=>n.tagStart===t.start&&n.tagKey===t.key)
   if(n)return nodeDialog(n,si)
   tagTextDialog(t,plugins.get(t.type).title,v=>extensionTags(v)[0]?.text===v?null:'Invalid node tag')
  })
@@ -1028,7 +1100,7 @@ function uiState(){syncImg2imgLocks();syncViewerLocks();let e=stateAt();$('#step
  $('#hiresNow').disabled=!canHiresNow()
  $('#seedDisplay').textContent='Seed '+config.seed
  $('#hiresEnabled').disabled=!canToggleHires();$('#hiresFields').querySelectorAll('input').forEach(el=>el.disabled=!canEditHires());$('#renderBtn').disabled=running||decodingNow||!config._live;$('#previewBtn').disabled=running||decodingNow;$('#resetBtn').disabled=running||decodingNow;$('#importBtn').disabled=running;$('#checkpointBtn').disabled=running||!config._live;updateActiveTabLabel();updateDockControls();scheduleWorkspaceSave()}
-function draw(){compile();renderTimeline();renderPackages();configUI();uiState();renderSaves();if(workspaceReady){syncActiveTab();renderWorkspaceTabs();scheduleWorkspaceSave()}}
+function draw(){syncHiresTags();compile();renderTimeline();renderPackages();configUI();uiState();renderSaves();if(workspaceReady){syncActiveTab();renderWorkspaceTabs();scheduleWorkspaceSave()}}
 let sourcePreviewCache=new Map(),paintRevision=0,paintedPreviewBranch=null,paintedPreviewSpec=null;
 function previewMatchesSnapshot(snap){return !!snap.config._live&&paintedPreviewSpec?.record===snap.config._live.id&&paintedPreviewBranch===snap.branchID}
 function ensureCurrentPreview(){if(!previewMatchesSnapshot(takeSnapshot()))repaint()}
@@ -1075,16 +1147,16 @@ function resolveText(key,st,local,flags=overrides){
   }
   return out
  }
- return removeExtensionTags(parse(text,0)).replace(/<(?:hrreset|reset|rewind|cfg|hrcfg):[^>]*>/gi,'').trim()
+ return removeExtensionTags(parse(text,0)).replace(/<(?:(?:hr\d*)?(?:reset|rewind|cfg)|hr\d*fix)\s*:[^>]*>/gi,'').trim()
 }
 function settingsAt(e,ctx={overrides,cfg:liveCfg}){
  const si=e.stage,st=stages[si],key=si?'hr':''
  // Neo extracts extra networks before it evaluates bracket schedules.
  // Keep that order on the base pass unless a manual override needs resolving.
  const prompt=k=>si||Object.keys(ctx.overrides).length?resolveText(key+k,st,e.local-1,ctx.overrides):
-   removeExtensionTags(maskPromptComments(masterText(k))).replace(/<(?:hrreset|reset|rewind|cfg|hrcfg):[^>]*>/gi,'').trim()
+   removeExtensionTags(maskPromptComments(masterText(k))).replace(/<(?:(?:hr\d*)?(?:reset|rewind|cfg)|hr\d*fix)\s*:[^>]*>/gi,'').trim()
  return {prompt:prompt('positive')||' ',negative_prompt:prompt('negative'),
- steps:st.steps,width:e.width,height:e.height,seed:Number(config.seed),sampler_name:config.sampler.trim(),scheduler:config.scheduler.trim(),cfg_scale:Number(ctx.cfg??st.cfg)}
+ steps:st.steps,width:e.width,height:e.height,seed:Number(st.seed??config.seed),sampler_name:config.sampler.trim(),scheduler:config.scheduler.trim(),cfg_scale:Number(ctx.cfg??st.cfg)}
 }
 async function imageBytes(src){
  if(!src)throw Error('Choose an img2img source image first.')
@@ -1148,7 +1220,7 @@ async function paintLive(render=false,saved=null,record=false,decoded=false){
  if(rev!==paintRevision)return
  c.width=img.width;c.height=img.height;c.getContext('2d').drawImage(img,0,0)
  if($('#dockImage').getAttribute('src')!==src){dockZoom.reset();$('#dockImage').src=src}$('#dockImage').hidden=false
- const spec=saved||{step:activeStep,sigma:rec?.sigma??0,width:c.width,height:c.height,seed:config.seed,latentKey,lastNoiseSeed,record:id,render,decoded,format:fmt,metadata:id?currentMetadata():null,folder:stages[0].img2img?'img2img':'txt2img',branch:branchName}
+ const spec=saved||{step:activeStep,sigma:rec?.sigma??0,width:c.width,height:c.height,seed:config.seed,latentKey,lastNoiseSeed,record:id,render,decoded,format:fmt,metadata:id?currentMetadata(activeStage):null,folder:stages[0].img2img?'img2img':'txt2img',branch:branchName}
  previewSpec=copyState(spec);paintedPreviewBranch=branchID;paintedPreviewSpec=copyState(spec)
  lastPreview=spec.step;gallerySelected=null
  if(record&&id){
@@ -1201,8 +1273,7 @@ async function buildWorkflow(forceHires=false){
  base.workspace=workspaceKey
  base.protect=protectedRecords()
  base.segmented=!!uiSettings.segmented
- base.recipe={prompt:masterText('positive'),negative:masterText('negative'),cfg:stages[0].cfg,
-   tags:passResetTags(0).map(t=>t.text).join(' '),total:counts[0]}
+ const recipes=stages.map((_,si)=>exportRecipe(si,counts[0]));base.recipe=recipes[0];
  let position=config._live?.position??0,hasParent=!!config._live
  const resumed=paused&&plan[cursor]?.type==='hires'?cursor:-1
  for(let i=cursor;i<plan.length;){
@@ -1225,7 +1296,7 @@ async function buildWorkflow(forceHires=false){
   const reset=c._reset,points=[reset?.target??position],start=i
   const alternating=/\[[^\]]*\|/.test(masterText(e.stage?'hrpositive':'positive')+masterText(e.stage?'hrnegative':'negative'))
   while(i<plan.length&&plan[i].type==='step'&&points.length<=300&&(!alternating||i===start))points.push(plan[i++].p)
-  const route={points,total:counts[e.stage],autoSeed:reset?.autoSeed,reseed:reset?reset.beforeSeed:c._reseed,afterSeed:reset?c._reseed:undefined,strength:st.strength,reset:!!reset,mode:reset?.mode,seed:reset?.seed??Number(c.seed),resize:c.img2imgResize}
+  const route={points,total:counts[e.stage],autoSeed:reset?.autoSeed,reseed:reset?reset.beforeSeed:c._reseed,afterSeed:reset?c._reseed:undefined,strength:st.strength,reset:!!reset,mode:reset?.mode,seed:reset?.seed??Number(st.seed??c.seed),resize:c.img2imgResize}
   for(let j=i;j<plan.length&&plan[j].stage===e.stage&&plan[j].type!=='step';j++){
    const next=plan[j]
    if(next.type==='noise'&&next.target<next.p){
@@ -1237,7 +1308,7 @@ async function buildWorkflow(forceHires=false){
    if(!e.stage)route.image=await imageBytes(c.img2imgImage?.data)
    route.upscaler=st.upscaler||'Latent'
   }
-  ops.push({type:'segment',config:settingsAt(e,ctx),route,hires:!hasParent&&!!e.stage,local:e.local-1,global:e.global-1})
+  ops.push({type:'segment',config:settingsAt(e,ctx),route,recipe:recipes[e.stage],hires:!hasParent&&!!e.stage,local:e.local-1,global:e.global-1})
   hasParent=true;position=points.at(-1);delete c._reset;delete c._reseed
  }
  return {base,ops}
@@ -1260,7 +1331,7 @@ function captureRemote(render=false,decoded=false){
  const rec=config._live
  if(!rec)return
  const id=rec.id,fmt=imageFormat(decoded?rec.decoded_format:rec.format)
- previewSpec={step:activeStep,sigma:rec.sigma,width:rec.width,height:rec.height,seed:config.seed,latentKey,lastNoiseSeed,record:id,render,decoded,format:fmt,metadata:currentMetadata(),folder:stages[0].img2img?'img2img':'txt2img',branch:branchName}
+ previewSpec={step:activeStep,sigma:rec.sigma,width:rec.width,height:rec.height,seed:config.seed,latentKey,lastNoiseSeed,record:id,render,decoded,format:fmt,metadata:currentMetadata(activeStage),folder:stages[0].img2img?'img2img':'txt2img',branch:branchName}
  const rollover=config.waitForPreview
  if(rollover){
   delete config.waitForPreview
@@ -1387,6 +1458,7 @@ async function hiresNow(){
  if(!plan.slice(cursor).some(e=>e.type==='hires')){
   if(stages.length===1)setHiresEnabled(true)
   else{
+   if(stages.length>32)return failLive(Error('Maximum 32 Hiresfix passes per recipe.'))
    const draft=repeatedHiresDraft(),hs=stage('Hiresfix '+stages.length,draft.steps,draft.cfg,draft.strength,draft.scale)
    hs.upscaler=draft.upscaler
    const width=Math.round(config._live.width*hs.scale/8)*8,height=Math.round(config._live.height*hs.scale/8)*8
@@ -1406,6 +1478,7 @@ async function run(forceHires=false){
  ++watchVersion;clearTimeout(watchTimer)
  $('#liveMessage').hidden=true
  if(cursor>=plan.length)return
+ syncHiresTags();
   config.generationId??=uid()+uid()
  if(stages[0].img2img&&!config.img2imgImage&&!config._live&&activeStage===0)return failLive(Error('Choose an img2img source image first.'))
  if(String(config.seed).trim()==='-1'||!String(config.seed).trim())config.seed=String(crypto.getRandomValues(new Uint32Array(1))[0])
@@ -1414,7 +1487,7 @@ async function run(forceHires=false){
  try{
   for(const key of ['positive','hrpositive']){
    const remaining=removeExtensionTags(maskPromptComments(masterText(key)))
-   if(/<hrseed:|<seed:/i.test(remaining))throw Error('Use <seed:123:0.5> or <hrseed:123:10> with a seed from 0 to 4294967295.')
+   if(/<(?:hr\d*)?seed:/i.test(remaining))throw Error('Use <seed:123:0.5> or <hrseed:123:10> with a seed from 0 to 4294967295.')
   }
   const payload=await buildWorkflow(forceHires===true)
   remoteId=uid()+uid()+uid();remoteOffset=0;remoteReady=true;paused=false
@@ -1435,7 +1508,8 @@ function reconnectTimeline(){
  if(document.visibilityState!=='hidden'&&!remoteSubmitting&&!decodingNow)syncRemote().catch(failLive)
 }
 function gridKey(st){return [config.scheduler,config.sampler,st.steps].join('/')}
-function recompileFuture(newPromptId=null){
+function recompileFuture(newPromptId=null,syncTags=true){
+ if(syncTags)syncHiresTags()
  const completed=!!config._live&&config._live.sigma===0&&cursor>=plan.length
 
  let prev=plan[cursor-1],findPrev=()=>prev?plan.findIndex(e=>prev.node?e.node?.id===prev.node.id:(prev.type==='hires'||prev.type==='img2img')?e.id===prev.id:e.type==='step'&&e.global===prev.global):-1;
@@ -1486,16 +1560,16 @@ $('#nType').onchange=extra;extra();$('#save').onclick=()=>{let s=Number($('#nPas
 Object.assign(n,{type,clock,at:position});if(type==='noise'){n.target=$('#nTarget').value.trim();if(!/^(?:abs)?\d*\.?\d+%?$/i.test(n.target)){err.textContent='Invalid reset target.';return}n.mode=$('#nMode').value;n.recovery=$('#nRecovery').value;n.added=clamp(Number($('#nAdded').value),1,300);let seed=$('#nSeed').value.trim();if(seed!==''&&(!/^\d+$/.test(seed)||Number(seed)>4294967295)){err.textContent='Seed must be an integer from 0 to 4294967295, or blank.';return}n.noiseSeed=seed}if(type==='checkpoint'){n.name=$('#nCheckpointName').value.trim()||'Checkpoint'}if(type==='change'){n.setting=$('#nSetting').value;n.value=n.setting==='cfg'?Number($('#nValue').value):$('#nValue').value;n.package=$('#nPackage').value}let rollback=relative?copyState({config,stages,packages}):null;let prevTag=old?.tag,sourceKey=old?.tagKey||'positive',source=masterText(sourceKey);
 if(plugins.has(type)){
  const plug=plugins.get(type),field=$('#nodeValue'),value=Number(field.value)
- if(!field.value.trim()||!Number.isSafeInteger(value)||value<plug.min||value>plug.max||s>1){
-  err.textContent=s>1?'Choose the base or first hires pass.':'Enter an integer from '+plug.min+' to '+plug.max;return
+ if(!field.value.trim()||!Number.isSafeInteger(value)||value<plug.min||value>plug.max){
+  err.textContent='Enter an integer from '+plug.min+' to '+plug.max;return
  }
  const match=old?.tag&&locateTag(source,old),trigger=old?.at===position&&si===s&&match?match.trigger:String(position)
- const tag='<'+(s?'hr':'')+type+':'+value+':'+trigger+'>',dest=s?sourceKey:'positive'
+ const tag='<'+passPrefix(s)+type+':'+value+':'+trigger+'>',dest=s?sourceKey:'positive'
  if(match)config.master[sourceKey]=source.slice(0,match.start)+(dest===sourceKey?tag:'')+source.slice(match.end)
  if(!match||dest!==sourceKey)config.master[dest]=(masterText(dest)+' '+tag).trim()
  Object.assign(n,{value,tag,tagKey:dest})
 }
-else if(type==='noise'&&s<=1){let oldTag=prevTag,oldMatch=oldTag?locateTag(source,old):null;let trigger=oldMatch&&old.at===position?oldMatch.trigger:String(position);let tag='<'+(s===1?'hrreset':'reset')+':'+trigger+':'+n.target+(n.mode==='matched'?'':':'+n.mode)+'>';let destKey=s===0?'positive':sourceKey;n.tag=tag;n.tagKey=destKey;if(destKey!==sourceKey){if(oldMatch)config.master[sourceKey]=source.slice(0,oldMatch.start)+source.slice(oldMatch.end);let dst=masterText(destKey);config.master[destKey]=dst+(dst?' ':'')+tag}else config.master[sourceKey]=oldMatch?source.slice(0,oldMatch.start)+tag+source.slice(oldMatch.end):source+(source?' ':'')+tag}
+else if(type==='noise'){let oldTag=prevTag,oldMatch=oldTag?locateTag(source,old):null;let trigger=oldMatch&&old.at===position?oldMatch.trigger:String(position);let tag=resetTag(n,s,trigger);let destKey=s===0?'positive':sourceKey;n.tag=tag;n.tagKey=destKey;if(destKey!==sourceKey){if(oldMatch)config.master[sourceKey]=source.slice(0,oldMatch.start)+source.slice(oldMatch.end);let dst=masterText(destKey);config.master[destKey]=dst+(dst?' ':'')+tag}else config.master[sourceKey]=oldMatch?source.slice(0,oldMatch.start)+tag+source.slice(oldMatch.end):source+(source?' ':'')+tag}
 else if(prevTag){let m=locateTag(source,old);if(m)config.master[sourceKey]=source.slice(0,m.start)+source.slice(m.end);delete n.tag;delete n.tagKey;}
 for(let stage of stages)stage.nodes=stage.nodes.filter(x=>x.id!==n.id);st.nodes.push(n);rebuildPackages();syncTagNodes();
 if(relative){let previousPlan=plan,previousRows=rows,previousTotal=total;compile();if(!placeTimelineInsertion(n.id,relative)){
@@ -1574,15 +1648,20 @@ function pkgDialog(id=null){
  };
  if(!fresh)$('#remove').onclick=()=>{$('#dialog').close();replaceSource(p.key,p.start,p.end,'')};
 }
-function currentMetadata(){
+function currentMetadata(through=stages.length-1){
  let f={...imported};delete f['Hires sigma reset tags'];delete f['Hires sigma reset steps'];delete f['Hires prompt'];delete f['Hires negative prompt'];
  f.Steps=String(stages[0].steps);f.Sampler=config.sampler;f['Schedule type']=config.scheduler;f['CFG scale']=String(stages[0].cfg);f.Seed=String(config.seed);f.Size=config.width+'x'+config.height;
  for(let k of ['Hires upscale','Hires steps','Hires CFG Scale','Denoising strength','Img2img denoising strength','Hires upscaler'])delete f[k];
- if(stages.length>1){let h=stages[1];f['Hires upscale']=String(h.scale);f['Hires steps']=String(h.steps);f['Hires CFG Scale']=String(h.cfg);f['Denoising strength']=String(h.strength);f['Hires upscaler']=h.upscaler||'Latent'}
- if(stages[0].img2img){if(stages.length>1)f['Img2img denoising strength']=String(stages[0].strength);else{f['Denoising strength']=String(stages[0].strength);delete f['Img2img denoising strength']}}
- if(config.master.hrpositive!=null)f['Hires prompt']=config.master.hrpositive;if(config.master.hrnegative!=null)f['Hires negative prompt']=config.master.hrnegative;
+ if(through>0&&stages.length>1){let h=stages[1];f['Hires upscale']=String(h.scale);f['Hires steps']=String(h.steps);f['Hires CFG Scale']=String(h.cfg);f['Denoising strength']=String(h.strength);f['Hires upscaler']=h.upscaler||'Latent'}
+ if(stages[0].img2img){if(through>0)f['Img2img denoising strength']=String(stages[0].strength);else{f['Denoising strength']=String(stages[0].strength);delete f['Img2img denoising strength']}}
+ if(through>0&&config.master.hrpositive!=null)f['Hires prompt']=portablePrompt(config.master.hrpositive,through).replace(/<hr\d*fix\s*:[^<>]*>/gi,'').trimEnd();if(through>0&&config.master.hrnegative!=null)f['Hires negative prompt']=config.master.hrnegative;
  let fields=Object.entries(f).map(([k,v])=>k+': '+(/[,"\n\\]/.test(String(v))||k==='Hires prompt'||k==='Hires negative prompt'?JSON.stringify(String(v)):String(v))).join(', ');
- return masterText('positive')+'\nNegative prompt: '+masterText('negative')+'\n'+fields;
+ return portablePrompt(masterText('positive'),through)+'\nNegative prompt: '+masterText('negative')+'\n'+fields;
+}
+function exportRecipe(through,total){
+ const m=metadata(currentMetadata(through)),fields={}
+ for(const k of ['Steps','CFG scale','Seed','Size','Sampler','Schedule type','Hires upscale','Hires steps','Hires CFG Scale','Denoising strength','Hires upscaler','Hires prompt','Hires negative prompt','Img2img denoising strength'])if(k in m.fields)fields[k]=m.fields[k]
+ return {prompt:m.pos,negative:m.negative,cfg:stages[0].cfg,tags:passResetTags(0).map(t=>t.text).join(' '),total,fields}
 }
 $('#importBtn').onclick=()=>{dialog('<div class="sectionhead"><h2>Import Forge metadata</h2><button id="cancel">Close</button></div><p class="muted">Paste complete generation parameters, including prompts and the Steps line.</p><textarea id="raw" style="margin-top:12px">'+esc(currentMetadata())+'</textarea><p id="importError" class="notice"></p><div class="actions"><button id="save" class="primary">Convert to timeline</button></div>');$('#save').onclick=()=>{try{importMeta($('#raw').value);$('#dialog').close();repaint()}catch(e){$('#importError').textContent=e.message}}};
 
@@ -2141,7 +2220,7 @@ function viewerMetadataText(item,mode){
  let f={...item.fields},hasHires=!!(f['Hires upscale']||f['Hires steps']);
  if(mode==='txt2img'){delete f['Img2img denoising strength'];if(!hasHires)delete f['Denoising strength']}
  if(mode==='img2img'){if(hasHires)f['Img2img denoising strength']=item.strength;else f['Denoising strength']=item.strength}
- return item.prompt+'\nNegative prompt: '+item.negative+'\n'+Object.entries(f).map(([k,v])=>k+': '+v).join(', ');
+ return item.prompt+'\nNegative prompt: '+item.negative+'\n'+Object.entries(f).map(([k,v])=>k+': '+(/[,"\n\\]/.test(String(v))?JSON.stringify(String(v)):v)).join(', ');
 }
 function syncViewerLocks(){
  for(let id of ['viewerToTxt','viewerToImg'])$('#'+id).disabled=running;
@@ -2285,8 +2364,8 @@ setupDockCollapse();
 setupRemoteScroll();
 
 $('#masterPrompt').addEventListener('scroll',updatePromptLabel);
-$('#masterPrompt').addEventListener('input',()=>{if(running)return;let key=currentMasterKey();config.master[key]=$('#masterPrompt').value;rebuildPackages();syncTagNodes();recompileFuture();scheduleWorkspaceSave()});
-$('#masterPrompt').addEventListener('blur',()=>{let key=currentMasterKey();if(isHiresKey(key)&&config.master[key]===''){config.master[key]=null;rebuildPackages();syncTagNodes();recompileFuture()}});
+$('#masterPrompt').addEventListener('input',()=>{if(running)return;let key=currentMasterKey();config.master[key]=$('#masterPrompt').value;rebuildPackages();syncTagNodes();recompileFuture(null,false);scheduleWorkspaceSave()});
+$('#masterPrompt').addEventListener('blur',()=>{let key=currentMasterKey();if(key==='positive'){try{applyHiresTags(config.master.positive);rebuildPackages();syncTagNodes();recompileFuture()}catch(e){failLive(e)}return}if(isHiresKey(key)&&config.master[key]===''){config.master[key]=null;rebuildPackages();syncTagNodes();recompileFuture()}});
 $('#negativeMode').onclick=()=>changePromptMode('negative');$('#hiresMode').onclick=()=>changePromptMode('hires');
 $('#hiresEnabled').addEventListener('click',e=>e.stopPropagation());
 $('.hirescheck').addEventListener('click',e=>e.stopPropagation());

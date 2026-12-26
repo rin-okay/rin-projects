@@ -12,7 +12,7 @@ import secrets
 import threading
 import tempfile
 import traceback
-from contextlib import closing
+from contextlib import closing, nullcontext
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -141,6 +141,9 @@ def route_options(d, c, parent):
             any(not isinstance(recipe.get(k),str) or len(recipe[k])>16000 for k in ('prompt','negative','tags')) or
             type(recipe.get('cfg')) not in (float,int) or not 0<=recipe['cfg']<=30):
         raise ValueError('Invalid master prompt metadata')
+    if recipe is not None and 'fields' in recipe and (not isinstance(recipe['fields'],dict) or
+            any(k not in NATIVE_RECIPE_FIELDS or not isinstance(v,str) or len(v)>16000 for k,v in recipe['fields'].items())):
+        raise ValueError('Invalid native recipe fields')
     upcoming=route.get('nextReset')
     if upcoming is not None and (not isinstance(upcoming,dict) or
             type(upcoming.get('target')) not in (int,float) or not -100000<=upcoming['target']<=c['steps']):
@@ -167,14 +170,33 @@ def continuations(raw, route, c, start):
     return parts
 
 
+NATIVE_RECIPE_FIELDS=('Steps','CFG scale','Seed','Size','Sampler','Schedule type',
+                      'Hires upscale','Hires steps','Hires CFG Scale','Denoising strength',
+                      'Hires upscaler','Hires prompt','Hires negative prompt','Img2img denoising strength')
+
 def master_info(info,route):
     recipe=route and route.get('recipe')
     if not recipe:
         return info
     params=info.rsplit('\nSteps: ',1)[-1].removeprefix('Steps: ')
     params=re.sub(r'(?<=, CFG scale: )[^,]+',str(recipe['cfg']),params,count=1)
+    if 'fields' in recipe:
+        # Keep native model, VAE, LoRA and version fields; replace only
+        # generation parameters owned by the canonical base/pass recipe.
+        fields=recipe['fields']
+        params=re.sub(r'^[^,]*',fields.get('Steps',params.split(',',1)[0]),params,count=1)
+        owned=set(NATIVE_RECIPE_FIELDS)-{'Steps'}
+        for key in owned:
+            pattern=r',\s*'+re.escape(key)+r':\s*(?:"(?:[^"\\]|\\.)*"|[^,]*)'
+            params=re.sub(pattern,'',params)
+        for key in NATIVE_RECIPE_FIELDS:
+            if key=='Steps' or key not in fields:continue
+            value=fields[key]
+            if key in ('Hires prompt','Hires negative prompt') or any(ch in value for ch in ',"\n\\'):
+                value=json.dumps(value,ensure_ascii=False)
+            params+=', '+key+': '+value
     if recipe['tags']:
-        fields=', Sigma reset steps: '+str(route['total'])+', Sigma reset tags: '+json.dumps(recipe['tags'])
+        fields=', Sigma reset steps: '+str(recipe.get('total',route['total']))+', Sigma reset tags: '+json.dumps(recipe['tags'])
         left,sep,right=params.partition(', Version: ')
         params=left+fields+sep+right
     neg=recipe['negative']
@@ -271,7 +293,7 @@ def source_latent(route, c, sd, initial, processing, shared):
     return latent.to(initial)
 
 
-def generate(c, parent, stop, pause, progress, route=None):
+def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
     import torch
     from modules import processing, shared, sd_samplers, images
     from modules.call_queue import queue_lock
@@ -402,8 +424,8 @@ def generate(c, parent, stop, pause, progress, route=None):
             finally:
                 self.sampler.func = native
 
-    with queue_lock:
-        shared.state.begin(job='Timeline')
+    with (nullcontext() if forge_job else queue_lock):
+        if not forge_job:shared.state.begin(job='Timeline')
         try:
             with closing(Request(sd_model=shared.sd_model, **c, batch_size=1, n_iter=1,
                                  do_not_save_samples=True, do_not_save_grid=True, enable_hr=False)) as p:
@@ -425,14 +447,16 @@ def generate(c, parent, stop, pause, progress, route=None):
                 result['elapsed_ms']=round((time.perf_counter()-started)*1000,2)
                 print('[Timeline] job',start,'->',result['step'],'parts',len(parts),'ms',result['elapsed_ms'])
                 result.update(image=data,format=fmt,infotext=infotext)
+                if forge_job:result['processed']=output
                 if fallback is not None:
                     result['display_png'] = fallback
                 # The pixel upscaler must see lossless base pixels, not a JPEG/WebP export.
                 if result['sigma']==0 and fmt!='png':
                     result['source_png'] = fallback or lossless_png(image)
         finally:
-            shared.state.end()
-            shared.total_tqdm.clear()
+            if not forge_job:
+                shared.state.end()
+                shared.total_tqdm.clear()
     return result
 
 

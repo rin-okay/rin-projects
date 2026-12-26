@@ -158,8 +158,8 @@ class Workflow:
                         run['log'].append(entry)
                     continue
                 route=dict(op['route'])
-                if not source and run['base'].get('recipe'):
-                    route['recipe']=run['base']['recipe']
+                if op.get('recipe') or (not source and run['base'].get('recipe')):
+                    route['recipe']=op.get('recipe') or run['base']['recipe']
                 if op.get('hires'):
                     route['sourceId']=source
                 parts=[item for item in group if item['type']=='segment']

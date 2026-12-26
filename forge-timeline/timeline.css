@@ -274,7 +274,7 @@ input.setting-slider{width:100%;min-width:0;padding:0;accent-color:var(--accent)
 .generation-dock .dock-nav{grid-column:2;grid-row:1}
 .generation-dock .dock-grid{grid-column:2;grid-row:2}
 .generation-dock .dock-gallery{grid-column:1/-1;grid-row:3}
-.dock-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(144px,calc(29% + 14.21px));gap:5px;height:182px;min-height:0;grid-template-rows:minmax(0,1fr)}
+.dock-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(144px,calc(29% + 14.21px));gap:5px;height:232px;min-height:0;grid-template-rows:minmax(0,1fr)}
 /* Remote touch-scroll strip: moves the upper editor, never the preview pane. */
 #remoteScroll{position:relative;grid-column:1;grid-row:1/3;align-self:stretch;min-width:0;min-height:0;overflow:hidden;border:1px solid var(--line);border-radius:7px;background:#111218;cursor:ns-resize}
 #remoteScroll:focus-visible{outline:1px solid var(--accent);outline-offset:-2px}
@@ -310,7 +310,7 @@ input.setting-slider{width:100%;min-width:0;padding:0;accent-color:var(--accent)
 .generation-dock .gallery-thumb{flex:none;min-height:0;min-width:0;padding:0;width:48px;height:28px;border-radius:4px;overflow:hidden;background:#111218}
 .gallery-thumb img{display:block;width:100%;height:100%;object-fit:cover}
 .gallery-thumb.selected{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
-@media(max-width:720px){.dock-grid{grid-template-columns:minmax(0,1fr) minmax(137px,calc(43% + 21.07px));height:170px}.generation-dock .dock-actions button{font-size:11px}.generation-dock #runBtn{font-size:15px}.dock-status-line{font-size:10px}.generation-dock{padding-top:4px}}
+@media(max-width:720px){.dock-grid{grid-template-columns:minmax(0,1fr) minmax(137px,calc(43% + 21.07px));height:220px}.generation-dock .dock-actions button{font-size:11px}.generation-dock #runBtn{font-size:15px}.dock-status-line{font-size:10px}.generation-dock{padding-top:4px}}
 @media(max-height:480px){.dock-grid{height:126px}.dock-actions{grid-template-rows:repeat(3,24px) 40px}.dock-gallery{margin-top:2px}.gallery-list{min-height:23px}.generation-dock .gallery-thumb{height:22px;width:39px}}
 
 /* Mode strip shares the preview pane. */

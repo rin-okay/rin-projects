@@ -1,0 +1,59 @@
+import json
+import pathlib
+import sys
+import unittest
+ROOT=pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+import multi_hires_core as core
+import multi_hires_sampler as sampler
+
+BASE=dict(steps=21,cfg_scale=6.5,seed=123,width=736,height=432,sampler_name='Euler a',scheduler='Automatic')
+PROMPT='forest <lora:test:0> <reset:0.4:0.2> <cfg:6,0.5:5> <hr1fix:1.5:0.25:24:5:upscaler=Latent> <hr2fix:1.2:0.2:10:4:upscaler=Latent> <hr2reset:0.4:0.2> <hr2seed:23:0.5> <hr2cfg:7,0.5:1>'
+
+class Portable(unittest.TestCase):
+    def test_compile(self):
+        passes=core.compile_recipe(BASE,PROMPT,'blur')
+        self.assertEqual(len(passes),3)
+        self.assertEqual([p[0]['width'] for p in passes],[736,1104,1328])
+        self.assertEqual([p[1][0]['route']['total'] for p in passes],[25,24,12])
+        self.assertTrue(any(p['route']['reset'] for p in passes[2][1]))
+        self.assertTrue(any(p['route'].get('reseed')==23 for p in passes[2][1]))
+        self.assertEqual(passes[2][1][-1]['config']['cfg_scale'],1)
+        self.assertTrue(all('<hr' not in p['config']['prompt'] for _,segments in passes for p in segments))
+        self.assertTrue(all('<lora:test:0>' in p['config']['prompt'] for _,segments in passes for p in segments))
+
+    def test_tags(self):
+        passes=core.hires_passes(PROMPT)
+        self.assertEqual(core.hires_passes(core.portable_prompt(PROMPT,passes,2)),passes)
+        prior=core.portable_prompt(PROMPT,passes,1)
+        self.assertNotIn('<hr2',prior)
+        self.assertIn('<hr1fix',prior)
+        self.assertEqual(core.hires_passes('/* <hr3fix:1:0.2:3:4> */'),[])
+        with self.assertRaises(ValueError):core.hires_passes('<hr2fix:1:0.2:3:4>')
+        with self.assertRaises(ValueError):core.hires_passes('<hr1fix:1:0.2:3:4> <hr1fix:1:0.2:3:4>')
+
+    def test_native_metadata(self):
+        p=core.portable_prompt(PROMPT,core.hires_passes(PROMPT),2)
+        fields={'Steps':'21','CFG scale':'6.5','Size':'736x432','Seed':'123','Hires upscale':'1.5','Hires steps':'24','Hires prompt':'trees, lake'}
+        info=sampler.master_info('last prompt\nSteps: 10, Sampler: Euler a, CFG scale: 4, Seed: 123, Size: 1328x776, Model hash: test, Version: neo',
+             {'recipe':dict(prompt=p,negative='blur',cfg=6.5,tags='',fields=fields)})
+        self.assertIn('<hr2fix:',info)
+        self.assertIn('Steps: 21',info)
+        self.assertIn('Size: 736x432',info)
+        self.assertIn('Hires prompt: "trees, lake"',info)
+        self.assertIn('Model hash: test',info)
+        self.assertNotIn('Size: 1328x776',info)
+
+    def test_hires_prompt_schedule(self):
+        self.assertEqual(core.resolve_hires('[red:blue:1.5]',0,10,21),'red')
+        self.assertEqual(core.resolve_hires('[red:blue:1.5]',6,10,21),'blue')
+        self.assertEqual(core.resolve_hires('[cat|dog]',1,10,21),'dog')
+
+    def test_sampler_vendor(self):
+        # Prevent accidental divergence between native Forge and companion code.
+        timeline=ROOT.parents[1]/'forge-timeline'/'scripts'/'rin_timeline.py'
+        if timeline.exists():
+            expected=timeline.read_text().split('class Sessions:',1)[0]
+            self.assertEqual((ROOT/'multi_hires_sampler.py').read_text(),expected)
+
+if __name__=='__main__':unittest.main()

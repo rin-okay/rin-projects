@@ -1,0 +1,488 @@
+"""Forge Neo timeline bridge. Only companion requests get a custom sampler."""
+import base64
+from copy import copy, deepcopy
+import math
+import re
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import secrets
+import threading
+import tempfile
+import traceback
+from contextlib import closing, nullcontext
+from uuid import uuid4
+
+ROOT = Path(__file__).resolve().parents[1]
+PREFIX = '/rin-timeline/v1'
+LIMIT = 96
+
+IMAGE_TYPES = {'png':'image/png','jpg':'image/jpeg','jpeg':'image/jpeg','webp':'image/webp',
+               'avif':'image/avif','jxl':'image/jxl','heif':'image/heif'}
+DISPLAY_FALLBACK = {'jxl','heif'}
+
+
+def lossless_png(image):
+    buf = io.BytesIO()
+    image.save(buf, format='PNG')
+    return buf.getvalue()
+
+
+def encode_image(image, infotext, timeline, opts, saver):
+    """Use Forge's native saving routine without adding files to its gallery."""
+    fmt = str(opts.samples_format).lower().lstrip('.')
+    if fmt not in IMAGE_TYPES:
+        raise ValueError('Unsupported Forge image format: '+fmt)
+    # Keep the standard parameters line last for Forge's paste parser.
+    metadata = json.dumps(timeline)
+    info = infotext or ''
+    with tempfile.TemporaryDirectory(prefix='rin-timeline-') as tmp:
+        path = Path(tmp)/('image.'+fmt)
+        saver(image, info, str(path), extension='.'+fmt,
+              existing_pnginfo={'Timeline':metadata})
+        data = path.read_bytes()
+    return data, fmt, lossless_png(image) if fmt in DISPLAY_FALLBACK else None
+
+
+def image_response_data(record, decoded=False, display=False):
+    prefix = 'decoded_' if decoded else ''
+    if display and record.get(prefix+'display_png') is not None:
+        return record[prefix+'display_png'], 'png'
+    data = record.get(prefix+'image')
+    if data is None:  # compatible with legacy PNG records and test fixtures
+        data = record.get(prefix+'png')
+    return data, record.get(prefix+'format','png') if data is not None else 'png'
+
+
+def config(data):
+    if not isinstance(data, dict):
+        raise ValueError('Missing generation settings')
+    c = {}
+    for name, low, high in [('width', 64, 2048), ('height', 64, 2048),
+                            ('seed', 0, 4294967295), ('steps', 1, 300)]:
+        v = data.get(name)
+        if type(v) != int or not low <= v <= high or (name in ('width','height') and v % 8):
+            raise ValueError(f'Invalid {name} ({low}–{high}, dimensions in multiples of 8)')
+        c[name] = v
+    for k, values in [('sampler_name', ['Euler','Euler a']), ('scheduler',['Automatic','Karras','Exponential','Normal','Simple','SGM Uniform'])]:
+        if data.get(k) not in values:
+            raise ValueError('Unsupported '+k)
+        c[k] = data[k]
+    for k in ('prompt','negative_prompt'):
+        v = data.get(k)
+        if not isinstance(v,str) or len(v)>8000 or '<' in re.sub(r'<(?:lora|hypernet):[^<>\r\n]+>', '', v, flags=re.I):
+            raise ValueError('Only LoRA and hypernet tags are supported after scheduling (8000 characters maximum)')
+        c[k] = v
+    if not c['prompt'].strip():
+        c['prompt']=' '
+    cfg = data.get('cfg_scale')
+    if type(cfg) not in (int,float) or not 0 <= cfg <= 30:
+        raise ValueError('CFG must be between 0 and 30')
+    c['cfg_scale'] = float(cfg)
+    return c
+
+
+def walk(native, model, x, sigmas, start, stop, extra_args, callback, noise, pause, progress, eta=1., s_noise=1.):
+    # Neo's callback precedes both the Euler update and the ancestral noise draw.
+    model.step = start
+    last = None
+    for i in range(start, stop):
+        def capture(d):
+            nonlocal last
+            last = d['denoised']
+            callback(dict(d, i=i))
+        kwargs = {} if noise is None else dict(noise_sampler=noise, eta=eta, s_noise=s_noise)
+        x = native(model, x, sigmas[i:i+2], extra_args=extra_args,
+                   callback=capture, disable=True, **kwargs)
+        progress(i+1)
+        if pause.is_set():
+            break
+    return i+1, x, last
+
+
+def route_options(d, c, parent):
+    route = d.get('route')
+    if route is None:
+        return None
+    if not isinstance(route,dict):
+        raise ValueError('Invalid route')
+    points = route.get('points')
+    if not isinstance(points,list) or not 2 <= len(points) <= 301 or any(
+            type(x) not in (int,float) or not -100000 <= x <= c['steps'] for x in points
+            ) or any(b<=a for a,b in zip(points,points[1:])):
+        raise ValueError('Invalid sigma positions')
+    strength = route.get('strength',1)
+    if type(strength) not in (int,float) or not .01<=strength<=1:
+        raise ValueError('Invalid denoise strength')
+    seed=route.get('seed',c['seed'])
+    if type(seed)!=int or not 0<=seed<=4294967295:
+        raise ValueError('Invalid injection seed')
+    if parent and parent.get('strength',1)!=strength:
+        raise ValueError('Denoise strength changed since checkpoint')
+    if parent and points[0] != parent.get('position',parent['step']) and not route.get('reset'):
+        raise ValueError('Schedule changed before the checkpoint. Reset the run first.')
+    if 1-strength+strength*points[0]/c['steps'] < -.02:
+        raise ValueError('Reset is outside the full sigma schedule')
+    reseed=route.get('reseed')
+    after=route.get('afterSeed')
+    for value in (reseed,after):
+        if value is not None and (type(value)!=int or not 0<=value<=4294967295):
+            raise ValueError('Invalid scheduled noise seed')
+    image=route.get('image')
+    if image and (parent or not isinstance(image,str) or len(image)>12000000):
+        raise ValueError('Invalid initial image')
+    total=route.get('total',c['steps'])
+    if type(total)!=int or not 1<=total<=2500:
+        raise ValueError('Invalid pass length')
+    recipe=route.get('recipe')
+    if recipe is not None and (not isinstance(recipe,dict) or
+            any(not isinstance(recipe.get(k),str) or len(recipe[k])>16000 for k in ('prompt','negative','tags')) or
+            type(recipe.get('cfg')) not in (float,int) or not 0<=recipe['cfg']<=30):
+        raise ValueError('Invalid master prompt metadata')
+    if recipe is not None and 'fields' in recipe and (not isinstance(recipe['fields'],dict) or
+            any(k not in NATIVE_RECIPE_FIELDS or not isinstance(v,str) or len(v)>16000 for k,v in recipe['fields'].items())):
+        raise ValueError('Invalid native recipe fields')
+    upcoming=route.get('nextReset')
+    if upcoming is not None and (not isinstance(upcoming,dict) or
+            type(upcoming.get('target')) not in (int,float) or not -100000<=upcoming['target']<=c['steps']):
+        raise ValueError('Invalid next reset')
+    return dict(total=total,recipe=recipe,autoSeed=bool(route.get('autoSeed')),nextReset=upcoming,reseed=reseed,afterSeed=after,points=points,strength=strength,seed=seed,image=image,mode=route.get('mode','exact'),
+                reset=bool(route.get('reset')),resize=route.get('resize','crop'),upscaler=route.get('upscaler',''))
+
+
+def continuations(raw, route, c, start):
+    if not isinstance(raw,list) or len(raw)>2499:
+        raise ValueError('Invalid continuation list')
+    parts=[]
+    for item in raw:
+        start += len(route['points'])-1
+        if not isinstance(item,dict) or not isinstance(item.get('route'),dict):
+            raise ValueError('Invalid continuation')
+        cfg=config(dict(c,cfg_scale=item.get('cfg')))['cfg_scale']
+        parent=dict(step=start,position=route['points'][-1],strength=route['strength'])
+        part=route_options(item,c,parent)
+        if part['total']!=route['total'] or 'sourceId' in item['route']:
+            raise ValueError('Pass changed during grouped sampling')
+        parts.append((part,cfg))
+        route=part
+    return parts
+
+
+NATIVE_RECIPE_FIELDS=('Steps','CFG scale','Seed','Size','Sampler','Schedule type',
+                      'Hires upscale','Hires steps','Hires CFG Scale','Denoising strength',
+                      'Hires upscaler','Hires prompt','Hires negative prompt','Img2img denoising strength')
+
+def master_info(info,route):
+    recipe=route and route.get('recipe')
+    if not recipe:
+        return info
+    params=info.rsplit('\nSteps: ',1)[-1].removeprefix('Steps: ')
+    params=re.sub(r'(?<=, CFG scale: )[^,]+',str(recipe['cfg']),params,count=1)
+    if 'fields' in recipe:
+        # Keep native model, VAE, LoRA and version fields; replace only
+        # generation parameters owned by the canonical base/pass recipe.
+        fields=recipe['fields']
+        params=re.sub(r'^[^,]*',fields.get('Steps',params.split(',',1)[0]),params,count=1)
+        owned=set(NATIVE_RECIPE_FIELDS)-{'Steps'}
+        for key in owned:
+            pattern=r',\s*'+re.escape(key)+r':\s*(?:"(?:[^"\\]|\\.)*"|[^,]*)'
+            params=re.sub(pattern,'',params)
+        for key in NATIVE_RECIPE_FIELDS:
+            if key=='Steps' or key not in fields:continue
+            value=fields[key]
+            if key in ('Hires prompt','Hires negative prompt') or any(ch in value for ch in ',"\n\\'):
+                value=json.dumps(value,ensure_ascii=False)
+            params+=', '+key+': '+value
+    if recipe['tags']:
+        fields=', Sigma reset steps: '+str(recipe.get('total',route['total']))+', Sigma reset tags: '+json.dumps(recipe['tags'])
+        left,sep,right=params.partition(', Version: ')
+        params=left+fields+sep+right
+    neg=recipe['negative']
+    return recipe['prompt']+('\nNegative prompt: '+neg if neg else '')+'\nSteps: '+params
+
+
+def extend_conditions(args,total):
+    # Neo defaults to schedule entry zero past the final boundary.
+    # Extend only the last entry, without touching cached conditioning.
+    def extend(seq):
+        if len(seq)>1 and seq[-1].end_at_step<total:
+            return [*seq[:-1],seq[-1]._replace(end_at_step=total)]
+        return seq
+    result=dict(args)
+    if hasattr(args.get('cond'),'batch'):
+        cond=result['cond']=copy(args['cond'])
+        cond.batch=[[copy(item) for item in group] for group in cond.batch]
+        for group in cond.batch:
+            for item in group:
+                item.schedules=extend(item.schedules)
+    if args.get('uncond') is not None:
+        result['uncond']=[extend(seq) for seq in args['uncond']]
+    return result
+
+
+def ancestral(a,b,eta,multiplier):
+    return min(b,eta*b*math.sqrt(max(0.,1-(b/a)**2)))*multiplier if a>b>0 else 0.
+
+
+def budget(mode,at,dest,target,normal):
+    restore=math.sqrt(max(0.,dest*dest-at*at))
+    if mode=='exact' or not target:
+        return 1.,restore
+    if mode=='shared':
+        target=restore
+    cap=min(1.,target/normal) if normal>0 else 1.
+    return cap,math.sqrt(max(0.,target**2-(normal*cap)**2))
+
+
+class ForgeStream:
+    """Track Neo's single-image generator, including NV's non-torch state."""
+    def __init__(self,image_rng):
+        self.image_rng=image_rng
+
+    def get_state(self):
+        gen=self.image_rng.generators[0]
+        return gen.get_state().clone() if hasattr(gen,'get_state') else deepcopy(gen)
+
+    def set_state(self,state):
+        gen=self.image_rng.generators[0]
+        if hasattr(gen,'set_state'):
+            gen.set_state(state)
+        else:
+            self.image_rng.generators[0]=deepcopy(state)
+
+    def manual_seed(self,seed):
+        from modules.rng import create_generator
+        self.image_rng.generators[0]=create_generator(seed)
+
+
+def restore_noise(rng, parent, route):
+    active=parent.get('noise_seed') if parent else None
+    if parent and 'rng' in parent:
+        rng.set_state(parent['rng'])
+    if route and route.get('reseed') is not None:
+        active=route['reseed']
+        rng.manual_seed(active)
+    return active
+
+
+def source_latent(route, c, sd, initial, processing, shared):
+    from PIL import Image,ImageOps
+    import numpy as np
+    import torch
+    import modules.devices as devices
+    with Image.open(io.BytesIO((route['source'].get('source_png') or image_response_data(route['source'])[0]) if route.get('source') else base64.b64decode(route['image'],validate=True))) as src:
+        if src.width*src.height>20000000:
+            raise ValueError('Image exceeds 20 megapixels')
+        image=ImageOps.exif_transpose(src).convert('RGB')
+    size=(c['width'],c['height'])
+    up=route['upscaler']
+    if up and not up.lower().startswith('latent'):
+        scaler=next((u for u in shared.sd_upscalers if u.name==up),None)
+        if not scaler:
+            raise ValueError('Missing Forge upscaler: '+up)
+        image=scaler.scaler.upscale(image,size[0]/image.width,scaler.data_path)
+    if not up.lower().startswith('latent'):
+        resize={'fit':ImageOps.pad,'crop':ImageOps.fit}.get(route['resize'])
+        image=resize(image,size,method=Image.Resampling.LANCZOS) if resize else image.resize(size,Image.Resampling.LANCZOS)
+    x=torch.from_numpy(np.asarray(image,dtype=np.float32)/255).permute(2,0,1).unsqueeze(0).to(devices.device)
+    latent=processing.images_tensor_to_samples(x,processing.approximation_indexes.get(shared.opts.sd_vae_encode_method),sd)
+    if latent.shape[-2:]!=initial.shape[-2:]:
+        latent=torch.nn.functional.interpolate(latent,size=initial.shape[-2:],mode='bilinear')
+    return latent.to(initial)
+
+
+def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
+    import torch
+    from modules import processing, shared, sd_samplers, images
+    from modules.call_queue import queue_lock
+    from modules.sd_models import apply_token_merging
+    result = {}
+    start = parent['step'] if parent else 0
+
+    parts=[(route,c['cfg_scale']),*((route or {}).get('parts',[]))]
+
+    class Request(processing.StableDiffusionProcessingTxt2Img):
+        def setup_conds(self, *args, **kwargs):
+            original=self.cfg_scale
+            try:
+                if original==1:
+                    self.cfg_scale=next((cfg for _,cfg in parts if cfg!=1),original)
+                return super().setup_conds(*args, **kwargs)
+            finally:
+                self.cfg_scale=original
+
+        def sample(self, conditioning, unconditional_conditioning, **unused):
+            sd = self.sd_model
+            if not sd.is_sdxl or sd.is_inpaint:
+                raise ValueError('Select a standard SDXL checkpoint in Forge first')
+            identity = (str(sd.sd_checkpoint_info.filename), str(self.sd_model_hash),
+                        str(shared.opts.forge_additional_modules))
+            if parent and parent['identity'] != identity:
+                raise ValueError('Restore the same model and additional modules in Forge')
+            self.sampler = sd_samplers.create_sampler(self.sampler_name, sd)
+            if self.sampler.config.name != c['sampler_name']:
+                raise ValueError('Forge substituted a different sampler')
+            native = self.sampler.func
+            initial = self.rng.next()
+            sd.forge_objects = sd.forge_objects_after_applying_lora.shallow_copy()
+            apply_token_merging(sd, self.get_token_merging_ratio())
+
+            source=None
+            base=route.get('source') if route else None
+            if base and base['identity']!=identity:
+                raise ValueError('Restore the base pass model before hires fix')
+            if base and route['upscaler'].lower().startswith('latent'):
+                source=torch.nn.functional.interpolate(base['x'].to(initial),size=initial.shape[-2:],mode='bilinear')
+            elif base or (route and route['image']):
+                source=source_latent(route,c,sd,initial,processing,shared)
+            @torch.no_grad()
+            def segment(model, x, sigmas, extra_args=None, callback=None, disable=None, eta=1., s_noise=1.):
+                schedule = sigmas.detach().cpu().clone()
+                if len(schedule) != c['steps']+1:
+                    raise ValueError('Unexpected sigma schedule length')
+                rng = ForgeStream(self.rng)
+                if route:
+                    model.steps=model.total_steps=route['total']
+                    if route['total']>c['steps']:
+                        extra_args=extend_conditions(extra_args,route['total'])
+                if parent:
+                    if not torch.equal(schedule, parent['schedule']) or x.shape != parent['x'].shape:
+                        raise ValueError('Forge schedule or latent shape changed. Restore the original settings.')
+                    x = parent['x'].to(device=x.device, copy=True)
+                previous=parent
+                offset=start
+                for index,(part,cfg) in enumerate(parts):
+                    if index and pause.is_set():
+                        break
+                    extra_args=dict(extra_args or {},cond_scale=cfg)
+                    active_seed=restore_noise(rng,previous,part)
+                    def noise(a,b):
+                        sample=self.rng.next()
+                        return sample*cap if cap<1 and step.count==len(path)-1 else sample
+                    strength=part['strength'] if part else 1
+                    points=part['points'] if part else list(range(offset,stop+1))
+                    def value(pos):
+                        if pos>=c['steps']:return sigmas[-1]
+                        idx=max(0,min(c['steps'],c['steps']*(1-strength)+pos*strength))
+                        lo=int(idx)
+                        if idx==lo:return sigmas[lo]
+                        return sigmas[lo].lerp(sigmas[lo+1],idx-lo)
+                    path=torch.stack([value(pos) for pos in points])
+                    if index==0 and source is not None:
+                        x=source.to(x)+initial.to(x)*path[0]
+                    def amount(a,b):
+                        return ancestral(float(a),float(b),eta,s_noise) if c['sampler_name']=='Euler a' else 0.
+                    def reset_budget(mode,at,pos,normal):
+                        dest=max(1,pos)
+                        return budget(mode,float(at),float(value(pos)),amount(value(dest-1),value(dest)),normal)
+                    cap=1.
+                    upcoming=part and part.get('nextReset')
+                    if upcoming:
+                        cap,_=reset_budget(upcoming.get('mode','matched'),path[-1],upcoming['target'],amount(path[-2],path[-1]))
+                    if previous and part and part['reset']:
+                        _,extra=reset_budget(part['mode'],previous['sigma'],points[0],previous.get('fresh',0.))
+                        if extra:
+                            if part['autoSeed'] or part['mode']=='shared':
+                                draw=self.rng.next()
+                            else:
+                                gen=torch.Generator(device='cpu').manual_seed(part['seed'])
+                                draw=torch.randn(x.shape,generator=gen,device='cpu')
+                            x=x+draw.to(x)*extra
+                    if part and part.get('afterSeed') is not None:
+                        active_seed=part['afterSeed']
+                        rng.manual_seed(active_seed)
+                    shared.state.sampling_step=offset
+                    def report(d):callback(dict(d,i=d['i']+offset))
+                    def advance(i):progress(offset+i)
+                    def step(m,*args,**kwargs):
+                        m.step=offset+step.count
+                        step.count+=1
+                        return native(m,*args,**kwargs)
+                    step.count=0
+                    count,latent,preview=walk(step,model,x,path,0,len(path)-1,extra_args,report,
+                            noise if c['sampler_name']=='Euler a' else None,pause,advance,eta,s_noise)
+                    end=offset+count
+                    a,b=float(path[count-1]),float(path[count])
+                    result.update(noise_seed=active_seed,strength=strength,position=points[count],
+                                  fresh=amount(a,b))
+                    if count<len(path)-1 or index==len(parts)-1 or pause.is_set():
+                        break
+                    previous=dict(sigma=b,fresh=result['fresh'],noise_seed=active_seed)
+                    x,offset=latent,end
+                saved = latent.detach().cpu().contiguous().clone()
+                result.update(step=end, grid=schedule.tolist(), x=saved, schedule=schedule, rng=rng.get_state(),
+                              identity=identity, model=str(self.sd_model_name), sigma=b,
+                              digest=hashlib.sha256(saved.view(torch.uint8).numpy().tobytes()).hexdigest())
+                return latent if b==0 else preview
+
+            self.sampler.func = segment
+            try:
+                return self.sampler.sample(self, initial, conditioning, unconditional_conditioning,
+                                           image_conditioning=self.txt2img_image_conditioning(initial))
+            finally:
+                self.sampler.func = native
+
+    with (nullcontext() if forge_job else queue_lock):
+        if not forge_job:shared.state.begin(job='Timeline')
+        try:
+            with closing(Request(sd_model=shared.sd_model, **c, batch_size=1, n_iter=1,
+                                 do_not_save_samples=True, do_not_save_grid=True, enable_hr=False)) as p:
+                p.is_api = True
+                p.outpath_samples = shared.opts.outdir_txt2img_samples
+                p.outpath_grids = shared.opts.outdir_txt2img_grids
+                import time
+                started=time.perf_counter()
+                output = processing.process_images(p)
+                result['processing_ms']=round((time.perf_counter()-started)*1000,2)
+                if 'x' not in result or not output.images or shared.state.interrupted:
+                    raise RuntimeError('Forge interrupted sampling or returned no image')
+                history = parent['history'][:] if parent else []
+                history.append(dict(start=start,end=result['step'],config=c,noise_seed=result['noise_seed']))
+                image = output.images[0]
+                infotext = image.info.get('parameters') or (getattr(output,'infotexts',None) or [''])[0]
+                infotext=master_info(infotext,route)
+                data, fmt, fallback = encode_image(image,infotext,dict(model=result['model'],segments=history,digest=result['digest']),shared.opts,images.save_image_with_geninfo)
+                result['elapsed_ms']=round((time.perf_counter()-started)*1000,2)
+                print('[Timeline] job',start,'->',result['step'],'parts',len(parts),'ms',result['elapsed_ms'])
+                result.update(image=data,format=fmt,infotext=infotext)
+                if forge_job:result['processed']=output
+                if fallback is not None:
+                    result['display_png'] = fallback
+                # The pixel upscaler must see lossless base pixels, not a JPEG/WebP export.
+                if result['sigma']==0 and fmt!='png':
+                    result['source_png'] = fallback or lossless_png(image)
+        finally:
+            if not forge_job:
+                shared.state.end()
+                shared.total_tqdm.clear()
+    return result
+
+
+def decode_current(record):
+    """Full VAE decode of a copy of the saved sampler tensor."""
+    import torch
+    from PIL import Image
+    from modules import shared, devices, images
+    from modules.call_queue import queue_lock
+
+    with queue_lock, torch.inference_mode():
+        sd = shared.sd_model
+        identity = (str(sd.sd_checkpoint_info.filename), str(sd.sd_model_hash),
+                    str(shared.opts.forge_additional_modules))
+        if identity != record['identity']:
+            raise ValueError('Restore the original model and additional modules before decoding.')
+        # The native sampler returns this same tensor representation for VAE decoding.
+        latent = record['x'].detach().clone().to(devices.device)
+        rgb = sd.decode_first_stage(latent).detach().cpu().float()
+        rgb = rgb.reshape(-1, *rgb.shape[-3:])[0]
+        if not torch.isfinite(rgb).all():
+            raise ValueError('The VAE returned non-finite pixels.')
+        pixels = ((rgb + 1) * 127.5).round().clamp(0,255).to(torch.uint8).permute(1,2,0).contiguous().numpy()
+        return encode_image(Image.fromarray(pixels),record.get('infotext',''),
+            dict(model=record['model'],segments=record['history'],digest=record['digest'],
+                 step=record['step'],sigma=record['sigma'],image='decoded latent'),
+            shared.opts,images.save_image_with_geninfo)
+
+

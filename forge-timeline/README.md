@@ -8,7 +8,7 @@ Prompt opens first. Timeline is the second tab, followed by Params, Sliders, Pan
 
 Resume starts with the configured seed or continues the active generation. New rolls a seed, clears the active checkpoint strip and keeps the previous gallery until the first new preview. Reset returns to editable settings for a specific seed. Timeline → Checkpoints & branches keeps up to ten previous checkpoints, newest first. Restoring one opens a separate tab with its saved recipe and sampler state. Duplicate a tab to branch. Keep the same model and additional modules loaded.
 
-At completion, use Panels → Add steps to reintroduce noise and denoise to zero, or Hiresfix in the dock to start the configured hires pass immediately. One-tap Hiresfix targets the completed base. Render current is available in Panels. The Timeline and its passes are always expanded. The dock gallery puts the newest image at the right. Browser uses the whole workspace. The Tags button folds the prompt action chips to enlarge the editor and remembers its setting. On touch devices the focused prompt takes the available viewport until Done.
+At completion, use Panels → Add steps to reintroduce noise and denoise to zero, or Hiresfix in the dock to start the configured hires pass immediately. One-tap Hiresfix appends a pass to any completed image, including a previously upscaled result. Render current is available in Panels. The Timeline and its passes are always expanded. The dock gallery puts the newest image at the right. Browser uses the whole workspace. The Tags button folds the prompt action chips to enlarge the editor and remembers its setting. On touch devices the focused prompt takes the available viewport until Done.
 
 **Phone saving — fixed (user confirmed).** Preview and lightbox continue to use the original metadata-bearing WebP.
 
@@ -19,6 +19,38 @@ The PC groups compatible segments inside one processing job. Native schedules, C
 Run `python verify.py --grouped` on the Forge PC, then repeat with `--sampler Euler`. This spends 50 sampling steps and nine record slots per invocation. It compares the final latent of eight segmented requests with one grouped request for a 21-step schedule expanded to 25 steps. Wall timings include a polling delay. This is a Timeline comparison only. Native Forge and Mobile comparisons, actual GPU timings and device-specific gestures require live testing.
 
 The bridge reconciles workspace references when a run starts. Unreferenced managed states can release their latents while retaining up to 96 image-only records separately in RAM. Active and archived states share the 96 latent slots. Closed tabs also retain references until removed. Browser storage limits still apply. Restarting Forge clears both caches.
+
+## Portable multi-Hiresfix recipes
+
+Timeline writes numbered instructions into the master positive prompt automatically
+when Hiresfix is enabled, a pass is appended, or its parameters change:
+
+```
+<hr1fix:1.5:0.25:24:5:upscaler=Latent>
+<hr2fix:1.2:0.2:15:6:upscaler=Latent>
+<hr2reset:0.4:0.2> <hr2seed:12345:0.5> <hr2cfg:6,0.5:4>
+```
+
+The four positional arguments are upscale, denoising strength, steps and CFG.
+Optional `upscaler=` (URL-encoded name) and `seed=` carry per-pass settings.
+Unnumbered `hrreset`, `hrseed` and `hrcfg` remain aliases for pass 1. Reset
+tags also accept `:steps=5` (custom recovery count) and `:seed=123`
+(explicit reset noise). Existing native first-hires metadata is synchronized
+rather than required to define later passes. Paste numbered tags into the
+positive prompt and leave the editor to apply them, or import standard metadata.
+Use Params / Timeline to disable or remove a pass; completed passes are not
+intended to be edited retrospectively.
+
+Image exports retain standard Forge parameters and literal tags for the pass
+prefix that produced the image. A base render excludes future hires passes;
+each completed hires image includes the passes through itself. The alternate
+[standalone Forge Neo extension](../extensions/forge-multi-hiresfix)
+consumes the same tags without Timeline or its companion. It uses the same
+sampler code and is limited to one SDXL txt2img image at a time, Euler/Euler a.
+Model, RNG source and global Forge settings must match. Arbitrary interactive
+prompt edits/CFG overrides, custom plugins, exact branch ancestry, img2img
+source assets and partial images are not yet fully portable; imported metadata
+cannot restore a saved latent. Actual GPU equivalence is not yet verified.
 
 ## Install
 

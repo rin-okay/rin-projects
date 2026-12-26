@@ -22,6 +22,7 @@ Steps: 34, Sampler: Euler a, Schedule type: Automatic, CFG scale: 6, Seed: 26771
 const script=fs.readFileSync('app.js','utf8')
 vm.runInThisContext(script,{filename:'app.js'})
 global.testSample=sample;
+global.compileStandalone=data=>JSON.parse(require('child_process').execFileSync(process.env.PYTHON||'python',['-c','import sys,json;sys.path.insert(0,"../extensions/forge-multi-hiresfix");from multi_hires_core import compile_recipe; print(json.dumps(compile_recipe(**json.load(sys.stdin))))'],{input:JSON.stringify(data),encoding:'utf8'}));
 global.simulatePlan=data=>JSON.parse(require('child_process').execFileSync(process.env.PYTHON||'python',['tests/plan_fixture.py'],{input:JSON.stringify(data),encoding:'utf8'}));
 vm.runInThisContext(`
 let records=[],jobs=[],job={},grouped=false
@@ -199,7 +200,7 @@ function testWorkflow(text=testSample){
  const priorRecord=config._live.id
  stages[0].nodes.push({id:uid(),type:'noise',at:21,clock:'scheduler',mode:'exact',target:'16',recovery:'custom',added:5})
  recompileFuture()
- if(!paused||total!==oldStep+5||plan[cursor].type!=='noise')throw Error('Append steps')
+ if(!paused||total!==oldStep+5||plan[cursor].type!=='noise'||!masterText('positive').includes(':steps=5>'))throw Error('Append steps and portable reset tag')
  await run()
  if(jobs.at(-1).parent!==priorRecord||activeStep!==oldStep+5||!tabCheckpoints().length)throw Error('Extended generation')
  const completed=config._live.id
@@ -269,6 +270,26 @@ function testWorkflow(text=testSample){
  setAppView('img2img')
  if(appView!=='params'||$('#img2imgView').hidden||!$('#img2imgView').open)throw Error('Img2img shortcut must expand settings')
  console.log('Gallery ordering, always-expanded timeline, collapsible prompt buttons and img2img navigation passed')
+ // Portable numbered tags compile in Timeline and the standalone Forge extension.
+ const portable='forest <lora:test:0> <reset:0.4:0.2> <cfg:6,0.5:5> <hr1fix:1.5:0.25:24:5:upscaler=Latent> <hr2fix:1.2:0.2:10:4:upscaler=Latent> <hr2reset:0.4:0.2> <hr2seed:23:0.5> <hr2cfg:7,0.5:1>'
+ importMeta(portable+'\\nNegative prompt: blur\\nSteps: 21, Sampler: Euler a, Schedule type: Automatic, CFG scale: 6.5, Seed: 123, Size: 736x432')
+ if(stages.length!==3||stages[2].nodes.filter(n=>n.type==='noise'||n.type==='seed').length!==2||!activeCfgTag(2))throw Error('Numbered pass import')
+ const portableManifest=await buildWorkflow()
+ const pure=compileStandalone({base:{steps:21,cfg_scale:6.5,seed:123,width:736,height:432,sampler_name:'Euler a',scheduler:'Automatic'},prompt:masterText('positive'),negative:'blur'})
+ const stepsOf=segments=>segments.flatMap(s=>s.route.points.slice(1).map((b,i)=>[s.route.points[i],b,s.config.cfg_scale,s.config.width,s.config.height,s.config.seed,...(i===0?[!!s.route.reset,s.route.reseed??null,s.route.afterSeed??null]:[false,null,null])]))
+ for(let [i,p] of pure.entries()){
+  const js=portableManifest.ops.filter(o=>o.type==='segment'&&o.config.width===p[0].width)
+  if(JSON.stringify(stepsOf(js))!==JSON.stringify(stepsOf(p[1])))throw Error('Portable sampler route mismatch at pass '+i+' '+JSON.stringify([stepsOf(js),stepsOf(p[1])]))
+ }
+ const previous=metadata(currentMetadata(1))
+ if(previous.pos.includes('<hr2')||!previous.pos.includes('<hr1fix:'))throw Error('Earlier image metadata includes future pass')
+ await run()
+ if(activeStage!==2||!gallery[0].spec.metadata.includes('<hr2fix:')||gallery[1].spec.metadata.includes('<hr2fix:'))throw Error('Pass-specific gallery metadata')
+ const taggedMeta=gallery[0].spec.metadata
+ importMeta(taggedMeta)
+ if(stages.length!==3||stages[2].steps!==10||stages[2].nodes.filter(n=>n.type==='seed'||n.type==='noise').length!==2)throw Error('Metadata round trip')
+ console.log('Portable tag import, standalone schedule parity, completed-image metadata round-trip passed')
+
 
 })().catch(e=>{console.error(e);process.exitCode=1})
 `)

@@ -1,0 +1,27 @@
+{
+  "bind": "192.168.1.20",
+  "port": 7869,
+  "allowed_clients": [
+    "192.168.1.0/24"
+  ],
+  "roots": {
+    "forge": "C:\\Forge",
+    "mobile": "C:\\Mobile"
+  },
+  "services": {
+    "forge": {
+      "cwd": "C:\\Forge",
+      "port": 7860,
+      "autostart": false,
+      "command": "C:\\Windows\\System32\\cmd.exe /d /s /c \"webui.bat --skip-prepare-environment --skip-install --skip-version-check --api --port 7860\"",
+      "env": {}
+    },
+    "mobile": {
+      "cwd": "C:\\Mobile",
+      "port": 7862,
+      "autostart": false,
+      "command": "C:\\Windows\\System32\\cmd.exe /d /s /c \"run-mobile.bat\"",
+      "env": {}
+    }
+  }
+}

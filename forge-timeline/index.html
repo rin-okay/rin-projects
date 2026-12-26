@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Forge · Timeline</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
+<body><main>
+<header><strong>Timeline</strong><span id="connection">Connecting…</span></header>
+<section><div class="row"><b>Prompt</b><button id="negative">Negative</button></div>
+<textarea id="prompt" aria-label="Prompt">a cucumber in a glass terrarium, sunlight through the leaves, botanical illustration</textarea>
+<textarea id="negative_prompt" aria-label="Negative prompt" hidden>blurry, text, watermark</textarea>
+<div class="row"><label for="cfg_scale">CFG</label><input id="cfg_scale" type="range" value="6" min="1" max="25" step=".1"><output id="scale">6</output></div></section>
+<details open><summary>Generation settings</summary>
+<div class="grid">
+<label>Sampler<select id="sampler_name"><option>Euler a</option><option>Euler</option></select></label>
+<label>Schedule<select id="scheduler"><option>Automatic</option><option>Karras</option></select></label>
+<label>Width<input id="width" type="number" min="256" max="1536" step="8" value="864"></label>
+<label>Height<input id="height" type="number" min="256" max="1536" step="8" value="488"></label>
+<label>Steps<input id="steps" type="number" min="2" max="100" value="30"></label>
+<label>Seed<input id="seed" type="number" value="2677143280" min="0" max="4294967295"></label>
+</div></details>
+<section><div class="row"><b>Base pass</b><span id="model">SDXL · txt2img</span></div>
+<div class="row"><label for="stop">Pause after</label><input type="range" id="stop" min="1" max="30" value="15"><output id="at"></output></div>
+<div id="events"></div></section>
+<details id="proof"><summary>Compare final latents</summary><div id="results"></div></details>
+</main>
+<footer>
+<div class="row"><b>Branches</b><button id="fresh">＋ New run</button></div>
+<nav id="branches"></nav>
+<div class="bottom"><div id="frame"><span id="empty">Preview at pause</span><img id="image" alt="Generated preview" hidden></div>
+<div class="controls"><span id="position">0 / 30</span><progress id="progress" max="30" value="0"></progress>
+<button id="save" disabled>Save PNG</button><button id="remove" disabled>Delete</button>
+<button id="run" disabled>Generate</button></div></div><div role="status" id="status">Waiting for Forge</div>
+</footer></body></html>

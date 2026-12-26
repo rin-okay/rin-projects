@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Forge · LAN Controller</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
+<body><main><div id="workspace"><div id="services" class="services"></div>
+<div class="toolbar"><button type="button" id="restartController" class="danger" disabled>Restart Controller</button><span id="restartStatus" role="status" aria-live="polite"></span></div>
+<nav><button data-view="files" class="selected">Files</button><button data-view="logs">Logs</button><button data-view="backups">Backups</button><button data-view="config">Configuration</button></nav>
+<section id="files" class="panel view"><div class="toolbar"><label>Folder<select id="root"></select></label><button id="up">Parent</button><button id="reload">Refresh</button><button id="mkdir">New folder</button><label class="upload">Upload files<input type="file" id="upload" multiple hidden></label><label class="upload">Upload ZIP<input type="file" id="zipUpload" accept=".zip,application/zip" hidden></label><label><input type="checkbox" id="overwrite">Overwrite</label><label><input type="checkbox" id="stripTop">Remove ZIP's outer folder</label></div><div id="breadcrumb"></div><div id="zipPlan" hidden><div id="zipSummary"></div><pre id="zipEntries"></pre><button id="applyZip" class="primary">Extract</button><button id="cancelZip">Cancel</button></div><div id="listing"></div></section>
+<section id="logs" class="panel view" hidden><div class="toolbar"><select id="logName"><option>forge</option><option>mobile</option><option>timeline</option><option>audit</option><option>controller</option><option>restart</option></select><label><input id="follow" type="checkbox" checked> Refresh every 3 seconds</label><button id="refreshLogs">Refresh</button></div><pre id="logText">No log output yet.</pre></section>
+<section id="backups" class="panel view" hidden><button id="refreshBackups">Refresh history</button><div id="backupList"></div></section>
+<section id="config" class="panel view" hidden><p>Edit config.json on the host. Restart the controller to apply changes.</p><pre id="configText"></pre></section>
+
+</div><div id="notice" role="status" hidden></div></main></body></html>

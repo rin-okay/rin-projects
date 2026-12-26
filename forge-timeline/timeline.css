@@ -565,3 +565,24 @@ body.browser-active .shell{max-width:none;width:100%;height:100%;min-height:0;pa
 .config .metadata-action{padding:3px 6px}
 .config .metadata-action button{min-height:30px;padding:3px 8px;font-size:12px}
 
+
+/* Six workspace pages share one editor and generation dock. */
+.editor-pane [hidden]{display:none!important}
+.app-tabs{padding-inline:max(4px,env(safe-area-inset-left)) max(4px,env(safe-area-inset-right))}
+.app-tabs-inner{gap:2px}
+.app-tabs-inner button{padding:4px 1px;font-size:clamp(10px,3.1vw,14px);min-height:36px}
+.app-tabs-inner #appTimeline,.app-tabs-inner #appBrowser{flex:1.14}
+#timelineTools{display:flex;justify-content:flex-end;gap:6px;margin-top:5px}
+#timelineTools button{font-size:13px;min-height:32px}
+#seedDisplay{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+#promptDeck{margin:0}
+#masterPrompt{min-height:100px;font-size:16px;overflow:auto}
+#keyboardDone{display:none}
+body.prompt-editing{position:fixed;top:var(--viewport-top);left:var(--viewport-left);width:var(--viewport-w)}
+body.prompt-editing .generation-dock{display:none!important}
+body.prompt-editing #keyboardDone{display:block}
+body.prompt-editing .editor-scroll{padding-bottom:env(safe-area-inset-bottom)}
+#newBtn{background:#244637;color:#bcf2d5;border-color:#477f67;font-weight:700}
+#hiresNow:enabled{color:var(--accent);border-color:#75638f}
+.generation-dock .dock-action-pair #runBtn,.generation-dock .dock-action-pair #newBtn{height:100%;font-size:14px}
+.dock-actions .dock-action-pair:last-child{grid-template-columns:1fr 1fr}

@@ -8,7 +8,7 @@ records=data['records']
 jobs=data['jobs']
 def bridge(d=None):
     if d is None:
-        return dict(records=records,protocol=2,seed_nodes=True)
+        return dict(records=records,protocol=2,seed_nodes=True,grouped=data.get("grouped",False))
     if d['action']=='delete':
         records[:]=[r for r in records if r['id']!=d['id']]
         return {}
@@ -22,10 +22,16 @@ def bridge(d=None):
     assert all(a<b for a,b in zip(points,points[1:]))
     if parent and not route['reset']:
         assert parent['position']==points[0]
+    length=len(points)-1
+    for item in route.get('continuations',[]):
+        part=item['route']
+        assert part.get('reset') or part['points'][0]==points[-1]
+        points=part['points']
+        length+=len(points)-1
     uid='r'+str(len(jobs))
     jobs.append(d)
     c=d['config']
-    records.append(dict(id=uid,step=(parent['step'] if parent else 0)+len(points)-1,
+    records.append(dict(id=uid,step=(parent['step'] if parent else 0)+length,
         sigma=c['steps']-points[-1],position=points[-1],grid=list(range(c['steps'],-1,-1)),
         model='test',format='webp',width=c['width'],height=c['height']))
     return dict(id=uid)

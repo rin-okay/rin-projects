@@ -24,7 +24,7 @@ vm.runInThisContext(script,{filename:'app.js'})
 global.testSample=sample;
 global.simulatePlan=data=>JSON.parse(require('child_process').execFileSync(process.env.PYTHON||'python',['tests/plan_fixture.py'],{input:JSON.stringify(data),encoding:'utf8'}));
 vm.runInThisContext(`
-let records=[],jobs=[],job={}
+let records=[],jobs=[],job={},grouped=false
 apiLive=async d=>{
  if(!d)return {records,job,seed_nodes:true,latent_decode:true}
  if(d.action==='decode'){records.find(r=>r.id===d.id).decoded=true;return {state:'complete',id:d.id,format:'jpeg'}}
@@ -33,7 +33,7 @@ apiLive=async d=>{
 let simulation
 workflowRequest=async request=>{
  if(request.action==='start'){
-  simulation=simulatePlan({request,jobs,records})
+  simulation=simulatePlan({request,jobs,records,grouped})
   jobs=simulation.jobs;records=simulation.records
   return {id:request.id}
  }
@@ -172,5 +172,37 @@ function testWorkflow(text=testSample){
  document.visibilityState='visible';await syncRemote()
  if(activeStep!==total||running||paused||jobs.length!==completedJobs||!gallery.some(g=>g.spec.record===config._live.id))throw Error('Reload after completed hires')
  console.log('Disconnected run, reload, idempotent checkpoints and gallery recovery passed')
+
+ grouped=true
+ importMeta(original+'\\nNegative prompt: [fog::0.3]\\nSteps: 21, Sampler: Euler a, CFG scale: 1, Seed: 123, Size: 736x432')
+ const baselineJobs=jobs.length
+ await run()
+ if(jobs.length!==baselineJobs+1||activeStep!==25||cursor!==plan.length)throw Error('Grouped reset pass')
+ const firstGeneration=config.generationId
+ const checkpoint=saveCheckpoint('Final')
+ const oldGallery=gallery.length
+ document.visibilityState='hidden'
+ await startNew()
+ if(tabCheckpoints().length||archive[0].id!==checkpoint.id||gallery.length!==oldGallery||config.generationId===firstGeneration)throw Error('New generation')
+ document.visibilityState='visible'
+ await syncRemote()
+ if(gallery.length!==1||gallery[0].spec.record!==config._live.id)throw Error('Gallery rollover')
+ restoreArchived(checkpoint)
+ if(config.seed!=='123'||config._live.id!==checkpoint.state.config._live.id)throw Error('Archive restore')
+ const oldStep=activeStep
+ const priorRecord=config._live.id
+ stages[0].nodes.push({id:uid(),type:'noise',at:21,clock:'scheduler',mode:'exact',target:'16',recovery:'custom',added:5})
+ recompileFuture()
+ if(!paused||total!==oldStep+5||plan[cursor].type!=='noise')throw Error('Append steps')
+ await run()
+ if(jobs.at(-1).parent!==priorRecord||activeStep!==oldStep+5||!tabCheckpoints().length)throw Error('Extended generation')
+ const completed=config._live.id
+ const beforeHires=jobs.length
+ await hiresNow()
+ if(jobs.length!==beforeHires+1||jobs.at(-1).route.sourceId!==completed||activeStage!==1)throw Error('One tap hires')
+ for(let i=0;i<12;i++)saveCheckpoint('item '+i)
+ archiveCurrent()
+ if(archive.length!==10||archive[0].name!=='item 11')throw Error('FIFO archive')
+ console.log('Grouped pass, New, gallery, archived state and one-tap hires passed')
 })().catch(e=>{console.error(e);process.exitCode=1})
 `)

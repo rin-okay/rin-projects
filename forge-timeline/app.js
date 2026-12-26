@@ -80,6 +80,29 @@ let gallery=[], gallerySelected=null;
 try{gallery=JSON.parse(localStorage.getItem('timeline-gallery-v1')||'[]').filter(g=>g.spec?.record&&g.src).slice(0,96)}catch{gallery=[]}
 function storeGallery(){try{localStorage.setItem('timeline-gallery-v1',JSON.stringify(gallery))}catch{}}
 let dockMode='shortcuts';try{let savedMode=localStorage.getItem('forge-dock-mode');if(['shortcuts','checkpoints','tabs'].includes(savedMode))dockMode=savedMode}catch{};let dockMenuAnchor=null;
+let archive=[], workspaceKey=uid()+uid()
+function archiveCurrent(){
+ const old=tabCheckpoints()
+ archive=[...old,...archive].sort((a,b)=>b.created-a.created).slice(0,10)
+ checkpoints=checkpoints.filter(c=>c.ownerTabId!==branchID)
+ const tab=workspaceTabs.find(t=>t.id===branchID)
+ if(tab)tab.checkpointId=null
+}
+function protectedRecords(){
+ const states=[...workspaceTabs.filter(t=>t.id!==branchID),...checkpoints,...archive,...branches].map(x=>x.state)
+ return [...new Set([config,...states.map(s=>s?.config)].flatMap(c=>[c?._live?.id,c?._baseImage]).filter(Boolean))]
+}
+function restoreArchived(item){
+ if(liveLock||!item)return
+ const snap=copyState(item.state)
+ freezeCurrent()
+ const id=uid(),name=nextTabName('Seed '+snap.config.seed)
+ snap.branchID=id;snap.branchName=name
+ const cp={...copyState(item),id:uid(),ownerTabId:id,state:copyState(snap)}
+ checkpoints.unshift(cp)
+ const tab={id,name,state:snap,checkpointId:cp.id}
+ workspaceTabs.push(tab);loadTabState(tab,{skipPause:true})
+}
 let checkpoints=[], branches=[], branchName='Original', branchID=uid(), latentKey=0, lastNoiseSeed=null, previewSpec=null, workspaceTabs=[], saveTimer=null, workspaceReady=false;
 const CP_STORAGE='forge-timeline-checkpoints-v1';
 function copyState(x){return JSON.parse(JSON.stringify(x))}
@@ -105,8 +128,8 @@ function migrateCheckpointOwners(activeId){
   let clone=copyState(original);clone.id=uid();clone.ownerTabId=tab.id;clone.state.branchID=tab.id;clone.state.branchName=tab.name;checkpoints.push(clone);tab.checkpointId=clone.id;
  }
 }
-function loadSaves(){try{let x=JSON.parse(localStorage.getItem(CP_STORAGE)||'{}');checkpoints=Array.isArray(x.checkpoints)?x.checkpoints:[];branches=Array.isArray(x.branches)?x.branches:[];workspaceTabs=Array.isArray(x.tabs)?x.tabs.filter(t=>t.id&&t.state?.config&&t.state?.stages?.length):[];migrateCheckpointOwners(x.activeTab);return x.activeTab}catch{return null}}
-function persistSaves(){try{if(workspaceReady)syncActiveTab();localStorage.setItem(CP_STORAGE,JSON.stringify({checkpoints,branches,tabs:workspaceTabs,activeTab:branchID}));$('#cpNotice').textContent='Tabs are saved here. Checkpoints expire when Forge restarts.'}catch(e){$('#cpNotice').textContent='Local storage unavailable or full. Saves are available until you close this page.'}}
+function loadSaves(){try{let x=JSON.parse(localStorage.getItem(CP_STORAGE)||'{}');workspaceKey=x.workspaceKey||workspaceKey;archive=Array.isArray(x.archive)?x.archive.slice(0,10):[];checkpoints=Array.isArray(x.checkpoints)?x.checkpoints:[];branches=Array.isArray(x.branches)?x.branches:[];workspaceTabs=Array.isArray(x.tabs)?x.tabs.filter(t=>t.id&&t.state?.config&&t.state?.stages?.length):[];migrateCheckpointOwners(x.activeTab);return x.activeTab}catch{return null}}
+function persistSaves(){try{if(workspaceReady)syncActiveTab();localStorage.setItem(CP_STORAGE,JSON.stringify({archive,workspaceKey,checkpoints,branches,tabs:workspaceTabs,activeTab:branchID}));$('#cpNotice').textContent='Tabs are saved here. Checkpoints expire when Forge restarts.'}catch(e){$('#cpNotice').textContent='Local storage unavailable or full. Saves are available until you close this page.'}}
 function takeSnapshot(){let e=stateAt();return copyState({config,stages,packages,raw,imported,cursor,activeStep,activeStage,doneEvents:[...doneEvents],overrides,liveCfg,latentKey,lastNoiseSeed,previewSpec,paused:paused||running,branchName,branchID,position:config._live?.position??e.p??0,sigma:config._live?.sigma??e.to,width:e.width,height:e.height,local:e.local??0,total})}
 function saveCheckpoint(name,nodeId=null){if(!config._live){failLive(Error("Run to a step before saving a checkpoint."));return}
  ensureCurrentPreview();let snap=takeSnapshot(),cp={id:uid(),ownerTabId:branchID,name:name||'Checkpoint '+snap.activeStep,nodeId,created:Date.now(),state:snap};
@@ -202,8 +225,9 @@ function restoreSnapshot(entry,isBranch=false,fromStrip=false){
  }
  if(!fromStrip)$('.checkpoints').open=true
 }
-function renderSaves(){let c=$('#checkpointList'),b=$('#branchList'),own=tabCheckpoints();if(!c||!b)return;$('#branchName').textContent=branchName;$('#cpCount').textContent=own.length+' saved · '+branches.length+' archived';const row=(item,kind)=>{let q=item.state;return '<div class="checkpointrow"><div class="cptext">'+esc(item.name)+'<small>Step '+q.activeStep+'/'+q.total+' · p'+Math.round(q.position)+' · σ '+Number(q.sigma).toFixed(2)+' · '+q.width+'×'+q.height+'</small></div><button data-restore="'+kind+':'+item.id+'" '+(running?'disabled':'')+'>'+(kind==='cp'?'Restore':'Open branch')+'</button>'+(kind==='branch'?'<button class="ghost cpdelete" data-cp-delete="'+kind+':'+item.id+'" aria-label="Remove '+esc(item.name)+'" '+(running?'disabled':'')+'>×</button>':'')+'</div>'};c.innerHTML=own.length?own.map(x=>row(x,'cp')).join(''):'<p class="cpempty">No checkpoints yet. Save while paused or add a checkpoint node.</p>';$('#lastCheckpointBtn').disabled=running||!own.length;$('#lastCheckpointBtn').title=own.length?'Restore '+own[0].name+' (step '+own[0].state.activeStep+') in this tab.':'No saved checkpoints in this tab.';b.innerHTML=branches.length?'<div class="branchbar">Closed tabs / previous branch states</div>'+branches.map(x=>row(x,'branch')).join(''):'';
- c.parentElement.querySelectorAll('[data-restore]').forEach(el=>el.onclick=()=>{let [kind,id]=el.dataset.restore.split(':'),item=(kind==='cp'?own:branches).find(x=>x.id===id);if(item)restoreSnapshot(item,kind==='branch')});c.parentElement.querySelectorAll('[data-cp-delete]').forEach(el=>el.onclick=()=>{let [kind,id]=el.dataset.cpDelete.split(':');if(kind==='cp'){deleteCheckpointDialog(id);return}let item=branches.find(x=>x.id===id);if(!item)return;dialog('<div class="sectionhead"><h2>Delete archived tab?</h2><button id="cancel">Cancel</button></div><p>'+esc(item.name)+'</p><p class="muted">This permanently removes the archived state.</p><div class="actions"><button id="confirmArchiveDelete" class="danger">Delete archive</button></div>',{confirmation:true});$('#confirmArchiveDelete').onclick=()=>{$('#dialog').close();branches=branches.filter(x=>x.id!==id);persistSaves();renderSaves()}});renderDockCheckpoints();updateDockControls()}
+function renderSaves(){let c=$('#checkpointList'),b=$('#branchList'),own=tabCheckpoints();if(!c||!b)return;$('#branchName').textContent=branchName;$('#cpCount').textContent=own.length+' active · '+archive.length+'/10 archived';const row=(item,kind)=>{let q=item.state;return '<div class="checkpointrow"><div class="cptext">'+esc(item.name)+'<small>Step '+q.activeStep+'/'+q.total+' · p'+Math.round(q.position)+' · σ '+Number(q.sigma).toFixed(2)+' · '+q.width+'×'+q.height+'</small></div><button data-restore="'+kind+':'+item.id+'" '+(running?'disabled':'')+'>'+(kind==='branch'?'Open branch':'Restore')+'</button>'+(kind==='branch'?'<button class="ghost cpdelete" data-cp-delete="'+kind+':'+item.id+'" aria-label="Remove '+esc(item.name)+'" '+(running?'disabled':'')+'>×</button>':'')+'</div>'};c.innerHTML=own.length?own.map(x=>row(x,'cp')).join(''):'<p class="cpempty">No checkpoints yet. Save while paused or add a checkpoint node.</p>';$('#lastCheckpointBtn').disabled=running||!own.length;$('#lastCheckpointBtn').title=own.length?'Restore '+own[0].name+' (step '+own[0].state.activeStep+') in this tab.':'No saved checkpoints in this tab.';b.innerHTML=branches.length?'<div class="branchbar">Closed tabs / previous branch states</div>'+branches.map(x=>row(x,'branch')).join(''):'';
+ if(archive.length)b.insertAdjacentHTML('afterbegin','<div class="branchbar">Previous checkpoints</div>'+archive.map(x=>row({...x,name:x.name+' · Seed '+x.state.config.seed},'archive')).join(''))
+ c.parentElement.querySelectorAll('[data-restore]').forEach(el=>el.onclick=()=>{let [kind,id]=el.dataset.restore.split(':'),item=(kind==='cp'?own:kind==='archive'?archive:branches).find(x=>x.id===id);if(kind==='archive')return restoreArchived(item);if(item)restoreSnapshot(item,kind==='branch')});c.parentElement.querySelectorAll('[data-cp-delete]').forEach(el=>el.onclick=()=>{let [kind,id]=el.dataset.cpDelete.split(':');if(kind==='archive'){archive=archive.filter(x=>x.id!==id);persistSaves();renderSaves();return}if(kind==='cp'){deleteCheckpointDialog(id);return}let item=branches.find(x=>x.id===id);if(!item)return;dialog('<div class="sectionhead"><h2>Delete archived tab?</h2><button id="cancel">Cancel</button></div><p>'+esc(item.name)+'</p><p class="muted">This permanently removes the archived state.</p><div class="actions"><button id="confirmArchiveDelete" class="danger">Delete archive</button></div>',{confirmation:true});$('#confirmArchiveDelete').onclick=()=>{$('#dialog').close();branches=branches.filter(x=>x.id!==id);checkpoints=checkpoints.filter(c=>c.ownerTabId!==item.state.branchID);persistSaves();renderSaves()}});renderDockCheckpoints();updateDockControls()}
 function checkpointDialog(){if(running)return;dialog('<div class="sectionhead"><h2>Save checkpoint</h2><button id="cancel" class="ghost">Close</button></div><label class="label">Name</label><input id="cpTitle" value="Checkpoint '+activeStep+'"><p class="info">Stores the current latent state, sigma, prompt packages, noise seed and timeline. Restoring returns this tab to the saved state. Duplicate the tab first to preserve an alternate future.</p><div class="actions"><button id="save" class="primary">Save checkpoint</button></div>');$('#save').onclick=()=>{saveCheckpoint($('#cpTitle').value.trim());$('#dialog').close();$('.checkpoints').open=true}}
 function injectionSeed(e,source=config){let value=e.node?.noiseSeed;if(value!==undefined&&value!==''&&value!=='auto')return Number(value)>>>0;return ((source._noiseSeed??(Number(source.seed)||123))^Math.imul(e.global+1,2654435761)^Math.imul(e.stage+1,1013904223))>>>0}
 function applyInjection(e){if(e.to<=e.from)return;lastNoiseSeed=injectionSeed(e);latentKey=(Math.imul(latentKey^lastNoiseSeed,1664525)+1013904223)>>>0}
@@ -343,7 +367,7 @@ function metadata(s){let match=s.match(/(?:^|\n)Steps:\s*/i);if(!match)throw Err
 const number=(v,d)=>Number.isFinite(Number(v))&&v!==''&&v!=null?Number(v):d;
 function stage(label,n,cfg,strength=1,scale=1){return {id:uid(),label,steps:clamp(Math.round(n),1,300),cfg,strength,scale,nodes:[]}}
 function posOf(v,n){let f=Number(v);if(!Number.isFinite(f))return 0;return clamp(Math.round(String(v).includes('.')&&f<=1?f*n:f),0,n)}
-function importMeta(s){if(liveLock)return;let {pos,negative,fields:f}=metadata(s);raw=s;imported=f;packages=[];let sz=(f.Size||'864x488').split('x').map(Number);config={steps:number(f.Steps,30),sampler:f.Sampler||'Euler a',scheduler:f['Schedule type']||'Automatic',cfg:number(f['CFG scale'],6),seed:f.Seed||'-1',width:sz[0]||864,height:sz[1]||488,model:f.Model||'',rng:f.RNG||'CPU'};
+function importMeta(s){if(liveLock)return;let {pos,negative,fields:f}=metadata(s);if(workspaceReady)archiveCurrent();raw=s;imported=f;packages=[];let sz=(f.Size||'864x488').split('x').map(Number);config={generationId:uid()+uid(),steps:number(f.Steps,30),sampler:f.Sampler||'Euler a',scheduler:f['Schedule type']||'Automatic',cfg:number(f['CFG scale'],6),seed:f.Seed||'-1',width:sz[0]||864,height:sz[1]||488,model:f.Model||'',rng:f.RNG||'CPU'};
 let hasHires=!!(f['Hires upscale']||f['Hires steps']),imgStrength=f['Img2img denoising strength']??(!hasHires?f['Denoising strength']:null);
 let isImg2img=imgStrength!=null&&imgStrength!==''&&Number.isFinite(Number(imgStrength));
 let base=stage('Base pass',config.steps,config.cfg,isImg2img?clamp(Number(imgStrength),.01,1):1);base.img2img=isImg2img;stages=[base];importMasters({pos,negative,fields:f});rebuildPackages();
@@ -849,7 +873,7 @@ function cfgTagDialog(t,part=0){tagTextDialog(t,'CFG schedule',v=>{let q=cfgSour
   document.querySelectorAll('[data-cfg-value],[data-cfg-end]').forEach(el=>el.onchange=()=>{let vals=[...document.querySelectorAll('[data-cfg-value]')],ends=[...document.querySelectorAll('[data-cfg-end]')];$('#pText').value='<'+q.kind+':'+vals.map((v,i)=>v.value+(ends[i].value.trim()?','+ends[i].value.trim():'')).join(':')+'>'});}
  $('#pText').oninput=render;render();
 }
-function canEditHires(){return !running&&activeStage===0&&!(cursor>=plan.length&&plan.length&&activeStep>0)}
+function canEditHires(){return !running&&activeStage===0}
 function hiresDraft(){
  if(stages.length>1)return stages[1];
  if(!config.disabledHires?.length){let hs=stage('Hiresfix',24,5,.25,1.5);hs.upscaler='Latent';config.disabledHires=[hs]}
@@ -873,19 +897,35 @@ function setHiresEnabled(enabled){
  recompileFuture();scheduleWorkspaceSave();return true;
 }
 const uiSettingsKey='forge-timeline-ui-settings-v1';
-let uiSettings={confirmCheckpoint:false,confirmTab:false,pauseBeforeHires:false};try{let x=JSON.parse(localStorage.getItem(uiSettingsKey)||'{}');uiSettings.confirmCheckpoint=x?.confirmCheckpoint===true;uiSettings.confirmTab=x?.confirmTab===true;uiSettings.pauseBeforeHires=x?.pauseBeforeHires===true}catch{}
-function renderUiSettings(){refreshMemory().catch(failLive);$('#confirmCheckpointOption').checked=uiSettings.confirmCheckpoint;$('#confirmTabOption').checked=uiSettings.confirmTab;$('#pauseBeforeHiresOption').checked=uiSettings.pauseBeforeHires}
-for(let [id,key] of [['confirmCheckpointOption','confirmCheckpoint'],['confirmTabOption','confirmTab'],['pauseBeforeHiresOption','pauseBeforeHires']])$('#'+id).onchange=e=>{uiSettings[key]=e.target.checked;try{localStorage.setItem(uiSettingsKey,JSON.stringify(uiSettings))}catch{}};
-let appView='generate',appScroll={generate:0,img2img:0,viewer:0,settings:0};
+let uiSettings={confirmCheckpoint:false,confirmTab:false,pauseBeforeHires:false};try{let x=JSON.parse(localStorage.getItem(uiSettingsKey)||'{}');uiSettings.segmented=x?.segmented===true;uiSettings.confirmCheckpoint=x?.confirmCheckpoint===true;uiSettings.confirmTab=x?.confirmTab===true;uiSettings.pauseBeforeHires=x?.pauseBeforeHires===true}catch{}
+function renderUiSettings(){$("#segmentedOption").checked=!!uiSettings.segmented;refreshMemory().catch(failLive);$('#confirmCheckpointOption').checked=uiSettings.confirmCheckpoint;$('#confirmTabOption').checked=uiSettings.confirmTab;$('#pauseBeforeHiresOption').checked=uiSettings.pauseBeforeHires}
+for(let [id,key] of [['confirmCheckpointOption','confirmCheckpoint'],['confirmTabOption','confirmTab'],['pauseBeforeHiresOption','pauseBeforeHires'],['segmentedOption','segmented']])$('#'+id).onchange=e=>{uiSettings[key]=e.target.checked;try{localStorage.setItem(uiSettingsKey,JSON.stringify(uiSettings))}catch{}};
+const pages={generate:'Generate',timeline:'Timeline',params:'Params',sliders:'Sliders',settings:'Settings',viewer:'Viewer'}
+let appView='generate',appScroll={}
 function setAppView(view){
- if(!['generate','img2img','viewer','settings'].includes(view))return;
- let box=$('#editorScroll');if(appView!==view){appScroll[appView]=box.scrollTop;appView=view}
- $('#generationView').hidden=view!=='generate';$('#img2imgView').hidden=view!=='img2img';$('#settingsView').hidden=view!=='settings';$('#viewerView').hidden=view!=='viewer';
- $('#appGenerate').classList.toggle('active',view==='generate');$('.app-imgtab').classList.toggle('active',view==='img2img');$('#appSettings').classList.toggle('active',view==='settings');$('#appViewer').classList.toggle('active',view==='viewer');
- for(let [id,v] of [['appGenerate','generate'],['appImg2img','img2img'],['appViewer','viewer'],['appSettings','settings']]){let b=$('#'+id);if(v===view)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')}
- document.body.classList.toggle('browser-active',view==='viewer');
- box.scrollTop=appScroll[view]||0;
- if(view==='img2img')renderImg2imgSettings();if(view==='settings')renderUiSettings();if(view==='viewer')renderViewer();
+ const source=view==='img2img'
+ if(source)view='params'
+ if(!Object.hasOwn(pages,view))return
+ const box=$('#editorScroll')
+ if(appView!==view){appScroll[appView]=box.scrollTop;appView=view}
+ $('#generationView').hidden=['settings','viewer'].includes(view)
+ for(const [selector,page] of Object.entries({'#promptDeck':'generate','#timelineTools':'timeline','#timelinePanel':'timeline','.checkpoints':'timeline','.config':'params','#hiresSettings':'params','#img2imgView':'params','#loraDetails':'sliders','#settingsView':'settings','#viewerView':'viewer'})){
+  $(selector).hidden=page!==view
+ }
+ for(const [key,id] of Object.entries(pages)){
+  const b=$('#app'+id)
+  b.classList.toggle('active',key===view)
+  if(key===view)b.setAttribute('aria-current','page')
+  else b.removeAttribute('aria-current')
+ }
+ document.body.classList.toggle('browser-active',view==='viewer')
+ box.scrollTop=appScroll[view]||0
+ if(view==='params')renderImg2imgSettings()
+ if(view==='settings')renderUiSettings()
+ if(view==='viewer')renderViewer()
+ if(view==='timeline')renderTimeline()
+ if(source)$('#img2imgView').scrollIntoView({block:'start'})
+ updateViewport()
 }
 function normalizeImg2img(){
  let base=stages[0];base.img2img=!!base.img2img;
@@ -898,8 +938,8 @@ function normalizeImg2img(){
 function canEditImg2img(){return !running&&!paused&&cursor===0&&activeStep===0}
 function syncImg2imgLocks(){
  let editable=canEditImg2img(),enabled=!!stages[0].img2img;
- for(let id of ['img2imgEnabled','img2imgPanelEnabled']){let input=$('#'+id);input.checked=enabled;input.disabled=!editable}
- $('.app-imgtab').classList.toggle('enabled',enabled);
+ for(let id of ['img2imgPanelEnabled']){let input=$('#'+id);input.checked=enabled;input.disabled=!editable}
+ $('#appParams').classList.toggle('enabled',enabled);
  for(let id of ['imgStrength','imgResize','imgWidth','imgHeight','imgSourceFile'])$('#'+id).disabled=!editable;
  $('#imgSourceClear').disabled=!editable||!config.img2imgImage;
  $('#imgUseSize').disabled=!editable||!config.img2imgImage;
@@ -926,10 +966,7 @@ function updateImg2img(){draw();repaint();scheduleWorkspaceSave()}
 function setImg2imgEnabled(value){if(!canEditImg2img())return;let base=stages[0];if(value===base.img2img)return;
  base.img2img=value;base.strength=value?config.img2imgStrength:1;updateImg2img()
 }
-$('#appGenerate').onclick=()=>setAppView('generate');
-$('#appImg2img').onclick=()=>setAppView('img2img');
-$('#appSettings').onclick=()=>setAppView('settings');$('#appViewer').onclick=()=>setAppView('viewer');
-$('#img2imgEnabled').onchange=e=>{setImg2imgEnabled(e.target.checked);setAppView('img2img')};
+for(const [page,id] of Object.entries(pages))$('#app'+id).onclick=()=>setAppView(page)
 $('#img2imgPanelEnabled').onchange=e=>setImg2imgEnabled(e.target.checked);
 for(let id of ['imgStrength','imgWidth','imgHeight'])$('#'+id).oninput=imgReadout;
 $('#imgStrength').onchange=e=>{if(!canEditImg2img())return;config.img2imgStrength=Number(e.target.value)/100;if(stages[0].img2img)stages[0].strength=config.img2imgStrength;updateImg2img()};
@@ -975,11 +1012,16 @@ function configUI(){
 function stateAt(){
  const next=plan[cursor]
  if(running&&next?.type==='step'&&activeStep>=next.global){
-  const current=plan[cursor+activeStep-next.global]
+  const current=plan.find(e=>e.type==='step'&&e.global===activeStep)
   if(current?.type==='step'&&current.global===activeStep)return current
  }
  return plan[cursor-1]||{stage:0,global:0,local:0,to:stages[0].img2img?0:sigma(stages[0],0),width:config.width,height:config.height}}
-function uiState(){syncImg2imgLocks();syncViewerLocks();let e=stateAt();$('#stepMetric').textContent=activeStep+' / '+total;$('#sigmaMetric').textContent=(running?e.to:(config._live?.sigma??e.to)).toFixed(2);$('#cfgMetric').textContent=liveCfg??cfgEvents(stages[activeStage],plan.filter(x=>x.type==='step'&&x.stage===activeStage).length)[0]?.value??stages[activeStage].cfg;$('#progressBar').style.width=(total?activeStep/total*100:0)+'%';let finished=cursor>=plan.length&&plan.length;$('#stateTitle').textContent=pauseRequested?'Pausing':running?'Generating':paused?'Paused':finished?'Complete':'Ready';for(let b of [$('#runBtn'),$('#collapsedRunBtn')]){b.textContent=remoteSubmitting?'Sending…':pauseRequested?'Pausing…':running?'Pause':paused?'Resume':finished?'Run again':'Start';b.disabled=remoteSubmitting||pauseRequested||decodingNow;b.classList.toggle('is-running',running);b.classList.toggle('is-pending',pauseRequested);b.title=running?'Pause after the current step completes.':paused?'Resume from the current step.':'Start the generation.';}$('#lastCheckpointBtn').disabled=running||!tabCheckpoints().length;$('#addBtn').disabled=running||!!finished;$('#hiresEnabled').disabled=!canEditHires();$('#hiresFields').querySelectorAll('input').forEach(el=>el.disabled=!canEditHires());$('#renderBtn').disabled=running||decodingNow||!config._live;$('#previewBtn').disabled=running||decodingNow;$('#resetBtn').disabled=running||decodingNow;$('#importBtn').disabled=running;$('#checkpointBtn').disabled=running||!config._live;updateActiveTabLabel();updateDockControls();scheduleWorkspaceSave()}
+function uiState(){syncImg2imgLocks();syncViewerLocks();let e=stateAt();$('#stepMetric').textContent=activeStep+' / '+total;$('#sigmaMetric').textContent=(running?e.to:(config._live?.sigma??e.to)).toFixed(2);$('#cfgMetric').textContent=(running?reportedCfg:null)??liveCfg??cfgEvents(stages[activeStage],plan.filter(x=>x.type==='step'&&x.stage===activeStage).length)[0]?.value??stages[activeStage].cfg;$('#progressBar').style.width=(total?activeStep/total*100:0)+'%';let finished=cursor>=plan.length&&plan.length;$('#stateTitle').textContent=pauseRequested?'Pausing':running?'Generating':paused?'Paused':finished?'Complete':'Ready';for(let b of [$('#runBtn'),$('#collapsedRunBtn')]){b.textContent=remoteSubmitting?'Sending…':pauseRequested?'Pausing…':running?'Pause':'Resume';b.disabled=remoteSubmitting||pauseRequested||decodingNow||(!running&&!!finished);b.classList.toggle('is-running',running);b.classList.toggle('is-pending',pauseRequested);b.title=running?'Pause after the current step completes.':paused?'Resume from the current step.':'Start the generation.';}$('#lastCheckpointBtn').disabled=running||!tabCheckpoints().length;$('#addBtn').disabled=running;
+ $('#newBtn').disabled=running||decodingNow
+ $('#extendBtn').disabled=running||decodingNow||config._live?.sigma!==0||!finished
+ $('#hiresNow').disabled=running||decodingNow||activeStage!==0||config._live?.sigma!==0
+ $('#seedDisplay').textContent='Seed '+config.seed
+ $('#hiresEnabled').disabled=!canEditHires();$('#hiresFields').querySelectorAll('input').forEach(el=>el.disabled=!canEditHires());$('#renderBtn').disabled=running||decodingNow||!config._live;$('#previewBtn').disabled=running||decodingNow;$('#resetBtn').disabled=running||decodingNow;$('#importBtn').disabled=running;$('#checkpointBtn').disabled=running||!config._live;updateActiveTabLabel();updateDockControls();scheduleWorkspaceSave()}
 function draw(){compile();renderTimeline();renderPackages();configUI();uiState();renderSaves();if(workspaceReady){syncActiveTab();renderWorkspaceTabs();scheduleWorkspaceSave()}}
 let sourcePreviewCache=new Map(),paintRevision=0,paintedPreviewBranch=null,paintedPreviewSpec=null;
 function previewMatchesSnapshot(snap){return !!snap.config._live&&paintedPreviewSpec?.record===snap.config._live.id&&paintedPreviewBranch===snap.branchID}
@@ -1094,6 +1136,7 @@ async function paintLive(render=false,saved=null,record=false,decoded=false){
  decoded=!!(saved?.decoded||decoded)
  const fmt=imageFormat(saved?.format||(decoded?rec?.decoded_format:rec?.format));
  const src=id?imagePath(id,decoded,fmt):stages[0].img2img?config.img2imgImage?.data:null
+ if(config.waitForPreview&&!id)return
  if(!src){$('#dockImage').hidden=true;$('#dockImage').removeAttribute('src');c.width=480;c.height=270;previewSpec=null;paintedPreviewSpec=null;paintedPreviewBranch=null;gallerySelected=null;renderGallery();return}
  const img=await loadPixels(src)
  if(rev!==paintRevision)return
@@ -1125,7 +1168,7 @@ function resetRun(){if(config)$('#liveMessage').hidden=true;
  clearPassNodes();delete config._live;delete config._reset;delete config._baseImage;delete config._pending
 }
 const RUN_KEY='forge-timeline-active-v1'
-let remoteId=null,remoteOffset=0,remoteReady=false,watchVersion=0,watchTimer=null,remoteSubmitting=false,firstSync=true
+let reportedCfg=null,remoteId=null,remoteOffset=0,remoteReady=false,watchVersion=0,watchTimer=null,remoteSubmitting=false,firstSync=true
 function rememberRun(id){
  try{if(id)localStorage.setItem(RUN_KEY,id);else if(localStorage.getItem(RUN_KEY)===remoteId)localStorage.removeItem(RUN_KEY)}catch{}
 }
@@ -1146,16 +1189,19 @@ async function pauseLive(){
  }
 }
 // Compile pure node effects once. The PC only accepts a declarative job list.
-async function buildWorkflow(){
+async function buildWorkflow(forceHires=false){
  const ops=[],base=takeSnapshot(),ctx={config:copyState(config),overrides:{...overrides},cfg:liveCfg}
  const counts=stages.map((_,si)=>plan.filter(e=>e.stage===si&&e.type==='step').length)
+ base.workspace=workspaceKey
+ base.protect=protectedRecords()
+ base.segmented=!!uiSettings.segmented
  base.recipe={prompt:masterText('positive'),negative:masterText('negative'),cfg:stages[0].cfg,
    tags:passResetTags(0).map(t=>t.text).join(' '),total:counts[0]}
  let position=config._live?.position??0,hasParent=!!config._live
  const resumed=paused&&plan[cursor]?.type==='hires'?cursor:-1
  for(let i=cursor;i<plan.length;){
   const e=plan[i],st=stages[e.stage],c=ctx.config
-  if(e.type==='hires'&&uiSettings.pauseBeforeHires&&i!==resumed){
+  if(e.type==='hires'&&!forceHires&&uiSettings.pauseBeforeHires&&i!==resumed){
    if(ops.length)ops.at(-1).pause=true
    break
   }
@@ -1206,9 +1252,14 @@ function captureRemote(render=false,decoded=false){
  if(!rec)return
  const id=rec.id,fmt=imageFormat(decoded?rec.decoded_format:rec.format)
  previewSpec={step:activeStep,sigma:rec.sigma,width:rec.width,height:rec.height,seed:config.seed,latentKey,lastNoiseSeed,record:id,render,decoded,format:fmt,metadata:currentMetadata(),folder:stages[0].img2img?'img2img':'txt2img',branch:branchName}
- if(render&&!gallery.some(x=>x.spec.record===id&&!!x.spec.decoded===decoded)){
+ const rollover=config.waitForPreview
+ if(rollover){
+  delete config.waitForPreview
+  gallery=[];gallerySelected=null;storeGallery()
+ }
+ if((render||rollover)&&!gallery.some(x=>x.spec.record===id&&!!x.spec.decoded===decoded)){
   gallery.unshift({id:uid(),src:imagePath(id,decoded,fmt),spec:copyState(previewSpec),branch:branchName})
-  gallery=gallery.slice(0,96);storeGallery();addToBrowser(id,previewSpec.folder,decoded)
+  gallery=gallery.slice(0,96);storeGallery();if(render)addToBrowser(id,previewSpec.folder,decoded)
  }
 }
 function applyRemoteEvent(entry){
@@ -1235,7 +1286,7 @@ function applyRemoteEvent(entry){
 }
 function endRemote(){
  ++watchVersion;clearTimeout(watchTimer);rememberRun(null)
- remoteId=null;remoteReady=false;remoteSubmitting=false;remoteOffset=0
+ reportedCfg=null;remoteId=null;remoteReady=false;remoteSubmitting=false;remoteOffset=0
  liveLock=running=pauseRequested=false;paused=cursor<plan.length&&(cursor>0||!!config._live)
  draw();renderSaves();persistSaves()
 }
@@ -1280,10 +1331,14 @@ async function syncRemote(){
  try{
   for(const entry of result.log){
    if(entry.record)applyRecord(entry.record,entry.count)
-   else applyRemoteEvent(entry)
+   else if(entry.advance){
+    const e=plan[cursor+entry.advance-1]
+    cursor+=entry.advance;activeStep=e.global;activeStage=e.stage
+    delete config._reseed;delete config._reset
+   }else applyRemoteEvent(entry)
    remoteOffset++
   }
-  activeStep=result.step;pauseRequested=result.stop
+  activeStep=result.step;reportedCfg=result.cfg;pauseRequested=result.stop
   if(result.status!=='running'){
    if(config._live&&!(previewSpec?.decoded&&previewSpec.record===config._live.id))captureRemote(cursor>=plan.length)
    endRemote()
@@ -1299,12 +1354,31 @@ async function syncRemote(){
   failLive(e)
  }
 }
-async function run(){
+async function startNew(){
+ if(liveLock||decodingNow)return
+ if(stages[0].img2img&&!config.img2imgImage)return failLive(Error('Choose an img2img source image first.'))
+ archiveCurrent()
+ resetRun()
+ config.generationId=uid()+uid()
+ config.seed=String(crypto.getRandomValues(new Uint32Array(1))[0])
+ config.waitForPreview=true
+ draw();persistSaves()
+ return run()
+}
+async function hiresNow(){
+ if(liveLock||decodingNow||activeStage!==0||config._live?.sigma!==0)return
+ if(stages.length===1)setHiresEnabled(true)
+ if(cursor>=plan.length)return
+ paused=true
+ return run(true)
+}
+async function run(forceHires=false){
  if(running)return pauseLive()
  if(liveLock)return
  ++watchVersion;clearTimeout(watchTimer)
  $('#liveMessage').hidden=true
- if(cursor>=plan.length)resetRun()
+ if(cursor>=plan.length)return
+  config.generationId??=uid()+uid()
  if(stages[0].img2img&&!config.img2imgImage&&!config._live&&activeStage===0)return failLive(Error('Choose an img2img source image first.'))
  if(String(config.seed).trim()==='-1'||!String(config.seed).trim())config.seed=String(crypto.getRandomValues(new Uint32Array(1))[0])
  compile();liveLock=running=remoteSubmitting=true;pauseRequested=false
@@ -1314,7 +1388,7 @@ async function run(){
    const remaining=removeExtensionTags(maskPromptComments(masterText(key)))
    if(/<hrseed:|<seed:/i.test(remaining))throw Error('Use <seed:123:0.5> or <hrseed:123:10> with a seed from 0 to 4294967295.')
   }
-  const payload=await buildWorkflow()
+  const payload=await buildWorkflow(forceHires===true)
   remoteId=uid()+uid()+uid();remoteOffset=0;remoteReady=true;paused=false
   rememberRun(remoteId);persistSaves()
   await workflowRequest({action:'start',id:remoteId,...payload})
@@ -1334,6 +1408,8 @@ function reconnectTimeline(){
 }
 function gridKey(st){return [config.scheduler,config.sampler,st.steps].join('/')}
 function recompileFuture(newPromptId=null){
+ const completed=!!config._live&&config._live.sigma===0&&cursor>=plan.length
+
  let prev=plan[cursor-1],findPrev=()=>prev?plan.findIndex(e=>prev.node?e.node?.id===prev.node.id:(prev.type==='hires'||prev.type==='img2img')?e.id===prev.id:e.type==='step'&&e.global===prev.global):-1;
  compile();
  if(prev&&newPromptId){
@@ -1344,6 +1420,12 @@ function recompileFuture(newPromptId=null){
   }
  }
  if(prev){let i=findPrev();cursor=i>=0?i+1:plan.findIndex(e=>e.type==='step'&&e.global===activeStep)+1}
+ if(completed){
+  // A new terminal reset sorts before the old render at the same position.
+  cursor=plan.findIndex(e=>e.type==='step'&&e.global===activeStep)+1
+  while(cursor<plan.length&&plan[cursor].node&&doneEvents.has(plan[cursor].node.id))cursor++
+  paused=cursor<plan.length
+ }
  renderTimeline();renderPackages();configUI();uiState();
 }
 function dialog(html,{confirmation=false}={}){
@@ -1517,7 +1599,44 @@ document.addEventListener('keydown',e=>{
  if(!items.length){e.preventDefault();popoutFocus(card);return}
  if(index<0||(e.shiftKey&&index===0)||(!e.shiftKey&&index===items.length-1)){e.preventDefault();popoutFocus(items[e.shiftKey?items.length-1:0])}
 },true);
-function updateViewport(){const v=window.visualViewport;document.documentElement.style.setProperty('--viewport-h',(v?.height||window.innerHeight)+'px');document.documentElement.style.setProperty('--viewport-top',(v?.offsetTop||0)+'px')}
+function updateViewport(){
+ const v=window.visualViewport,root=document.documentElement
+ const editing=document.activeElement===$('#masterPrompt')&&matchMedia('(pointer: coarse)').matches
+ document.body.classList.toggle('prompt-editing',editing)
+ const measure=v?.height>0&&(editing||v.scale===1)
+ for(const [key,n] of Object.entries({h:measure?v.height:innerHeight,top:measure?v.offsetTop:0,w:editing&&measure?v.width:innerWidth,left:editing&&measure?v.offsetLeft:0}))
+  root.style.setProperty('--viewport-'+key,Math.max(0,n)+'px')
+ requestAnimationFrame(()=>{
+  if($('#promptDeck').hidden)return
+  const field=$('#masterPrompt'),deck=$('#promptDeck')
+  const room=$('#editorScroll').clientHeight-deck.offsetHeight+field.offsetHeight-24
+  field.style.height=Math.max(100,room)+'px'
+ })
+}
+$('#keyboardDone').onpointerdown=e=>e.preventDefault()
+$('#keyboardDone').onclick=()=>$('#masterPrompt').blur()
+$('#masterPrompt').addEventListener('focus',updateViewport)
+$('#masterPrompt').addEventListener('blur',()=>queueMicrotask(updateViewport))
+window.addEventListener('pageshow',updateViewport)
+new ResizeObserver(updateViewport).observe($('#editorScroll'))
+new ResizeObserver(updateViewport).observe($('.promptgroups'))
+let swipe=null
+const pane=$('.editor-pane')
+pane.addEventListener('touchstart',e=>{
+ swipe=null
+ if(e.touches.length!==1||e.target.closest('input,textarea,select,button,a,label,summary,img,canvas,[contenteditable],.browser-scroll,.viewer-folders,.promptgroups,[role=slider]'))return
+ const t=e.touches[0]
+ if(t.clientX>24&&t.clientX<innerWidth-24)swipe={x:t.clientX,y:t.clientY}
+},{passive:true})
+pane.addEventListener('touchcancel',()=>swipe=null)
+pane.addEventListener('touchend',e=>{
+ const origin=swipe;swipe=null
+ if(!origin||e.touches.length||window.getSelection()?.toString())return
+ const t=e.changedTouches[0],dx=t.clientX-origin.x,dy=t.clientY-origin.y
+ if(Math.abs(dx)<55||Math.abs(dx)<2*Math.abs(dy))return
+ const keys=Object.keys(pages),next=keys[keys.indexOf(appView)-Math.sign(dx)]
+ if(next)setAppView(next)
+},{passive:true})
 window.addEventListener('resize',updateViewport);window.visualViewport?.addEventListener('resize',updateViewport);window.visualViewport?.addEventListener('scroll',updateViewport);updateViewport();
 // One registration path for direct and delegated custom hold controls.
 function registerHoldControl(root,mode='drag',selector=null,onContext=null){
@@ -1592,10 +1711,10 @@ function bindPromptChipGesture(root,selector='.subbuttons button'){
 }
 bindPromptChipGesture($('.promptgroups'));bindPromptChipGesture($('.dock-actions'),'.dock-actions button');bindPromptChipGesture($('.dock-collapse-row'),'#collapsedRunBtn');bindPromptChipGesture($('.gallery-save-box'),'.gallery-save-box button');bindPromptChipGesture($('#totalSummary'),'.quick-step');
 $('#timelineToggle').onclick=()=>setTimelineCollapsed(!$('#timelineBody').hidden);
-function jumpWorkspace(which){setAppView('generate');let selector={timeline:'#timelinePanel',packages:'#promptDeck',settings:'.config'}[which],el=$(selector);if(el?.tagName==='DETAILS')el.open=true;el?.scrollIntoView({block:'start',behavior:'smooth'})}
+function jumpWorkspace(which){setAppView(which==='timeline'?'timeline':which==='settings'?'params':'generate');let selector={timeline:'#timelinePanel',packages:'#promptDeck',settings:'.config'}[which],el=$(selector);if(el?.tagName==='DETAILS')el.open=true;el?.scrollIntoView({block:'start',behavior:'smooth'})}
 document.querySelectorAll('[data-jump]').forEach(b=>b.onclick=()=>jumpWorkspace(b.dataset.jump));
 
-function canSaveDockCheckpoint(){return !running&&paused&&activeStep>0&&activeStep<total&&cursor<plan.length}
+function canSaveDockCheckpoint(){return !running&&!decodingNow&&!!config._live}
 function checkpointStateMatches(q,cp){
  let a=cp.state;
  // Skip-pause restoration may consume the pause node immediately following the saved step.
@@ -1625,7 +1744,7 @@ function updateDockControls(){
  let cpAdd=$('#dockCheckpointAdd');
  $('#galleryContext3').disabled=!nextPromptPosition();
  cpAdd.disabled=!canSaveDockCheckpoint();
- cpAdd.title=cpAdd.disabled?'Pause mid-generation to save a checkpoint':'Save checkpoint at step '+activeStep;
+ cpAdd.title=cpAdd.disabled?'Pause or finish a pass to save a checkpoint':'Save checkpoint at step '+activeStep;
  $('#dockCheckpoints').querySelectorAll('[data-dock-cp]').forEach(b=>b.disabled=running)
 }
 function setDockMode(mode){
@@ -2073,11 +2192,24 @@ $('#negativeMode').onclick=()=>changePromptMode('negative');$('#hiresMode').oncl
 $('#hiresEnabled').addEventListener('click',e=>e.stopPropagation());
 $('.hirescheck').addEventListener('click',e=>e.stopPropagation());
 $('#hiresEnabled').addEventListener('change',e=>{setHiresEnabled(e.target.checked);e.target.checked=stages.length>1});
-$('#checkpointBtn').onclick=checkpointDialog;$('#addBtn').onclick=()=>nodeDialog();$('#liveMessage').onclick=()=>$('#liveMessage').hidden=true;$('#runBtn').onclick=run;$('#collapsedRunBtn').onclick=run;$('#resetBtn').onclick=()=>{resetRun();draw();repaint()};$('#renderBtn').onclick=manualDecode;$('#previewBtn').onclick=()=>repaint();const savedTabId=loadSaves();importMeta(blankMetadata);repaint();workspaceReady=true;if(workspaceTabs.length){loadTabState(workspaceTabs.find(t=>t.id===savedTabId)||workspaceTabs[0])}else{syncActiveTab();renderWorkspaceTabs();persistSaves()}setDockMode(dockMode);$('#renameTab').onclick=renameWorkspaceTab;window.addEventListener('pagehide',()=>{if(workspaceReady)persistSaves()});document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&workspaceReady)persistSaves()});if(matchMedia('(max-width:720px)').matches){document.querySelector('.checkpoints').open=false;}
+$('#extendBtn').onclick=()=>{
+ if(liveLock||config._live?.sigma!==0)return
+ const st=stages[activeStage]
+ dialog('<div class="sectionhead"><h2>Add denoising steps</h2></div><label>Steps<input id="extraSteps" type="number" min="1" max="300" value="5"></label><p>Reintroduce noise from the end of this pass and denoise back to zero.</p><div class="actions"><button id="save">Append</button></div>')
+ $('#save').onclick=()=>{
+  const n=Number($('#extraSteps').value)
+  if(!Number.isInteger(n)||n<1||n>300)return
+  const target=Math.max(0,st.steps-n)
+  st.nodes.push({id:uid(),type:'noise',at:st.steps,clock:'scheduler',mode:'exact',target:String(target),recovery:'custom',added:n})
+  $('#dialog').close();recompileFuture();persistSaves()
+ }
+}
+$('#newBtn').onclick=startNew;$('#hiresNow').onclick=hiresNow;
+$('#checkpointBtn').onclick=checkpointDialog;$('#addBtn').onclick=()=>nodeDialog();$('#liveMessage').onclick=()=>$('#liveMessage').hidden=true;$('#runBtn').onclick=run;$('#collapsedRunBtn').onclick=run;$('#resetBtn').onclick=()=>{archiveCurrent();resetRun();config.generationId=uid()+uid();delete config.waitForPreview;draw();repaint()};$('#renderBtn').onclick=manualDecode;$('#previewBtn').onclick=()=>repaint();const savedTabId=loadSaves();importMeta(blankMetadata);repaint();workspaceReady=true;if(workspaceTabs.length){loadTabState(workspaceTabs.find(t=>t.id===savedTabId)||workspaceTabs[0])}else{syncActiveTab();renderWorkspaceTabs();persistSaves()}setDockMode(dockMode);setAppView('generate');$('#renameTab').onclick=renameWorkspaceTab;window.addEventListener('pagehide',()=>{if(workspaceReady)persistSaves()});document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&workspaceReady)persistSaves()});if(matchMedia('(max-width:720px)').matches){document.querySelector('.checkpoints').open=false;}
 
 async function refreshMemory(){
- const {records}=await apiLive(),list=$('#memoryList')
- reconcileImages(records)
+ const {records,images=[]}=await apiLive(),list=$('#memoryList')
+ reconcileImages([...records,...images])
  $('#memoryCount').textContent='Forge memory · '+records.length+'/96'
  list.replaceChildren()
  for(const r of records.slice().reverse()){
@@ -2085,7 +2217,7 @@ async function refreshMemory(){
   link.href=imagePath(r.id,false,r.format,true);link.download=r.id+'.'+imageFormat(r.format)
   link.textContent='Step '+r.step+' · σ '+r.sigma.toFixed(3)+' · '+r.id.slice(0,6)
   del.textContent='Delete'
-  del.disabled=running||config._live?.id===r.id||config._baseImage===r.id
+  del.disabled=running||protectedRecords().includes(r.id)
   del.onclick=async()=>{
    if(!confirm('Remove this state from Forge memory? Any checkpoints or tabs using it will expire.'))return
    try{
@@ -2107,7 +2239,7 @@ function reconcileImages(records){
  renderGallery()
  try{localStorage.setItem('timeline-browser-v2',JSON.stringify(viewerSamples.filter(x=>x.file.length===32)))}catch{}
 }
-apiLive().then(s=>{if(!running)reconcileImages(s.records)}).catch(failLive)
+apiLive().then(s=>{if(!running)reconcileImages([...s.records,...(s.images||[])])}).catch(failLive)
 
 try{remoteId=localStorage.getItem(RUN_KEY)}catch{}
 if(remoteId){liveLock=running=true;uiState()}

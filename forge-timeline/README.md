@@ -2,6 +2,24 @@
 
 Run a mobile web companion alongside Forge Neo. A pause finishes the current step, saves the noisy latent to CPU RAM, decodes a preview, and ends the Forge job. While paused, Forge can handle another job. Select the original checkpoint repeatedly to try alternative continuations.
 
+## Mobile workspace and generation controls
+
+Prompt opens first. Timeline is the second tab, followed by Params, Sliders, Panels and Browser. Swipe across unused editor space to change pages. Params includes img2img and Hiresfix. Panels includes memory management and comparison settings. Model selection remains in Forge.
+
+Resume starts with the configured seed or continues the active generation. New rolls a seed, clears the active checkpoint strip and keeps the previous gallery until the first new preview. Reset returns to editable settings for a specific seed. Timeline → Checkpoints & branches keeps up to ten previous checkpoints, newest first. Restoring one opens a separate tab with its saved recipe and sampler state. Duplicate a tab to branch. Keep the same model and additional modules loaded.
+
+At completion, use Timeline → Add steps to reintroduce noise and denoise to zero, or Hiresfix in the dock to start the configured hires pass immediately. One-tap Hiresfix targets the completed base. Render current is still available on the Timeline page. Browser uses the whole workspace. On touch devices the focused prompt takes the available viewport until Done.
+
+**Phone saving — fixed (user confirmed).** Preview and lightbox continue to use the original metadata-bearing WebP.
+
+### Performance and validation
+
+The PC groups compatible segments inside one processing job. Native schedules, CFG changes, reseeds and resets can share the same request. Explicit checkpoints, previews, pauses, renders, changes to resolved conditioning and pass transitions can still split a job. Panels → Use segmented sampler for comparison disables grouping. The Forge console reports per-job processing and export time. Compare warmed runs with identical seeds, model, RNG source, sampler, settings and extension configuration. Compare decoded pixels separately from file metadata.
+
+Run `python verify.py --grouped` on the Forge PC, then repeat with `--sampler Euler`. This spends 50 sampling steps and nine record slots per invocation. It compares the final latent of eight segmented requests with one grouped request for a 21-step schedule expanded to 25 steps. Wall timings include a polling delay. This is a Timeline comparison only. Native Forge and Mobile comparisons, actual GPU timings and device-specific gestures require live testing.
+
+The bridge reconciles workspace references when a run starts. Unreferenced managed states can release their latents while retaining up to 96 image-only records separately in RAM. Active and archived states share the 96 latent slots. Closed tabs also retain references until removed. Browser storage limits still apply. Restarting Forge clears both caches.
+
 ## Install
 
 1. Extract the entire forge-timeline folder under your Forge installation's extensions directory. Verify that the resulting path ends in `extensions/forge-timeline/scripts/rin_timeline.py`.
@@ -9,9 +27,9 @@ Run a mobile web companion alongside Forge Neo. A pause finishes the current ste
 3. From the extracted forge-timeline folder run `python companion.py` with Python 3.10 or newer under the same OS account as Forge. Windows users can double-click start-companion.bat. The companion uses the Python standard library. The extension uses Forge's installed dependencies.
 4. Open the URL printed in the companion console. The default is port 7863. This leaves 7862 available for another app. No browser login is needed.
 
-If Forge runs on port 7869 use `python companion.py --forge http://127.0.0.1:7869`. The default Forge URL is http://127.0.0.1:7860. The extension mounts its own routes during app startup. No changes to Forge core or the existing timeline demo are required.
+The LAN controller on 7869 is separate from Forge. The default Forge URL is http://127.0.0.1:7860. The extension mounts its own routes during app startup. No changes to Forge core or the existing timeline demo are required.
 
-For a phone on a trusted private network, run the companion on the Forge PC with its LAN address, for example `python companion.py --host 192.168.0.43 --forge http://127.0.0.1:7869`. Open the printed link on the phone. Anyone on the permitted private LAN can generate images, read results or delete checkpoints. This uses plain HTTP. Keep both services off the public internet. Use loopback or an encrypted tunnel on untrusted networks. Forge authentication, subpath deployments and reverse proxies were not tested.
+For a phone on a trusted private network, run the companion on the Forge PC with its LAN address, for example `python companion.py --host 192.168.0.43 --forge http://127.0.0.1:7860`. Open the printed link on the phone. Anyone on the permitted private LAN can generate images, read results or delete checkpoints. This uses plain HTTP. Keep both services off the public internet. Use loopback or an encrypted tunnel on untrusted networks. Forge authentication, subpath deployments and reverse proxies were not tested.
 
 ## Generate or import
 
@@ -29,10 +47,10 @@ Each test spends 75 sampling steps across four jobs. It compares the SHA-256 dig
 
 - Target source is [Forge Neo](https://github.com/Haoming02/sd-webui-forge-classic/tree/neo). The bridge registers /rin-timeline/v1 on Forge and uses its normal queue lock. A generated key lives in the user's home directory as .rin-forge-timeline-key. To rotate the bridge key, stop both processes, delete that key file and restart both.
 - One standard SDXL image at a time, Euler or Euler a. Neo processes base prompt schedules and extra networks, including zero-weight LoRAs. Hypernet tags require a registered Forge provider. Timeline resolves manual prompt overrides, hires schedules, CFG and reset tags. Base exports use the master prompts, base CFG and reset information with Forge’s actual model and network hashes. Unsupported extension tags must be removed. Use installed model resources. Select the checkpoint in Forge.
-- Img2img encodes the source with the VAE. Latent hires interpolates the completed base tensor. Named upscalers process the decoded image. Both passes use a strength-adjusted sigma path on the selected schedule and can differ from stock Forge. The graph estimates sigma until the first segment reports the Forge grid. Each segment incurs conditioning and decoding overhead.
+- Img2img encodes the source with the VAE. Latent hires interpolates the completed base tensor. Named upscalers process the decoded image. Both passes use a strength-adjusted sigma path on the selected schedule and can differ from stock Forge. The graph estimates sigma until the first segment reports the Forge grid. Each processing request incurs conditioning and decoding overhead.
 - Each request builds fresh conditioning. The sampler instance runs Neo's Euler function on successive pairs of sigmas with the absolute step index. The noisy latent after the update is retained separately from the denoiser prediction used for the preview. The prediction is from the last evaluation, so it is only an estimate of the finished image. On resume Forge prepares a normal initial tensor, which is replaced with a copy of the saved latent before the first resumed evaluation. Resume uses the saved tensor.
 - Euler uses zero churn. Euler a uses Neo’s eta, noise multiplier and image RNG after the initial latent draw. Automatic resets share this stream and skip zero-amplitude reset draws. Checkpoints restore the generator state. Match the original Forge RNG source, model, networks and global settings before comparing results.
-- The bridge checks model identity, additional modules, shape and sigma schedule before continuing. A mismatch requires restoring the original setup. Other global settings are not frozen. The companion allows only one active segment. Up to 96 shared records (managed in Settings → Forge memory) are held in RAM. Restarting Forge clears them. Images can preserve settings when Forge metadata is enabled, but cannot restore latent checkpoints.
+- The bridge checks model identity, additional modules, shape and sigma schedule before continuing. A mismatch requires restoring the original setup. Other global settings are not frozen. The companion allows only one active segment. Up to 96 shared records (managed in Panels → Forge memory) are held in RAM. Restarting Forge clears them. Images can preserve settings when Forge metadata is enabled, but cannot restore latent checkpoints.
 - Stop the companion with Ctrl+C. Disable the extension and restart Forge to remove its routes.
 
 ## Local tests
@@ -73,4 +91,4 @@ See [the seed implementation](nodes/seed/node.js). For example, save this as `in
 })
 ```
 
-Use `<inspection:2:5> <inspection:2:10>` to preview twice and pause on the second visit. The app supplies a numeric editor, tags with an optional hr prefix, prompt buttons and timeline ordering. The browser evaluates hooks when Start or Resume prepares the plan up to the next pause. Use pure hooks and return effects. Future sigma values use the planned grid and can be estimates before Forge supplies the real grid. The run hook receives value, pass, step, position, sigma and JSON-compatible per-type state that persists in checkpoints for this pass. It can return reseed, cfg, pause and preview. The first API supports integer-valued scheduled actions. Raw latent access, custom Python hooks and custom plot curves are outside this API. Existing built-in nodes continue to run in the core.
+Use `<inspection:2:5> <inspection:2:10>` to preview twice and pause on the second visit. The app supplies a numeric editor, tags with an optional hr prefix, prompt buttons and timeline ordering. The browser evaluates hooks when New or Resume prepares the plan up to the next pause. Use pure hooks and return effects. Future sigma values use the planned grid and can be estimates before Forge supplies the real grid. The run hook receives value, pass, step, position, sigma and JSON-compatible per-type state that persists in checkpoints for this pass. It can return reseed, cfg, pause and preview. The first API supports integer-valued scheduled actions. Raw latent access, custom Python hooks and custom plot curves are outside this API. Existing built-in nodes continue to run in the core.

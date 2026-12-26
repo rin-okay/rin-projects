@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Forge · Timeline</title>
 <link rel="stylesheet" href="/timeline.css"><script defer src="/app.js"></script></head><body>
 <div class="editor-pane">
-<nav class="app-tabs" aria-label="Application sections"><div class="app-tabs-inner"><button type="button" id="appGenerate" aria-current="page" class="active" aria-controls="generationView">Generate</button><div class="app-imgtab"><button type="button" id="appImg2img" aria-controls="img2imgView">img2img</button><label title="Enable image-to-image"><input id="img2imgEnabled" type="checkbox" aria-label="Enable img2img"></label></div><button type="button" id="appViewer" aria-controls="viewerView">Browser</button><button type="button" id="appSettings" aria-controls="settingsView">Settings</button></div></nav>
+<nav class="app-tabs" aria-label="Application sections"><div class="app-tabs-inner"><button id="appGenerate" type="button">Prompt</button><button id="appTimeline" type="button">Timeline</button><button id="appParams" type="button">Params</button><button id="appSliders" type="button">Sliders</button><button id="appSettings" type="button">Panels</button><button id="appViewer" type="button">Browser</button></div></nav>
 <div class="editor-scroll" id="editorScroll" role="region" aria-label="Generation editor" tabindex="0">
 <div class="shell">
 <div class="layout" id="generationView">
@@ -10,13 +10,13 @@
 <section class="panel promptdeck" id="promptDeck">
 <div class="promptfield"><textarea id="masterPrompt" spellcheck="false" aria-label="Positive prompt"></textarea><span id="promptModeLabel">Positive</span></div>
 <div class="promptgroups" role="group" aria-label="Prompt tags"><div class="subbuttons" id="scheduleButtons"></div><div class="subbuttons" id="loraButtons"></div><div class="subbuttons" id="cfgButtons"></div><div class="subbuttons" id="noiseList"></div></div>
-<div class="promptmodes"><button id="negativeMode" aria-pressed="false">Negative</button><button id="hiresMode" aria-pressed="false">Hires</button></div>
+<div class="promptmodes"><button id="keyboardDone" type="button">Done</button><button id="negativeMode" aria-pressed="false">Negative</button><button id="hiresMode" aria-pressed="false">Hires</button></div>
 </section>
-<details class="panel config"><summary><h2>Generation settings</h2><span id="configSummary" class="tiny muted"></span></summary><div class="pad divider fields" id="configFields"></div><div class="pad divider metadata-action"><button type="button" id="importBtn" class="ghost">Import metadata</button></div></details>
+<details open class="panel config"><summary><h2>Generation settings</h2><span id="configSummary" class="tiny muted"></span></summary><div class="pad divider fields" id="configFields"></div><div class="pad divider metadata-action"><button type="button" id="importBtn" class="ghost">Import metadata</button></div></details>
 <details class="panel lorabar hiresbar" id="hiresSettings"><summary><h2>Hires fix</h2><span class="tiny muted" id="hiresSummary"></span><label class="hirescheck" aria-label="Enable Hires fix"><input type="checkbox" id="hiresEnabled" aria-label="Enable Hires fix"></label></summary><div class="pad divider fields" id="hiresFields"></div></details>
-<details class="panel lorabar" id="loraDetails"><summary><h2>Sliders</h2><span class="tiny muted" id="loraCount"></span></summary><div class="divider slider-editor"><div class="slider-tabs" role="tablist" aria-label="Slider editor"><button type="button" id="promptSliderTab" role="tab" aria-controls="promptSliderList">Prompts</button><button type="button" id="loraSliderTab" role="tab" aria-controls="loraList">LoRAs</button></div><div id="promptSliderList" role="tabpanel" aria-labelledby="promptSliderTab"></div><div id="loraList" role="tabpanel" aria-labelledby="loraSliderTab"></div></div></details>
+<details open class="panel lorabar" id="loraDetails"><summary><h2>Sliders</h2><span class="tiny muted" id="loraCount"></span></summary><div class="divider slider-editor"><div class="slider-tabs" role="tablist" aria-label="Slider editor"><button type="button" id="promptSliderTab" role="tab" aria-controls="promptSliderList">Prompts</button><button type="button" id="loraSliderTab" role="tab" aria-controls="loraList">LoRAs</button></div><div id="promptSliderList" role="tabpanel" aria-labelledby="promptSliderTab"></div><div id="loraList" role="tabpanel" aria-labelledby="loraSliderTab"></div></div></details>
 
-<section class="panel" id="timelinePanel"><div class="timeline-bar"><h2><button type="button" id="timelineToggle" aria-expanded="true" aria-controls="timelineBody">Timeline</button></h2><button id="addBtn">+ Node</button></div><div id="totalSummary" aria-label="Timeline quick links"></div><div id="timelineBody">
+<div id="timelineTools"><button id="renderBtn">Render current</button><button id="extendBtn">Add steps</button></div><section class="panel" id="timelinePanel"><div class="timeline-bar"><h2><button type="button" id="timelineToggle" aria-expanded="true" aria-controls="timelineBody">Timeline</button></h2><button id="addBtn">+ Node</button></div><div id="totalSummary" aria-label="Timeline quick links"></div><div id="timelineBody">
 <div class="graphhead"><span title="Add node at this step; colors show scheduled prompt activity">Add</span><span title="Click a step to toggle preview before its event">Step</span><span>Events</span><span class="right">Noise →</span></div><div id="timeline"></div><div class="pad divider timeline-legend"><div class="legend"><span><i class="dot" style="background:var(--blue)"></i>Target σ</span><span><i class="dot" style="background:#b9a2ff"></i>Repeat σ</span><span><i class="dot" style="background:#ffb68a"></i>Sampler noise</span><span><i class="dot" style="background:#ff709e"></i>Injection noise</span><span><i class="dot" style="background:#65d9ab"></i>Hiresfix noise</span><span><i class="dot" style="background:#e3d765"></i>Img2img noise</span><span>Log scale · est.</span></div></div></div></section>
 <details class="panel checkpoints" open><summary><h2>Checkpoints & branches</h2><span id="cpCount" class="muted tiny"></span></summary><div class="branchbar"><span>Active branch: <span id="branchName"></span></span><button id="renameTab" class="ghost">Rename</button></div><div id="checkpointList"></div><div id="branchList"></div><div class="pad divider"><button id="checkpointBtn" class="ghost">Save checkpoint</button><p class="info" id="cpNotice">Tabs are saved here. Checkpoints expire when Forge restarts.</p></div></details>
 </div></div>
@@ -63,7 +63,7 @@
 </section>
 <section class="panel" id="settingsView" hidden aria-label="Application settings">
  <div class="img2img-head"><h2>Settings</h2></div>
- <div class="pad"><div id="compareLive">Final latent SHA-256</div><small id="digestLive" style="overflow-wrap:anywhere"></small></div><details class="pad"><summary id="memoryCount">Forge memory</summary><div id="memoryList"></div></details><div class="settings-options">
+ <div class="pad"><div id="compareLive">Final latent SHA-256</div><small id="digestLive" style="overflow-wrap:anywhere"></small></div><details class="pad"><summary id="memoryCount">Forge memory</summary><div id="memoryList"></div></details><div class="settings-options"><label><span>Use segmented sampler for comparison</span><input id="segmentedOption" type="checkbox"></label>
   <label><span>Confirm checkpoint deletion</span><input type="checkbox" id="confirmCheckpointOption"></label>
   <label><span>Confirm tab closure</span><input type="checkbox" id="confirmTabOption"></label>
   <label><span>Always pause before hiresfix</span><input type="checkbox" id="pauseBeforeHiresOption"></label>
@@ -86,13 +86,13 @@
  <div class="dock-grid">
   <div class="dock-preview">
    <div class="preview" id="dockPreviewOpen" role="button" tabindex="0" aria-label="Open preview and browse gallery"><canvas id="canvas" width="480" height="270" hidden aria-hidden="true"></canvas><img id="dockImage" alt="Image preview" hidden draggable="false"></div>
-   <div class="dock-status"><div class="dock-status-line"><b id="stateTitle" role="status">Ready</b><span id="stepMetric">0 / 70</span><span>σ <b id="sigmaMetric">14.61</b></span><span>CFG <b id="cfgMetric">6</b></span></div><div class="progress"><i id="progressBar" style="width:0%"></i></div></div>
+   <div class="dock-status"><span id="seedDisplay"></span><div class="dock-status-line"><b id="stateTitle" role="status">Ready</b><span id="stepMetric">0 / 70</span><span>σ <b id="sigmaMetric">14.61</b></span><span>CFG <b id="cfgMetric">6</b></span></div><div class="progress"><i id="progressBar" style="width:0%"></i></div></div>
   </div>
   <div class="dock-actions">
    <button id="previewBtn" title="Update the latent preview at the current step.">Preview</button>
-   <button id="renderBtn" title="Decode the current latent, update preview and add to Gallery. Does not advance the timeline.">Render current</button>
+   <button id="hiresNow" title="Continue from the completed base">Hiresfix</button>
    <div class="dock-action-pair"><button id="resetBtn" class="ghost" title="Return this branch to step zero, retaining its timeline.">Reset</button><button id="lastCheckpointBtn" class="ghost" title="Restore the most recent checkpoint in this tab.">Last checkpoint</button></div>
-   <button id="runBtn" class="primary" title="Start generation. While running, pause after the current step completes.">Start</button>
+   <div class="dock-action-pair"><button id="runBtn" class="primary">Resume</button><button id="newBtn">New</button></div>
   </div>
  </div>
  <div class="dock-gallery"><div id="galleryList" class="gallery-list" aria-label="Rendered images"><span class="gallery-empty">No renders yet</span></div><div class="gallery-save-box" role="group" aria-label="Context actions"><button id="galleryContext2" type="button" title="Clear the gallery" aria-label="Clear gallery">Clear</button><button id="galleryContext3" type="button" title="Add a scheduled prompt at the current generation position" aria-label="Add prompt">+Prompt</button><button id="gallerySave" type="button" title="Download current preview" aria-label="Download preview"><span id="gallerySaveText">Save</span></button><span id="gallerySaveStatus" class="visually-hidden" role="status"></span></div></div>

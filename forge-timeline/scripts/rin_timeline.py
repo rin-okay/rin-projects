@@ -149,6 +149,24 @@ def route_options(d, c, parent):
                 reset=bool(route.get('reset')),resize=route.get('resize','crop'),upscaler=route.get('upscaler',''))
 
 
+def continuations(raw, route, c, start):
+    if not isinstance(raw,list) or len(raw)>2499:
+        raise ValueError('Invalid continuation list')
+    parts=[]
+    for item in raw:
+        start += len(route['points'])-1
+        if not isinstance(item,dict) or not isinstance(item.get('route'),dict):
+            raise ValueError('Invalid continuation')
+        cfg=config(dict(c,cfg_scale=item.get('cfg')))['cfg_scale']
+        parent=dict(step=start,position=route['points'][-1],strength=route['strength'])
+        part=route_options(item,c,parent)
+        if part['total']!=route['total'] or 'sourceId' in item['route']:
+            raise ValueError('Pass changed during grouped sampling')
+        parts.append((part,cfg))
+        route=part
+    return parts
+
+
 def master_info(info,route):
     recipe=route and route.get('recipe')
     if not recipe:
@@ -219,7 +237,7 @@ class ForgeStream:
 
 def restore_noise(rng, parent, route):
     active=parent.get('noise_seed') if parent else None
-    if parent:
+    if parent and 'rng' in parent:
         rng.set_state(parent['rng'])
     if route and route.get('reseed') is not None:
         active=route['reseed']
@@ -261,7 +279,18 @@ def generate(c, parent, stop, pause, progress, route=None):
     result = {}
     start = parent['step'] if parent else 0
 
+    parts=[(route,c['cfg_scale']),*((route or {}).get('parts',[]))]
+
     class Request(processing.StableDiffusionProcessingTxt2Img):
+        def setup_conds(self, *args, **kwargs):
+            original=self.cfg_scale
+            try:
+                if original==1:
+                    self.cfg_scale=next((cfg for _,cfg in parts if cfg!=1),original)
+                return super().setup_conds(*args, **kwargs)
+            finally:
+                self.cfg_scale=original
+
         def sample(self, conditioning, unconditional_conditioning, **unused):
             sd = self.sd_model
             if not sd.is_sdxl or sd.is_inpaint:
@@ -300,58 +329,68 @@ def generate(c, parent, stop, pause, progress, route=None):
                     if not torch.equal(schedule, parent['schedule']) or x.shape != parent['x'].shape:
                         raise ValueError('Forge schedule or latent shape changed. Restore the original settings.')
                     x = parent['x'].to(device=x.device, copy=True)
-                active_seed=restore_noise(rng,parent,route)
-                def noise(a,b):
-                    sample=self.rng.next()
-                    return sample*cap if cap<1 and step.count==len(path)-1 else sample
-                strength=route['strength'] if route else 1
-                points=route['points'] if route else list(range(start,stop+1))
-                def value(pos):
-                    if pos>=c['steps']:return sigmas[-1]
-                    idx=max(0,min(c['steps'],c['steps']*(1-strength)+pos*strength))
-                    lo=int(idx)
-                    if idx==lo:return sigmas[lo]
-                    return sigmas[lo].lerp(sigmas[lo+1],idx-lo)
-                path=torch.stack([value(pos) for pos in points])
-                if source is not None:
-                    x=source.to(x)+initial.to(x)*path[0]
-                def amount(a,b):
-                    return ancestral(float(a),float(b),eta,s_noise) if c['sampler_name']=='Euler a' else 0.
-                def reset_budget(mode,at,pos,normal):
-                    dest=max(1,pos)
-                    return budget(mode,float(at),float(value(pos)),amount(value(dest-1),value(dest)),normal)
-                cap=1.
-                upcoming=route and route.get('nextReset')
-                if upcoming:
-                    cap,_=reset_budget(upcoming.get('mode','matched'),path[-1],upcoming['target'],amount(path[-2],path[-1]))
-                if parent and route and route['reset']:
-                    _,extra=reset_budget(route['mode'],parent['sigma'],points[0],parent.get('fresh',0.))
-                    if extra:
-                        if route['autoSeed'] or route['mode']=='shared':
-                            draw=self.rng.next()
-                        else:
-                            gen=torch.Generator(device='cpu').manual_seed(route['seed'])
-                            draw=torch.randn(x.shape,generator=gen,device='cpu')
-                        x=x+draw.to(x)*extra
-                if route and route.get('afterSeed') is not None:
-                    active_seed=route['afterSeed']
-                    rng.manual_seed(active_seed)
-                shared.state.sampling_step=start
-                def report(d):callback(dict(d,i=d['i']+start))
-                def advance(i):progress(start+i)
-                def step(m,*args,**kwargs):
-                    m.step=start+step.count
-                    step.count+=1
-                    return native(m,*args,**kwargs)
-                step.count=0
-                count,latent,preview=walk(step,model,x,path,0,len(path)-1,extra_args,report,
-                        noise if c['sampler_name']=='Euler a' else None,pause,advance,eta,s_noise)
-                end=start+count
-                a,b=float(path[count-1]),float(path[count])
-                result.update(noise_seed=active_seed,strength=strength,position=points[count],grid=schedule.tolist(),
-                              fresh=amount(a,b))
+                previous=parent
+                offset=start
+                for index,(part,cfg) in enumerate(parts):
+                    if index and pause.is_set():
+                        break
+                    extra_args=dict(extra_args or {},cond_scale=cfg)
+                    active_seed=restore_noise(rng,previous,part)
+                    def noise(a,b):
+                        sample=self.rng.next()
+                        return sample*cap if cap<1 and step.count==len(path)-1 else sample
+                    strength=part['strength'] if part else 1
+                    points=part['points'] if part else list(range(offset,stop+1))
+                    def value(pos):
+                        if pos>=c['steps']:return sigmas[-1]
+                        idx=max(0,min(c['steps'],c['steps']*(1-strength)+pos*strength))
+                        lo=int(idx)
+                        if idx==lo:return sigmas[lo]
+                        return sigmas[lo].lerp(sigmas[lo+1],idx-lo)
+                    path=torch.stack([value(pos) for pos in points])
+                    if index==0 and source is not None:
+                        x=source.to(x)+initial.to(x)*path[0]
+                    def amount(a,b):
+                        return ancestral(float(a),float(b),eta,s_noise) if c['sampler_name']=='Euler a' else 0.
+                    def reset_budget(mode,at,pos,normal):
+                        dest=max(1,pos)
+                        return budget(mode,float(at),float(value(pos)),amount(value(dest-1),value(dest)),normal)
+                    cap=1.
+                    upcoming=part and part.get('nextReset')
+                    if upcoming:
+                        cap,_=reset_budget(upcoming.get('mode','matched'),path[-1],upcoming['target'],amount(path[-2],path[-1]))
+                    if previous and part and part['reset']:
+                        _,extra=reset_budget(part['mode'],previous['sigma'],points[0],previous.get('fresh',0.))
+                        if extra:
+                            if part['autoSeed'] or part['mode']=='shared':
+                                draw=self.rng.next()
+                            else:
+                                gen=torch.Generator(device='cpu').manual_seed(part['seed'])
+                                draw=torch.randn(x.shape,generator=gen,device='cpu')
+                            x=x+draw.to(x)*extra
+                    if part and part.get('afterSeed') is not None:
+                        active_seed=part['afterSeed']
+                        rng.manual_seed(active_seed)
+                    shared.state.sampling_step=offset
+                    def report(d):callback(dict(d,i=d['i']+offset))
+                    def advance(i):progress(offset+i)
+                    def step(m,*args,**kwargs):
+                        m.step=offset+step.count
+                        step.count+=1
+                        return native(m,*args,**kwargs)
+                    step.count=0
+                    count,latent,preview=walk(step,model,x,path,0,len(path)-1,extra_args,report,
+                            noise if c['sampler_name']=='Euler a' else None,pause,advance,eta,s_noise)
+                    end=offset+count
+                    a,b=float(path[count-1]),float(path[count])
+                    result.update(noise_seed=active_seed,strength=strength,position=points[count],
+                                  fresh=amount(a,b))
+                    if count<len(path)-1 or index==len(parts)-1 or pause.is_set():
+                        break
+                    previous=dict(sigma=b,fresh=result['fresh'],noise_seed=active_seed)
+                    x,offset=latent,end
                 saved = latent.detach().cpu().contiguous().clone()
-                result.update(step=end, x=saved, schedule=schedule, rng=rng.get_state(),
+                result.update(step=end, grid=schedule.tolist(), x=saved, schedule=schedule, rng=rng.get_state(),
                               identity=identity, model=str(self.sd_model_name), sigma=b,
                               digest=hashlib.sha256(saved.view(torch.uint8).numpy().tobytes()).hexdigest())
                 return latent if b==0 else preview
@@ -371,8 +410,11 @@ def generate(c, parent, stop, pause, progress, route=None):
                 p.is_api = True
                 p.outpath_samples = shared.opts.outdir_txt2img_samples
                 p.outpath_grids = shared.opts.outdir_txt2img_grids
+                import time
+                started=time.perf_counter()
                 output = processing.process_images(p)
-                if not result or not output.images or shared.state.interrupted:
+                result['processing_ms']=round((time.perf_counter()-started)*1000,2)
+                if 'x' not in result or not output.images or shared.state.interrupted:
                     raise RuntimeError('Forge interrupted sampling or returned no image')
                 history = parent['history'][:] if parent else []
                 history.append(dict(start=start,end=result['step'],config=c,noise_seed=result['noise_seed']))
@@ -380,6 +422,8 @@ def generate(c, parent, stop, pause, progress, route=None):
                 infotext = image.info.get('parameters') or (getattr(output,'infotexts',None) or [''])[0]
                 infotext=master_info(infotext,route)
                 data, fmt, fallback = encode_image(image,infotext,dict(model=result['model'],segments=history,digest=result['digest']),shared.opts,images.save_image_with_geninfo)
+                result['elapsed_ms']=round((time.perf_counter()-started)*1000,2)
+                print('[Timeline] job',start,'->',result['step'],'parts',len(parts),'ms',result['elapsed_ms'])
                 result.update(image=data,format=fmt,infotext=infotext)
                 if fallback is not None:
                     result['display_png'] = fallback
@@ -423,6 +467,8 @@ class Sessions:
         self.lock = threading.RLock()
         self.pause = threading.Event()
         self.records = {}
+        self.images = {}
+        self.references = {}
         self.sequence = 0
         self.job = dict(state='idle')
         self.runner = runner
@@ -431,7 +477,7 @@ class Sessions:
 
     def status(self):
         with self.lock:
-            return dict(protocol=2,seed_nodes=True,latent_decode=True,decode_job=self.decode_job.copy(),job=self.job.copy(), records=[
+            return dict(protocol=2,grouped=True,retention=True,images=[dict(id=k) for k in self.images],seed_nodes=True,latent_decode=True,decode_job=self.decode_job.copy(),job=self.job.copy(), records=[
                 {k:v for k,v in r.items() if k not in ('png','decoded_png','image','decoded_image','source_png','display_png','decoded_display_png','infotext','x','schedule','rng','identity','history')}
                 for r in self.records.values()])
 
@@ -472,13 +518,34 @@ class Sessions:
                 threading.Thread(target=decode_work,daemon=True).start()
                 return self.decode_job.copy()
 
+            if action == 'retain':
+                owner=d.get('workspace')
+                ids=d.get('ids')
+                if not isinstance(owner,str) or not re.fullmatch('[a-z0-9]{8,64}',owner) or not isinstance(ids,list) or not all(isinstance(k,str) for k in ids):
+                    raise ValueError('Invalid workspace references')
+                self.references[owner]=set(ids).intersection(self.records)
+                protected=set().union(*self.references.values())
+                for key,r in list(self.records.items()):
+                    if r.get('workspace')!=owner or key in protected:
+                        continue
+                    if r.get('image'):
+                        self.images[key]={k:r[k] for k in ('image','format','display_png','decoded_image','decoded_format','decoded_display_png') if k in r}
+                    del self.records[key]
+                while len(self.images)>LIMIT:
+                    del self.images[next(iter(self.images))]
+                return {}
             if action == 'delete':
+                if any(d.get('id') in ids for ids in self.references.values()):
+                    raise ValueError('This record is referenced by a workspace')
                 if d.get('id') not in self.records:
                     raise ValueError('Unknown checkpoint')
                 del self.records[d['id']]
                 return {}
             if action != 'run' or len(self.records) >= LIMIT:
                 raise ValueError('Delete a saved result first (96 maximum) or check the action')
+            owner=d.get('workspace')
+            if owner is not None and (not isinstance(owner,str) or owner not in self.references):
+                raise ValueError('Unknown workspace')
             c = config(d.get('config'))
             pid = d.get('parent')
             parent = self.records.get(pid)
@@ -495,6 +562,9 @@ class Sessions:
                     raise ValueError('Hires fix requires a completed base pass in Forge memory')
                 route['source']=source
             stop=start+len(route['points'])-1 if route else d.get('stop',c['steps'])
+            if route:
+                route['parts']=continuations(d['route'].get('continuations',[]),route,c,start)
+                stop+=sum(len(part['points'])-1 for part,_ in route['parts'])
             if type(stop)!=int or not start < stop <= (2500 if route else c['steps']):
                 raise ValueError('Choose a future step or start a new image')
             uid = uuid4().hex
@@ -510,7 +580,7 @@ class Sessions:
                         history = parent['history'][:] if parent else []
                         history.append(dict(start=start,end=r['step'],config=c))
                         self.sequence += 1
-                        r.update(id=uid,parent=pid,config=c,history=history,number=self.sequence,
+                        r.update(id=uid,workspace=owner,parent=pid,config=c,history=history,number=self.sequence,
                                  source=parent['number'] if parent else None)
                         self.records[uid]=r
                         self.job.update(state='complete' if r.get('position',r['step'])==c['steps'] else 'paused',step=r['step'])
@@ -546,7 +616,9 @@ def mount(_, app):
             key=key.removesuffix('-latent')
             data=None
             with sessions.lock:
-                if key in sessions.records:
+                if key in sessions.images:
+                    data,fmt=image_response_data(sessions.images[key],decoded,display)
+                elif key in sessions.records:
                     data,fmt=image_response_data(sessions.records[key],decoded,display)
             if data is not None:
                 return Response(data,media_type=IMAGE_TYPES[fmt],headers={

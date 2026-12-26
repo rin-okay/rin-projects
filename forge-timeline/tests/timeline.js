@@ -190,6 +190,7 @@ function testWorkflow(text=testSample){
 
  await run();console.log('complete',activeStep,total,paused, gallery.length, jobs.length,jobs.map(x=>[x.route.points[0],x.route.points.at(-1),x.config.cfg_scale]))
  if(activeStep!==total||paused||!jobs.some(j=>j.route.reset)||!jobs.some(j=>j.route.sourceId))throw Error('completion')
+ if(workspaceTabs.find(t=>t.id===branchID).checkpointId)throw Error('Old checkpoint still marked current after sampling advanced')
  restoreSnapshot(checkpoints[0]);console.log('restored',activeStep,config._live.id);duplicateTabById(branchID);await run();console.log('branched',activeStep,total)
  if(activeStep!==total)throw Error('branch')
  resetRun();setImg2imgEnabled(true);config.img2imgImage={name:"Test source",data:"data:image/png;base64,AA",width:864,height:488};let before=jobs.length
@@ -278,6 +279,49 @@ function testWorkflow(text=testSample){
  document.visibilityState='visible';await syncRemote()
  if(activeStep!==total||running||paused||jobs.length!==completedJobs||!gallery.some(g=>g.spec.record===config._live.id))throw Error('Reload after completed hires')
  console.log('Disconnected run, reload, idempotent checkpoints and gallery recovery passed')
+ // Reproduce restoring a saved configuration after page reset, then pressing
+ // Resume, with multiple scheduled checkpoints and disconnected completion.
+ grouped=true
+ importMeta('forest\\nSteps: 21, Sampler: Euler a, CFG scale: 6, Seed: 42, Size: 736x432')
+ const cpNodes=[4,9,15].map(at=>({id:uid(),type:'checkpoint',clock:'scheduler',at,name:'At '+at}))
+ stages[0].nodes.push(...cpNodes,{id:uid(),type:'pause',clock:'scheduler',at:9})
+ draw()
+ const savedGet=localStorage.getItem,savedSet=localStorage.setItem,savedRemove=localStorage.removeItem,storage=new Map()
+ localStorage.getItem=k=>storage.get(k)||null;localStorage.setItem=(k,v)=>storage.set(k,v);localStorage.removeItem=k=>storage.delete(k)
+ persistSaves()
+ let loadedId=loadSaves()
+ loadTabState(workspaceTabs.find(t=>t.id===loadedId))
+ await run()
+ if(!paused||activeStep!==9||tabCheckpoints().length!==2)throw Error('Loaded configuration did not capture both scheduled checkpoints')
+ const firstTwo=tabCheckpoints().map(c=>[c.id,JSON.stringify(c.state),c.state.config._live.id])
+ if(firstTwo[0][2]===firstTwo[1][2])throw Error('Scheduled checkpoints share an incorrect latent')
+ // A second page reload at the pause, then resume while disconnected.
+ persistSaves();loadedId=loadSaves();loadTabState(workspaceTabs.find(t=>t.id===loadedId))
+ document.visibilityState='hidden';await run()
+ document.visibilityState='visible';remoteReady=false;remoteOffset=0
+ await syncRemote()
+ if(activeStep!==21||paused||tabCheckpoints().length!==3)throw Error('Scheduled checkpoint completion after Resume')
+ for(const [id,state,record] of firstTwo){
+  const cp=tabCheckpoints().find(c=>c.id===id)
+  if(JSON.stringify(cp?.state)!==state||!records.some(r=>r.id===record)||!protectedRecords().includes(record))throw Error('Earlier checkpoint replaced or evicted on completion')
+ }
+ const finalRecord=config._live.id
+ for(const n of cpNodes){
+  const event=plan.find(e=>e.node?.id===n.id),saved=tabCheckpoints().find(c=>c.nodeId===n.id)
+  if(!saved||saved.state.activeStep!==n.at||saved.state.config._live.id===finalRecord)throw Error('Checkpoint state replaced by final render')
+ }
+ const completedState=takeSnapshot(),cpEvent=plan.find(e=>e.node?.id===cpNodes[0].id)
+ if(!restoreTimelineCheckpoint(cpEvent)||activeStep!==4||config._live.id!==tabCheckpoints().find(c=>c.nodeId===cpNodes[0].id).state.config._live.id)throw Error('Completed node does not restore its own latent')
+ // Recompiled plan may shift event offsets; restoring a stable node anchor
+ // must not mistakenly restore the final timeline cursor instead.
+ const stable=takeSnapshot(),expectedCursor=cursor
+ stable.cursor=plan.length
+ loadTabState({id:branchID,name:branchName,state:stable})
+ if(cursor!==expectedCursor||activeStep!==4)throw Error('Checkpoint cursor anchor not restored')
+ loadTabState({id:branchID,name:branchName,state:completedState})
+ localStorage.getItem=savedGet;localStorage.setItem=savedSet;localStorage.removeItem=savedRemove
+ console.log('Scheduled checkpoints remain distinct and restorable after saved-config reload, Resume and disconnected completion')
+
 
  grouped=true
  importMeta(original+'\\nNegative prompt: [fog::0.3]\\nSteps: 21, Sampler: Euler a, CFG scale: 1, Seed: 123, Size: 736x432')

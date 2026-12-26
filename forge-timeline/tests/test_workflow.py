@@ -140,3 +140,43 @@ class GalleryRetentionTests(unittest.TestCase):
         self.assertNotIn('2',records)
         self.assertIn('1',retained[-1])
         self.assertIn('3',retained[-1])
+
+    def test_checkpoint_events_bound_to_distinct_retained_records(self):
+        records={}
+        refs=set()
+        counter=0
+        def bridge(d=None):
+            nonlocal counter,refs
+            if d is None:return dict(protocol=2,retention=True,grouped=True,records=list(records.values()))
+            if d['action']=='retain':
+                refs=set(d['ids'])
+                for k in list(records):
+                    if k not in refs:del records[k]
+                return {}
+            if d['action']=='delete':
+                records.pop(d['id'],None)
+                return {}
+            if d['action']=='run':
+                counter+=1
+                uid=str(counter)
+                parent=d.get('parent')
+                if parent:self.assertIn(parent,records)
+                stop=d['route']['points'][-1]
+                records[uid]=dict(id=uid,step=stop,sigma=0 if stop==3 else 3-stop)
+                return dict(id=uid)
+            raise AssertionError(d)
+        worker=Workflow(bridge)
+        ops=[]
+        for n in range(3):
+            ops.append(dict(type='segment',local=n,config={},route=dict(points=[n,n+1]),**{'global':n}))
+            if n<2:
+                ops.append(dict(type='event',checkpoint=dict(nodeId='node'+str(n),stage=0,local=n+1,**{'global':n+1})))
+        worker.command(dict(action='start',id='checkpoint-test-12345',base=dict(config={},activeStep=0,workspace='testworkspace',protect=[]),ops=ops))
+        deadline=time.monotonic()+2
+        while worker.current['status']=='running' and time.monotonic()<deadline:time.sleep(.01)
+        self.assertEqual(worker.current['status'],'complete',worker.current.get('error'))
+        log=worker.command(dict(action='sync',id='checkpoint-test-12345',restore=True))['log']
+        captures=[entry['checkpoint'] for entry in log if 'checkpoint' in entry]
+        self.assertEqual([(c['nodeId'],c['recordId']) for c in captures],[('node0','1'),('node1','2')])
+        self.assertEqual(set(records),{'1','2','3'})
+        self.assertEqual(refs,{'1','2','3'})

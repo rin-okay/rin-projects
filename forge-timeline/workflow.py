@@ -16,7 +16,7 @@ def batches(ops, enabled):
             fixed = {k:v for k,v in first['config'].items() if k != 'cfg_scale'}
             for j in range(end, len(ops)):
                 op = ops[j]
-                if any(op.get(k) for k in ('preview','render','pin','hires','pause')):
+                if any(op.get(k) for k in ('preview','render','pin','hires','pause','checkpoint')):
                     break
                 if op['type'] == 'segment':
                     if {k:v for k,v in op['config'].items() if k != 'cfg_scale'} != fixed:
@@ -143,8 +143,12 @@ class Workflow:
                             keep.add(parent)
                             rollover=False
                         release(previous)
-                    if op.get('pin') and parent:
+                    if (op.get('pin') or op.get('checkpoint')) and parent:
                         keep.add(parent)
+                    if op.get('checkpoint'):
+                        # Bind this event to the actual latent on the PC before
+                        # later sampling can replace the active parent.
+                        entry['checkpoint']=dict(op['checkpoint'],recordId=parent)
                     if op.get('render') and parent and rec['sigma']!=0:
                         job=self.bridge(dict(action='decode',id=parent))
                         while job['state']=='running':

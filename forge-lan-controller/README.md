@@ -154,8 +154,7 @@ private LAN address as the controller, on port 7863.
    creates its bridge key, start Forge, then start Timeline again. If Forge
    was already running when you first clicked Timeline, stop Timeline and
    restart Forge, then start Timeline.
-5. Click Open Timeline on the service card. The link contains a fresh
-   browser key each time Timeline starts. Do not share it.
+5. Click Open Timeline on the service card. No browser login is needed. Access is limited to the trusted LAN by the firewall.
 
 ### Updates
 

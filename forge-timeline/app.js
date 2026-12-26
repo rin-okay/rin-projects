@@ -1,15 +1,11 @@
 'use strict'
 const $=id=>document.getElementById(id)
-if(location.hash.length>1){
-  sessionStorage.session=location.hash.slice(1)
-  history.replaceState(null,'','/')
-}
 const fields=['prompt','negative_prompt','cfg_scale','width','height','seed','steps','sampler_name','scheduler']
 const numeric=['width','height','seed','steps','cfg_scale']
 let records=[], current=null, job={}, online=false, busy=false, pending=false, lastJob, message='', lastSignature=''
 const urls=new Map()
 async function request(path,data){
-  const res=await fetch('/'+path,{method:data?'POST':'GET',headers:{'X-Session':sessionStorage.session||'','Content-Type':'application/json'},body:data?JSON.stringify(data):undefined})
+  const res=await fetch('/'+path,{method:data?'POST':'GET',headers:{'Content-Type':'application/json'},body:data?JSON.stringify(data):undefined})
   if(!res.ok){
     const err=await res.json().catch(()=>({}))
     throw Error(err.detail||'Forge bridge error '+res.status)

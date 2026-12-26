@@ -1,9 +1,7 @@
 """Run alongside Forge with Python 3.10+. No pip packages required."""
 import argparse
 import json
-import os
 import re
-import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib import request, error, parse
@@ -18,18 +16,27 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length',str(len(data)))
         self.send_header('Cache-Control','no-store')
         self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('Referrer-Policy','no-referrer')
         self.send_header('Content-Security-Policy',"default-src 'self'; connect-src 'self'; img-src blob:; frame-ancestors 'none'; base-uri 'none'")
         self.end_headers()
         self.wfile.write(data)
 
     def do_GET(self):
+        # The companion is a trusted-LAN service. Reject cross-site requests
+        # and DNS-rebinding hostnames without requiring a browser login.
+        host=self.headers.get('Host','')
+        if host not in self.server.allowed_hosts:
+            return self.reply(403,b'{"detail":"Open Timeline using its LAN IP address"}')
+        origin=self.headers.get('Origin')
+        if origin and origin != 'http://'+host:
+            return self.reply(403,b'{"detail":"Cross-origin request rejected"}')
         if self.command=='GET' and self.path in ('/','/app.js','/style.css'):
             name,mime={'/':('index.html','text/html; charset=utf-8'),'/app.js':('app.js','text/javascript'),'/style.css':('style.css','text/css')}[self.path]
             return self.reply(200,(ROOT/name).read_bytes(),mime)
-        if not secrets.compare_digest(self.headers.get('X-Session','').encode(),self.server.session.encode()):
-            return self.reply(403,b'{"detail":"Open the full link printed by companion.py"}')
         body=None
         if self.command=='POST' and self.path=='/command':
+            if self.headers.get_content_type()!='application/json':
+                return self.reply(415,b'{"detail":"Expected application/json"}')
             size=self.headers.get('Content-Length','')
             if not re.fullmatch('[0-9]{1,5}',size) or not 0<int(size)<=65536:
                 return self.reply(400,b'{"detail":"Invalid command size"}')
@@ -68,10 +75,13 @@ def main():
     with ThreadingHTTPServer((args.host,args.port),Handler) as server:
         server.target=args.forge.rstrip('/')+'/rin-timeline/v1'
         server.key=key.read_text().strip()
-        server.session=os.environ.get("RIN_TIMELINE_SESSION") or secrets.token_hex(24)
-        if not re.fullmatch("[0-9a-f]{48}",server.session):
-            parser.error("Invalid controller session key")
-        print(f'Open http://{args.host}:{args.port}/#{server.session}',flush=True)
+        # For LAN access bind the PC's actual private IPv4 address rather
+        # than all interfaces. Controller already supplies this address.
+        actual_port=server.server_port
+        server.allowed_hosts={f'{args.host}:{actual_port}'}
+        if args.host in ('localhost','127.0.0.1'):
+            server.allowed_hosts.update({f'localhost:{actual_port}',f'127.0.0.1:{actual_port}'})
+        print(f'Open http://{args.host}:{actual_port}/',flush=True)
         server.serve_forever()
 
 

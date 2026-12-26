@@ -53,7 +53,6 @@ class Service:
         self.started = None
         self.prepare = None
         self.update_status = ""
-        self.session = None
         self.lock = threading.RLock()
         self.log = data / (name + '.log')
 
@@ -73,8 +72,8 @@ class Service:
                 pid=self.job.pid if self.job else None, listening=listening,
                 status=('running' if listening else 'starting / not listening') if count else ('external listener' if listening else 'stopped'),
                 uptime=int(time.time()-self.started) if count else 0, port=self.config['port'],
-                update=self.update_status, url=(f"http://{self.config['health_host']}:{self.config['port']}/#{self.session}"
-                    if self.name=='timeline' and count and listening and self.session else None))
+                update=self.update_status, url=(f"http://{self.config['health_host']}:{self.config['port']}/"
+                    if self.name=='timeline' and count and listening else None))
 
     def action(self, action):
         with self.lock:
@@ -97,9 +96,6 @@ class Service:
                 env = dict(os.environ, PYTHONUNBUFFERED='1', GRADIO_ANALYTICS_ENABLED='False',
                     HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1', GIT_TERMINAL_PROMPT='0', GCM_INTERACTIVE='Never')
                 env.update(self.config.get('env', {}))
-                if self.name == 'timeline':
-                    self.session = secrets.token_hex(24)
-                    env['RIN_TIMELINE_SESSION'] = self.session
                 if self.log.exists() and self.log.stat().st_size > 8*1024*1024:
                     os.replace(self.log, self.log.with_suffix('.previous.log'))
                 self.job = winjob.Job(self.config['command'], Path(self.config['cwd']), env, self.log)

@@ -13,7 +13,7 @@
 <div class="promptgroups" id="promptGroups" role="group" aria-label="Prompt tags"><div class="subbuttons" id="scheduleButtons"></div><div class="subbuttons" id="loraButtons"></div><div class="subbuttons" id="cfgButtons"></div><div class="subbuttons" id="noiseList"></div></div>
 </section>
 <details open class="panel config"><summary><h2>Generation settings</h2><span id="configSummary" class="tiny muted"></span></summary><div class="pad divider fields" id="configFields"></div><div class="pad divider metadata-action"><button type="button" id="importBtn" class="ghost">Import metadata</button></div></details>
-<details class="panel lorabar hiresbar" id="hiresSettings"><summary><h2>Hires fix</h2><span class="tiny muted" id="hiresSummary"></span><label class="hirescheck" aria-label="Enable Hires fix"><input type="checkbox" id="hiresEnabled" aria-label="Enable Hires fix"></label></summary><div class="pad divider fields" id="hiresFields"></div></details>
+<details class="panel lorabar hiresbar" id="hiresSettings"><summary><h2 id="hiresSettingsTitle">Hires fix</h2><span class="tiny muted" id="hiresSummary"></span><label class="hirescheck" aria-label="Enable Hires fix"><input type="checkbox" id="hiresEnabled" aria-label="Enable Hires fix"></label></summary><div class="pad divider fields" id="hiresFields"></div></details>
 <details open class="panel lorabar" id="loraDetails"><summary><h2>Sliders</h2><span class="tiny muted" id="loraCount"></span></summary><div class="divider slider-editor"><div class="slider-tabs" role="tablist" aria-label="Slider editor"><button type="button" id="promptSliderTab" role="tab" aria-controls="promptSliderList">Prompts</button><button type="button" id="loraSliderTab" role="tab" aria-controls="loraList">LoRAs</button></div><div id="promptSliderList" role="tabpanel" aria-labelledby="promptSliderTab"></div><div id="loraList" role="tabpanel" aria-labelledby="loraSliderTab"></div></div></details>
 
 <section class="panel" id="timelinePanel"><div class="timeline-bar"><h2>Timeline</h2><button id="addBtn">+ Node</button></div><div id="totalSummary" aria-label="Timeline quick links"></div><div id="timelineBody">
@@ -96,7 +96,7 @@
    <div class="dock-action-pair"><button id="runBtn" class="primary">Resume</button><button id="newBtn">New</button></div>
   </div>
  </div>
- <div class="dock-gallery"><div id="galleryList" class="gallery-list" aria-label="Rendered images"><span class="gallery-empty">No renders yet</span></div><div class="gallery-save-box" role="group" aria-label="Context actions"><button id="galleryContext2" type="button" title="Clear the gallery" aria-label="Clear gallery">Clear</button><button id="galleryContext3" type="button" title="Add a scheduled prompt at the current generation position" aria-label="Add prompt">+Prompt</button><button id="gallerySave" type="button" title="Download current preview" aria-label="Download preview"><span id="gallerySaveText">Save</span></button><span id="gallerySaveStatus" class="visually-hidden" role="status"></span></div></div>
+ <div class="dock-gallery"><div id="galleryList" class="gallery-list" aria-label="Gallery checkpoints"><span class="gallery-empty">No renders yet</span></div><div class="gallery-save-box" role="group" aria-label="Context actions"><button id="galleryContext2" type="button" title="Clear gallery checkpoints" aria-label="Clear gallery checkpoints">Clear</button><button id="galleryContext3" type="button" title="Add a scheduled prompt at the current generation position" aria-label="Add prompt">+Prompt</button><button id="gallerySave" type="button" title="Download current preview" aria-label="Download preview"><span id="gallerySaveText">Save</span></button><span id="gallerySaveStatus" class="visually-hidden" role="status"></span></div></div>
 </div>
 </section>
 <aside class="browser-detail popout-layer" id="browserDetail" hidden><div class="lightbox-card popout-card" id="lightboxCard" role="dialog" aria-modal="true" aria-label="Image viewer">
@@ -108,6 +108,7 @@
  </div>
  <div class="lightbox-bottom" id="lightboxBottom">
   <div class="viewer-summary" id="viewerSummary"></div>
+  <div class="viewer-imports" id="viewerGalleryActions" hidden><button id="viewerRestoreGallery" type="button">Restore checkpoint</button><button id="viewerRemoveGallery" type="button">Remove from gallery</button></div>
   <div class="viewer-imports" id="viewerImports"><button id="viewerToTxt" type="button">Import txt2img</button><button id="viewerToImg" type="button">Import img2img</button></div>
   <details class="viewer-metadata" id="viewerMetaDetails"><summary>Metadata</summary><pre id="viewerMetadata"></pre></details>
  </div>

@@ -103,3 +103,40 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(result['status'],'paused')
         self.assertEqual(result['step'],2)
         self.assertEqual(len(self.jobs),1)
+
+
+class GalleryRetentionTests(unittest.TestCase):
+    def test_first_new_seed_preview_remains_pinned_without_browser(self):
+        records={}
+        retained=[]
+        deleted=[]
+        def bridge(d=None):
+            if d is None:
+                return dict(protocol=2,retention=True,records=list(records.values()))
+            if d['action']=='retain':
+                retained.append(set(d['ids']))
+                return {}
+            if d['action']=='delete':
+                deleted.append(d['id'])
+                records.pop(d['id'],None)
+                return {}
+            if d['action']=='run':
+                uid=str(len(records)+len(deleted)+1)
+                stop=d['route']['points'][-1]
+                records[uid]=dict(id=uid,step=stop,sigma=0 if stop==3 else 1)
+                return dict(id=uid)
+            raise AssertionError(d)
+        worker=Workflow(bridge)
+        ops=[]
+        for n in range(3):
+            ops.append(dict(type='segment',local=n,config={},route=dict(points=[n,n+1]),**{'global':n}))
+            ops.append(dict(type='event',preview=True,pin=n==2,render=n==2))
+        worker.command(dict(action='start',id='gallery-test-12345',base=dict(config=dict(waitForPreview=True),activeStep=0,workspace='testworkspace',protect=[]),ops=ops))
+        deadline=time.monotonic()+2
+        while worker.current['status']=='running' and time.monotonic()<deadline:time.sleep(.01)
+        self.assertEqual(worker.current['status'],'complete',worker.current.get('error'))
+        self.assertIn('1',records)
+        self.assertIn('3',records)
+        self.assertNotIn('2',records)
+        self.assertIn('1',retained[-1])
+        self.assertIn('3',retained[-1])

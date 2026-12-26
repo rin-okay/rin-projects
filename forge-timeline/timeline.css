@@ -593,3 +593,8 @@ body.prompt-active .shell{padding-bottom:2px}
 
 /* Pinch and pan stay on the real preview image; retain native image callouts. */
 #dockPreviewOpen,#dockImage,#viewerImage{touch-action:none}
+
+#viewerGalleryActions[hidden],#viewerRestoreGallery[hidden]{display:none!important}
+#viewerGalleryActions #viewerRemoveGallery{color:var(--muted);border-color:var(--line)}
+
+.hiresbar summary .hirescheck[hidden]{display:none!important}

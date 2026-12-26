@@ -142,7 +142,33 @@ const blankMetadata='Steps: 30, Sampler: Euler a, Schedule type: Automatic, CFG 
 let config, stages, packages, raw=blankMetadata, imported={}, plan=[], rows=[], total=0, cursor=0, running=false, paused=false, timer=null, pauseRequested=false, doneEvents=new Set(), overrides={}, liveCfg=null, lastPreview=null, activeStep=0, activeStage=0;
 let gallery=[], gallerySelected=null;
 try{gallery=JSON.parse(localStorage.getItem('timeline-gallery-v1')||'[]').filter(g=>g.spec?.record&&g.src).slice(0,96)}catch{gallery=[]}
-function storeGallery(){try{localStorage.setItem('timeline-gallery-v1',JSON.stringify(gallery))}catch{}}
+let galleryStorageFailed=false,galleryRevision=0
+function storeGallery(){
+ galleryRevision++
+ try{localStorage.setItem('timeline-gallery-v1',JSON.stringify(gallery));galleryStorageFailed=false}
+ catch{if(!galleryStorageFailed){galleryStorageFailed=true;failLive(Error('Gallery storage is full. New gallery checkpoints remain available until this page is closed.'))}}
+}
+function galleryState(item){
+ const state=item?.state
+ return state?.config?._live?.id&&state.config._live.id===item?.spec?.record&&state.stages?.length?state:null
+}
+function galleryRestorable(item){return !!galleryState(item)&&item.latentAvailable!==false}
+function addGalleryCheckpoint(src,spec){
+ if(!spec?.record||config._live?.id!==spec.record)return null
+ const existing=gallery.find(g=>g.spec.record===spec.record&&!!g.spec.decoded===!!spec.decoded)
+ if(existing){
+  // Never overwrite the history of an image that was captured earlier.
+  if(spec.render&&!existing.spec.render){existing.spec.render=true;storeGallery()}
+  return existing
+ }
+ const state=takeSnapshot()
+ state.previewSpec=copyState(spec)
+ state.paused=state.cursor<plan.length
+ delete state.config.waitForPreview
+ const item={id:uid(),src,spec:copyState(spec),branch:branchName,created:Date.now(),state}
+ gallery.unshift(item);gallery=gallery.slice(0,96);storeGallery()
+ return item
+}
 let dockMode='shortcuts';try{let savedMode=localStorage.getItem('forge-dock-mode');if(['shortcuts','checkpoints','tabs'].includes(savedMode))dockMode=savedMode}catch{};let dockMenuAnchor=null;
 let archive=[], workspaceKey=uid()+uid()
 function archiveCurrent(){
@@ -154,6 +180,7 @@ function archiveCurrent(){
 }
 function protectedRecords(){
  const states=[...workspaceTabs.filter(t=>t.id!==branchID),...checkpoints,...archive,...branches].map(x=>x.state)
+ states.push(...gallery.filter(g=>galleryRestorable(g)).map(g=>g.state))
  return [...new Set([config,...states.map(s=>s?.config)].flatMap(c=>[c?._live?.id,c?._baseImage]).filter(Boolean))]
 }
 function restoreArchived(item){
@@ -933,7 +960,7 @@ function cfgTagDialog(t,part=0){tagTextDialog(t,'CFG schedule',v=>{let q=cfgSour
  $('#pText').oninput=render;render();
 }
 function canToggleHires(){return !liveLock&&!running&&activeStage===0}
-function canEditHires(){return !liveLock&&!running&&(activeStage===0||config._live?.sigma===0)}
+function canEditHires(){return !liveLock&&!running&&!decodingNow&&(activeStage===0||config._live?.sigma===0)}
 function canHiresNow(){return !liveLock&&!running&&!decodingNow&&config._live?.sigma===0}
 function nextHiresScaleLimit(){
  const pass=plan.findLast(e=>e.stage===activeStage)
@@ -996,7 +1023,7 @@ function setAppView(view){
  document.body.classList.toggle('browser-active',view==='viewer')
  document.body.classList.toggle('prompt-active',view==='generate')
  box.scrollTop=appScroll[view]||0
- if(view==='params')renderImg2imgSettings()
+ if(view==='params'){renderImg2imgSettings();renderHiresSettings()}
  if(view==='settings')renderUiSettings()
  if(view==='viewer')renderViewer()
  if(view==='timeline')renderTimeline()
@@ -1067,16 +1094,28 @@ function sliderMarkup(kind,key,label,value,min,max,step,locked){
 }
 function bindSliderReadout(el){if(el.type==='range')el.oninput=()=>{let output=el.closest('label')?.querySelector('output');if(output)output.textContent=el.value}}
 function renderHiresSettings(){
- let enabled=stages.length>1,st=hiresDraft(),locked=!canEditHires(),checkbox=$('#hiresEnabled'),draft=st===config.nextHires;
- checkbox.checked=enabled;checkbox.disabled=!canToggleHires();
- $('#hiresSummary').textContent=(draft?'Next: ':'')+st.scale+'× · '+st.steps+' steps'+(enabled?'':' · Off');
- let fields=[['scale','Upscale','number','0.1',1,draft?nextHiresScaleLimit():8],['strength','Denoising strength','number','0.05',.01,1],['steps','Steps','range','1',1,300],['cfg','CFG','range','0.1',0,30],['upscaler','Upscaler','text']];
+ const enabled=stages.length>1,st=hiresDraft(),locked=!canEditHires(),checkbox=$('#hiresEnabled')
+ // Any unattached template (first or repeated hires) edits only the next
+ // pass. Never mutate the completed stage, even if restored from a gallery.
+ const draft=!stages.includes(st),next=activeStage>0||canHiresNow(),passIndex=draft?stages.length:stages.indexOf(st)
+ const limit=draft?nextHiresScaleLimit():8
+ if(draft)st.scale=Math.min(st.scale,limit)
+ checkbox.checked=enabled;checkbox.disabled=!canToggleHires()
+ $('.hirescheck').hidden=activeStage>0
+ $('#hiresSettingsTitle').textContent=next?'Next Hiresfix':'Hires fix'
+ const updateSummary=()=>{$('#hiresSummary').textContent=(next?'Pass '+passIndex+' · ':'')+st.scale+'× · '+st.steps+' steps'+(!enabled&&!next?' · Off':'')}
+ updateSummary()
+ let fields=[['scale','Upscale','number','0.1',1,limit],['strength','Denoising strength','number','0.05',.01,1],['steps','Steps','range','1',1,300],['cfg','CFG','range','0.1',0,30],['upscaler','Upscaler','text']];
  $('#hiresFields').innerHTML=fields.map(([k,label,type,step,min,max])=>type==='range'?sliderMarkup('hires',k,label,st[k],min,max,step,locked):'<label '+(k==='upscaler'?'class="wide"':'')+'>'+label+'<input data-hires="'+k+'" type="'+type+'" '+(type==='number'?'step="'+step+'" min="'+min+'" max="'+max+'"':'')+' value="'+esc(st[k]??'Latent')+'" '+(locked?'disabled':'')+'></label>').join('');
  $('#hiresFields').querySelectorAll('[data-hires]').forEach(el=>{bindSliderReadout(el);el.onchange=()=>{
+  if(!canEditHires())return
   let k=el.dataset.hires,old=st.steps,field=fields.find(f=>f[0]===k);
   st[k]=el.type==='number'||el.type==='range'?clamp(number(el.value,st[k]),el.type==='range'?Number(el.min):field[4],el.type==='range'?Number(el.max):field[5]):el.value;
   if(k==='steps'){st.steps=Math.round(st.steps);for(let n of st.nodes||[]){if(n.type==='render'&&n.at===old)n.at=st.steps;else if(n.clock==='scheduler')n.at=clamp(n.at,0,st.steps)}}
-  if(draft){renderHiresSettings();scheduleWorkspaceSave()}else{if(enabled)syncTagNodes();recompileFuture();scheduleWorkspaceSave()}
+  // Don't rebuild the fields on change: on touch keyboards that destroys
+  // the next input before its tap/focus is processed.
+  if(draft){el.value=st[k];updateSummary();scheduleWorkspaceSave()}
+  else{if(enabled)syncTagNodes();recompileFuture();scheduleWorkspaceSave()}
  }});
 }
 function configUI(){
@@ -1222,10 +1261,11 @@ async function paintLive(render=false,saved=null,record=false,decoded=false){
  if($('#dockImage').getAttribute('src')!==src){dockZoom.reset();$('#dockImage').src=src}$('#dockImage').hidden=false
  const spec=saved||{step:activeStep,sigma:rec?.sigma??0,width:c.width,height:c.height,seed:config.seed,latentKey,lastNoiseSeed,record:id,render,decoded,format:fmt,metadata:id?currentMetadata(activeStage):null,folder:stages[0].img2img?'img2img':'txt2img',branch:branchName}
  previewSpec=copyState(spec);paintedPreviewBranch=branchID;paintedPreviewSpec=copyState(spec)
- lastPreview=spec.step;gallerySelected=null
+ lastPreview=spec.step
+ gallerySelected=gallery.find(g=>g.spec.record===id&&!!g.spec.decoded===decoded)?.id??null
  if(record&&id){
-  const item={id:uid(),src,spec:copyState(spec),branch:branchName}
-  gallery.unshift(item);gallery=gallery.slice(0,96);gallerySelected=item.id;storeGallery()
+  const item=addGalleryCheckpoint(src,spec)
+  if(item)gallerySelected=item.id
   addToBrowser(id,stages[0].img2img?'img2img':'txt2img',decoded)
  }
  renderGallery();scheduleWorkspaceSave()
@@ -1335,12 +1375,11 @@ function captureRemote(render=false,decoded=false){
  const rollover=config.waitForPreview
  if(rollover){
   delete config.waitForPreview
-  gallery=[];gallerySelected=null;storeGallery()
+  if(!gallery.some(g=>galleryState(g)?.config.generationId===config.generationId)){
+   gallery=[];gallerySelected=null;storeGallery()
+  }
  }
- if((render||rollover)&&!gallery.some(x=>x.spec.record===id&&!!x.spec.decoded===decoded)){
-  gallery.unshift({id:uid(),src:imagePath(id,decoded,fmt),spec:copyState(previewSpec),branch:branchName})
-  gallery=gallery.slice(0,96);storeGallery()
- }
+ if(render||rollover)addGalleryCheckpoint(imagePath(id,decoded,fmt),previewSpec)
  if(render){
   const existing=gallery.find(x=>x.spec.record===id&&!!x.spec.decoded===decoded)
   if(existing&&!existing.spec.render){existing.spec.render=true;storeGallery()}
@@ -2040,7 +2079,11 @@ function paintLightbox(){
  let list=lightboxItems(),item=list[lightboxIndex];if(!item)return;
  let img=$('#viewerImage'),isBrowser=lightboxMode==='browser';let dims=isBrowser?item:item.spec;$('#lightboxStage').style.setProperty('--lightbox-ratio',Math.max(0.3,Math.min(4,(Number(dims.width)||864)/(Number(dims.height)||488))));
  viewerItem=isBrowser?item:null;
- $('#lightboxBottom').hidden=!isBrowser;$('#viewerSummary').hidden=!isBrowser;$('#viewerMetaDetails').hidden=!isBrowser;
+ const galleryEntry=!isBrowser&&!item.transient?gallery.find(g=>g.id===item.id):null
+ $('#lightboxBottom').hidden=!isBrowser&&!galleryEntry;$('#viewerGalleryActions').hidden=!galleryEntry;$('#viewerSummary').hidden=!isBrowser&&!galleryEntry;
+ $('#viewerRestoreGallery').hidden=!galleryRestorable(galleryEntry);
+ $('#viewerRestoreGallery').disabled=liveLock||running||decodingNow;
+ $('#viewerRemoveGallery').disabled=liveLock||running||decodingNow;$('#viewerMetaDetails').hidden=!isBrowser;
  lightboxZoom.reset();
  if(isBrowser){
   let f=item.fields;img.alt=item.name;$('#viewerName').textContent=browserName(item);
@@ -2049,7 +2092,7 @@ function paintLightbox(){
  }else{
   let f=item.spec;img.alt=item.transient?'Current preview at step '+f.step:item.branch+' render at step '+f.step;
   $('#viewerName').textContent=(item.transient?'Current preview':item.branch)+' · step '+f.step;
-  $('#viewerSummary').textContent=f.width+'×'+f.height+' · σ '+Number(f.sigma||0).toFixed(2)+' · Seed '+f.seed;
+  $('#viewerSummary').textContent=f.width+'×'+f.height+' · σ '+Number(f.sigma||0).toFixed(2)+' · Seed '+f.seed+(galleryEntry&&!galleryRestorable(galleryEntry)?' · Image only':'');
   $('#viewerMetadata').textContent=(item.transient?'current preview':'render')+'\nStep: '+f.step+'\nSigma: '+Number(f.sigma||0).toFixed(3)+'\nSeed: '+f.seed+'\nSize: '+f.width+'x'+f.height+(f.lastNoiseSeed==null?'':'\nNoise seed: '+f.lastNoiseSeed);
  }
  $('#viewerPosition').textContent=(lightboxIndex+1).toLocaleString()+' / '+list.length.toLocaleString();
@@ -2064,6 +2107,50 @@ function paintLightbox(){
 }
 function selectBrowserItem(item){if(!item)return;let index=browserItems.findIndex(i=>i.id===item.id);if(index>=0)openLightbox('browser',index)}
 function openGalleryImage(id){lightboxGallery=gallery.slice().reverse();let index=lightboxGallery.findIndex(g=>g.id===id);if(index>=0)openLightbox('gallery',index)}
+let galleryRestoreRevision=0
+async function restoreGalleryImage(id){
+ const revision=++galleryRestoreRevision
+ const item=gallery.find(g=>g.id===id)
+ if(!item)return false
+ if(liveLock||running||decodingNow){failLive(Error('Pause generation before restoring a gallery checkpoint.'));return false}
+ if(!galleryRestorable(item)){openGalleryImage(id);return false}
+ // Check the actual Forge latent, not just the availability of the image URL.
+ const tabId=branchID
+ try{
+  const {records}=await apiLive()
+  if(revision!==galleryRestoreRevision||liveLock||running||branchID!==tabId||!gallery.includes(item))return false
+  if(!records.some(r=>r.id===item.spec.record)){
+   item.latentAvailable=false;storeGallery();renderGallery();openGalleryImage(id)
+   failLive(Error('This image is still viewable, but its Forge checkpoint has expired.'));return false
+  }
+  const next=copyState(item.state),idBefore=branchID,nameBefore=branchName
+  freezeCurrent()
+  // Manual checkpoints are still seed-owned. Do not mix them into a different
+  // generation when the gallery contains results from another seed or tab.
+  if(config.generationId!==next.config.generationId||String(config.seed)!==String(next.config.seed))archiveCurrent()
+  next.branchID=idBefore;next.branchName=nameBefore
+  next.previewSpec=copyState(item.spec)
+  next.previewSpec.branch=nameBefore
+  const tab={id:idBefore,name:nameBefore,state:next,checkpointId:null},index=workspaceTabs.findIndex(t=>t.id===idBefore)
+  if(index>=0)workspaceTabs[index]=tab;else workspaceTabs.push(tab)
+  if(!$('#browserDetail').hidden)browserCloseDetail()
+  loadTabState(tab,{skipPause:true})
+  gallerySelected=item.id;renderGallery()
+  return true
+ }catch(e){failLive(e);return false}
+}
+async function reconcileGalleryRetention(){
+ if(liveLock||running||decodingNow)return
+ try{
+  const state=await apiLive()
+  if(state.retention&&!liveLock&&!running&&!decodingNow)await apiLive({action:'retain',workspace:workspaceKey,ids:protectedRecords()})
+ }catch{} // A concurrent run will reconcile references at its start.
+}
+function removeGalleryImage(id){
+ if(liveLock||running||decodingNow)return
+ gallery=gallery.filter(g=>g.id!==id);if(gallerySelected===id)gallerySelected=null
+ storeGallery();renderGallery();browserCloseDetail();reconcileGalleryRetention()
+}
 function openDockPreview(){
  if(!previewSpec&&!gallery.length)return;
  if(!previewSpec){openGalleryImage(gallery[0].id);return}
@@ -2223,7 +2310,7 @@ function viewerMetadataText(item,mode){
  return item.prompt+'\nNegative prompt: '+item.negative+'\n'+Object.entries(f).map(([k,v])=>k+': '+(/[,"\n\\]/.test(String(v))?JSON.stringify(String(v)):v)).join(', ');
 }
 function syncViewerLocks(){
- for(let id of ['viewerToTxt','viewerToImg'])$('#'+id).disabled=running;
+ for(let id of ['viewerToTxt','viewerToImg','viewerRestoreGallery','viewerRemoveGallery'])$('#'+id).disabled=running||liveLock||decodingNow;
 }
 function renderViewer(){buildBrowserItems();syncViewerLocks();requestAnimationFrame(layoutBrowser)}
 function importViewerImage(mode){
@@ -2236,9 +2323,11 @@ function importViewerImage(mode){
 document.querySelectorAll('[data-viewer-folder]').forEach(b=>b.onclick=()=>{browserScrollByFolder[viewerFolder]=$('#browserScroll').scrollTop;viewerFolder=b.dataset.viewerFolder;browserCloseDetail();buildBrowserItems(true);$('#browserScroll').scrollTop=browserScrollByFolder[viewerFolder]||0;scheduleBrowserWindow()});
 $('#viewerToTxt').onclick=()=>importViewerImage('txt2img');
 $('#viewerToImg').onclick=()=>importViewerImage('img2img');
+$('#viewerRestoreGallery').onclick=()=>restoreGalleryImage(lightboxGallery[lightboxIndex]?.id)
+$('#viewerRemoveGallery').onclick=()=>removeGalleryImage(lightboxGallery[lightboxIndex]?.id)
 let gallerySaveTimer;
 $('#galleryContext3').onclick=()=>pkgDialog();
-$('#galleryContext2').onclick=()=>{gallery=[];gallerySelected=null;storeGallery();renderGallery()};
+$('#galleryContext2').onclick=()=>{gallery=[];gallerySelected=null;storeGallery();renderGallery();reconcileGalleryRetention()};
 $('#gallerySave').onclick=()=>{
  const id=previewSpec?.record||config._live?.id
  if(!id)return failLive(Error('Generate a preview before saving.'))
@@ -2250,7 +2339,7 @@ $('#gallerySave').onclick=()=>{
  gallerySaveTimer=setTimeout(()=>{b.classList.remove('is-saved');label.textContent='Save';$('#gallerySaveStatus').textContent=''},1100)
 };
 let latestGalleryId=null;
-function renderGallery(){let root=$('#galleryList'),latest=gallery[0]?.id??null,scroll=root.scrollLeft;root.innerHTML=gallery.length?gallery.slice().reverse().map(g=>'<button class="gallery-thumb '+(g.id===gallerySelected?'selected':'')+'" data-gallery="'+g.id+'" title="'+esc(g.branch+' · step '+g.spec.step)+'" aria-label="'+esc('View '+g.branch+' render at step '+g.spec.step)+'"><img src="'+g.src+'" alt=""></button>').join(''):'<span class="gallery-empty">No renders yet</span>';root.querySelectorAll('[data-gallery]').forEach(b=>b.onclick=()=>{openGalleryImage(b.dataset.gallery)});if(latest!==latestGalleryId){latestGalleryId=latest;root.scrollLeft=root.scrollWidth;}else root.scrollLeft=scroll;}
+function renderGallery(){let root=$('#galleryList'),latest=gallery[0]?.id??null,scroll=root.scrollLeft;root.innerHTML=gallery.length?gallery.slice().reverse().map(g=>'<button class="gallery-thumb '+(g.id===gallerySelected?'selected':'')+'" data-gallery="'+g.id+'" title="'+esc((galleryRestorable(g)?'Restore ':'View ')+g.branch+' · step '+g.spec.step)+'" aria-pressed="'+String(g.id===gallerySelected)+'" aria-label="'+esc((galleryRestorable(g)?'Restore checkpoint at step ':'View image at step ')+g.spec.step)+'"><img src="'+g.src+'" alt=""></button>').join(''):'<span class="gallery-empty">No renders yet</span>';root.querySelectorAll('[data-gallery]').forEach(b=>b.onclick=()=>{if(running||liveLock)openGalleryImage(b.dataset.gallery);else restoreGalleryImage(b.dataset.gallery)});if(latest!==latestGalleryId){latestGalleryId=latest;root.scrollLeft=root.scrollWidth;}else root.scrollLeft=scroll;}
 
 $('#lastCheckpointBtn').onclick=()=>{let cp=tabCheckpoints()[0];if(!running&&cp)restoreSnapshot(cp)};
 
@@ -2386,8 +2475,9 @@ $('#newBtn').onclick=startNew;$('#hiresNow').onclick=hiresNow;
 $('#checkpointBtn').onclick=checkpointDialog;$('#addBtn').onclick=()=>nodeDialog();$('#liveMessage').onclick=()=>$('#liveMessage').hidden=true;$('#runBtn').onclick=run;$('#collapsedRunBtn').onclick=run;$('#resetBtn').onclick=()=>{archiveCurrent();resetRun();config.generationId=uid()+uid();delete config.waitForPreview;draw();repaint()};$('#renderBtn').onclick=manualDecode;$('#previewBtn').onclick=()=>repaint();const savedTabId=loadSaves();importMeta(blankMetadata);repaint();workspaceReady=true;if(workspaceTabs.length){loadTabState(workspaceTabs.find(t=>t.id===savedTabId)||workspaceTabs[0])}else{syncActiveTab();renderWorkspaceTabs();persistSaves()}setDockMode(dockMode);setAppView('generate');$('#renameTab').onclick=renameWorkspaceTab;window.addEventListener('pagehide',()=>{if(workspaceReady)persistSaves()});document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&workspaceReady)persistSaves()});if(matchMedia('(max-width:720px)').matches){document.querySelector('.checkpoints').open=false;}
 
 async function refreshMemory(){
+ const revision=galleryRevision
  const {records,images=[]}=await apiLive(),list=$('#memoryList')
- reconcileImages([...records,...images])
+ if(!running&&!liveLock&&revision===galleryRevision)reconcileImages(records,images)
  $('#memoryCount').textContent='Forge memory · '+records.length+'/96'
  list.replaceChildren()
  for(const r of records.slice().reverse()){
@@ -2407,17 +2497,21 @@ async function refreshMemory(){
  }
 }
 
-function reconcileImages(records){
- const ids=new Set(records.map(r=>r.id))
+function reconcileImages(records,images=[]){
+ const latents=new Set(records.map(r=>r.id)),ids=new Set([...latents,...images.map(r=>r.id)])
  for(let i=viewerSamples.length-1;i>=0;i--){
   const id=viewerSamples[i].file
   if(id.length===32&&!ids.has(id))viewerSamples.splice(i,1)
  }
- gallery=gallery.filter(item=>ids.has(item.spec.record));storeGallery()
+ gallery=gallery.filter(item=>ids.has(item.spec.record))
+ for(const item of gallery)if(galleryState(item))item.latentAvailable=latents.has(item.spec.record)
+ if(!gallery.some(g=>g.id===gallerySelected))gallerySelected=null
+ storeGallery()
  renderGallery()
  try{localStorage.setItem('timeline-browser-v2',JSON.stringify(viewerSamples.filter(x=>x.file.length===32)))}catch{}
 }
-apiLive().then(s=>{if(!running)reconcileImages([...s.records,...(s.images||[])])}).catch(failLive)
+const initialGalleryRevision=galleryRevision
+apiLive().then(s=>{if(!running&&!liveLock&&galleryRevision===initialGalleryRevision)reconcileImages(s.records,s.images||[])}).catch(failLive)
 
 try{remoteId=localStorage.getItem(RUN_KEY)}catch{}
 if(remoteId){liveLock=running=true;uiState()}

@@ -121,6 +121,7 @@ class Workflow:
             if parent and not rec:
                 raise ValueError('Checkpoint expired. Reset this tab.')
             preview=None
+            rollover=bool(cfg.get('waitForPreview'))
             def release(uid):
                 if not uid or uid in keep or uid==parent or uid==preview:
                     return
@@ -138,6 +139,9 @@ class Workflow:
                     entry=dict(event=op.get('effects',{}))
                     if op.get('preview'):
                         previous,preview=preview,parent
+                        if rollover and parent:
+                            keep.add(parent)
+                            rollover=False
                         release(previous)
                     if op.get('pin') and parent:
                         keep.add(parent)
@@ -152,6 +156,8 @@ class Workflow:
                             raise ValueError(job.get('error','Decode failed'))
                         entry['decoded']=job.get('format','png')
                     if op.get('hires'):
+                        if parent and rec and rec['sigma']==0:
+                            rollover=False
                         source=parent
                         parent=rec=None
                     with self.lock:
@@ -208,6 +214,12 @@ class Workflow:
             if parent:
                 previous,preview=preview,parent
                 release(previous)
+            if workspace:
+                # Keep pinned results referenced even if a phone disconnects.
+                # The next run reconciles the exact browser gallery/checkpoint list.
+                refs=set(run['base'].get('protect',[]))|keep
+                refs.update(uid for uid in (parent,preview) if uid)
+                self.bridge(dict(action='retain',workspace=workspace,ids=sorted(refs)))
             with self.lock:
                 run['status']='paused' if run['stop'] or len(run['log'])<len(ops) or (ops and ops[-1].get('pause')) else 'complete'
         except Exception as exc:

@@ -213,11 +213,24 @@ function testWorkflow(text=testSample){
  const firstHires=config._live.id,firstHiresSettings=JSON.stringify(stages[1]),firstHiresStep=activeStep
  const draft=hiresDraft()
  if($('#hiresNow').disabled||!canEditHires()||draft===stages[1]||draft.steps!==stages[1].steps)throw Error('Repeated hires availability')
- draft.steps=7;draft.cfg=4;draft.strength=.2
+ const inputFields=[{dataset:{hires:'steps'},type:'range',value:'7',min:'1',max:'300'},
+  {dataset:{hires:'cfg'},type:'range',value:'4',min:'0',max:'30'},
+  {dataset:{hires:'strength'},type:'number',value:'0.2'},
+  {dataset:{hires:'scale'},type:'number',value:'1.2'},
+  {dataset:{hires:'upscaler'},type:'text',value:'Latent (nearest-exact)'}]
+ inputFields.forEach(el=>el.closest=()=>null)
+ const oldFields=$('#hiresFields').querySelectorAll
+ $('#hiresFields').querySelectorAll=()=>inputFields
+ renderHiresSettings()
+ const formMarkup=$('#hiresFields').innerHTML
+ if($('#hiresSettingsTitle').textContent!=='Next Hiresfix'||formMarkup.includes(' disabled'))throw Error('Next hires fields must be unlocked')
+ inputFields.forEach(el=>el.onchange())
+ if($('#hiresFields').innerHTML!==formMarkup||draft.steps!==7||draft.cfg!==4||draft.strength!==.2||draft.scale!==1.2||draft.upscaler!=='Latent (nearest-exact)')throw Error('Next hires edits lost or form rebuilt')
+ $('#hiresFields').querySelectorAll=oldFields
  const previousJobs=jobs.length,previousGallery=gallery.length,seedBefore=config.seed,checkpointBefore=tabCheckpoints().length
  await hiresNow()
  if(stages.length!==3||activeStage!==2||activeStep!==firstHiresStep+7||jobs.length!==previousJobs+1)throw Error('Repeated hires pass')
- if(jobs.at(-1).route.sourceId!==firstHires||jobs.at(-1).parent!==null||jobs.at(-1).config.cfg_scale!==4||jobs.at(-1).route.strength!==.2||jobs.at(-1).config.width!==Math.round(records.find(r=>r.id===firstHires).width*draft.scale/8)*8)throw Error('Repeated hires source/settings')
+ if(jobs.at(-1).route.sourceId!==firstHires||jobs.at(-1).parent!==null||jobs.at(-1).config.cfg_scale!==4||jobs.at(-1).route.strength!==.2||jobs.at(-1).route.upscaler!=='Latent (nearest-exact)'||jobs.at(-1).config.width!==Math.round(records.find(r=>r.id===firstHires).width*draft.scale/8)*8)throw Error('Repeated hires source/settings')
  if(JSON.stringify(stages[1])!==firstHiresSettings||config.seed!==seedBefore||tabCheckpoints().length!==checkpointBefore)throw Error('Repeated hires modified history')
  if(gallery.length!==previousGallery+1||gallery[0].spec.record!==config._live.id||gallery[1].spec.record!==firstHires||$('#hiresNow').disabled)throw Error('Repeated hires gallery')
  const secondHires=config._live.id,limit=nextHiresScaleLimit(),thirdDraft=hiresDraft()
@@ -225,6 +238,25 @@ function testWorkflow(text=testSample){
  await hiresNow()
  if(activeStage!==3||jobs.at(-1).route.sourceId!==secondHires||jobs.at(-1).config.width>2048||jobs.at(-1).config.height>2048||gallery[1].spec.record!==secondHires)throw Error('Third hires pass')
  console.log('Repeated Hiresfix chaining, editable settings, history, gallery and dimension limits passed')
+ // A gallery checkpoint must preserve the exact earlier timeline, not just
+ // attach its pixels or latent to the currently displayed plan.
+ const baseImage=gallery.find(g=>g.spec.record===completed&&!g.spec.decoded)
+ const finalImage=gallery[0],historyCount=gallery.length,historyTab=branchID,manualCount=tabCheckpoints().length
+ if(!galleryRestorable(baseImage)||baseImage.state.stages.length!==1||!protectedRecords().includes(baseImage.spec.record))throw Error('Gallery latent history retention')
+ const immutable=JSON.stringify(baseImage.state)
+ // Persisted gallery snapshots must be sufficient after a reload.
+ gallery=JSON.parse(JSON.stringify(gallery))
+ if(!await restoreGalleryImage(baseImage.id)||branchID!==historyTab||stages.length!==1||activeStage!==0||config._live.id!==completed||previewSpec.record!==completed||gallerySelected!==baseImage.id||gallery.length!==historyCount||tabCheckpoints().length!==manualCount||cursor!==plan.length)throw Error('Restore base gallery')
+ if(!await restoreGalleryImage(finalImage.id)||activeStage!==3||config._live.id!==finalImage.spec.record||stages.length!==4)throw Error('Restore forward gallery history')
+ await restoreGalleryImage(baseImage.id)
+ if(!canEditHires()||hiresDraft()===stages[0]||$('#hiresSettingsTitle').textContent!=='Next Hiresfix')throw Error('Base checkpoint next hires editable')
+ hiresDraft().strength=.18
+ const branchJobs=jobs.length
+ await hiresNow()
+ if(jobs.length!==branchJobs+1||jobs.at(-1).route.sourceId!==completed||jobs.at(-1).route.strength!==.18||JSON.stringify(gallery.find(g=>g.id===baseImage.id).state)!==immutable||!gallery.some(g=>g.id===finalImage.id))throw Error('Branch from immutable gallery checkpoint')
+ await restoreGalleryImage(finalImage.id)
+ if(config._live.id!==finalImage.spec.record)throw Error('Original future gallery history lost')
+ console.log('Gallery checkpoints restore backward/forward, retain source and branch without altering history')
  for(let i=0;i<12;i++)saveCheckpoint('item '+i)
  archiveCurrent()
  if(archive.length!==10||archive[0].name!=='item 11')throw Error('FIFO archive')
@@ -289,6 +321,37 @@ function testWorkflow(text=testSample){
  importMeta(taggedMeta)
  if(stages.length!==3||stages[2].steps!==10||stages[2].nodes.filter(n=>n.type==='seed'||n.type==='noise').length!==2)throw Error('Metadata round trip')
  console.log('Portable tag import, standalone schedule parity, completed-image metadata round-trip passed')
+ // The first preview of a new seed survives later preview boundaries even
+ // when the phone is disconnected for the entire execution.
+ importMeta('forest\\nNegative prompt: blur\\nSteps: 12, Sampler: Euler a, CFG scale: 5, Seed: 123, Size: 736x432')
+ stages[0].nodes.push({id:uid(),type:'preview',clock:'scheduler',at:4},{id:uid(),type:'preview',clock:'scheduler',at:8})
+ draw()
+ document.visibilityState='hidden'
+ await startNew()
+ const disconnectedId=remoteId
+ document.visibilityState='visible';await syncRemote()
+ const firstPreview=gallery.find(g=>g.spec.step===4),finalPreview=gallery[0]
+ if(!firstPreview||!galleryRestorable(firstPreview)||!records.some(r=>r.id===firstPreview.spec.record)||finalPreview.spec.step!==12)throw Error('Rollover preview latent released too soon')
+ const persistedHistory=JSON.stringify(gallery)
+ remoteReady=false;remoteOffset=0;remoteId=disconnectedId;await syncRemote()
+ if(JSON.stringify(gallery)!==persistedHistory)throw Error('Replay replaced existing gallery history')
+ if(!await restoreGalleryImage(firstPreview.id)||activeStep!==4||!paused||config._live.id!==firstPreview.spec.record)throw Error('Restore partial gallery image')
+ const resumeJobs=jobs.length
+ await run()
+ if(jobs[resumeJobs].parent!==firstPreview.spec.record||activeStep!==12)throw Error('Resume partial gallery checkpoint')
+ const preserved=gallery.find(g=>g.id===firstPreview.id)
+ if(!preserved||!protectedRecords().includes(preserved.spec.record))throw Error('Gallery checkpoint no longer protected')
+ // Removing an item does not remove the manual checkpoint system.
+ const count=tabCheckpoints().length
+ removeGalleryImage(preserved.id)
+ if(gallery.some(g=>g.id===preserved.id)||tabCheckpoints().length!==count)throw Error('Remove gallery checkpoint')
+ // Old image-only records remain browseable, never falsely restore history.
+ const expired=gallery.find(g=>g.spec.record===finalPreview.spec.record)
+ const beforeExpired=config._live.id
+ reconcileImages(records.filter(r=>r.id!==expired.spec.record),[{id:expired.spec.record}])
+ if(galleryRestorable(expired)||await restoreGalleryImage(expired.id)||config._live.id!==beforeExpired)throw Error('Expired image restored as checkpoint')
+ browserCloseDetail()
+ console.log('Background gallery capture, idempotent replay, partial resume, removal and expired image handling passed')
 
 
 })().catch(e=>{console.error(e);process.exitCode=1})

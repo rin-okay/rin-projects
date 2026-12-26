@@ -8,7 +8,18 @@ Prompt opens first. Timeline is the second tab, followed by Params, Sliders, Pan
 
 Resume starts with the configured seed or continues the active generation. New rolls a seed, clears the active checkpoint strip and keeps the previous gallery until the first new preview. Reset returns to editable settings for a specific seed. Timeline → Checkpoints & branches keeps up to ten previous checkpoints, newest first. Restoring one opens a separate tab with its saved recipe and sampler state. Duplicate a tab to branch. Keep the same model and additional modules loaded.
 
-At completion, use Panels → Add steps to reintroduce noise and denoise to zero, or Hiresfix in the dock to start the configured hires pass immediately. One-tap Hiresfix appends a pass to any completed image, including a previously upscaled result. Render current is available in Panels. The Timeline and its passes are always expanded. The dock gallery puts the newest image at the right. Browser uses the whole workspace. The Tags button folds the prompt action chips to enlarge the editor and remembers its setting. On touch devices the focused prompt takes the available viewport until Done.
+At completion, use Panels → Add steps to reintroduce noise and denoise to zero, or Hiresfix in the dock to start the configured hires pass immediately. One-tap Hiresfix appends a pass to any completed image, including a previously upscaled result. After completion, Params shows editable Next Hiresfix settings for the pending or newly appended pass, without altering any completed pass or gallery checkpoint. Render current is available in Panels. The Timeline and its passes are always expanded. The dock gallery puts the newest image at the right. Every new gallery entry
+now stores an immutable generation snapshot at the exact point it was added.
+Tap a thumbnail while idle to restore its seed, prompt, passes, cursor,
+scheduled events and Forge latent/RNG state in the current tab; later images
+remain available for moving forward again or making a different continuation.
+Tap the dock preview to browse full-screen, where Restore checkpoint and
+Remove from gallery are also available. While a run is active, thumbnails are
+browse-only until paused. Existing manual checkpoints remain unchanged and
+independent; gallery removal/clearing does not delete them. New still keeps
+the previous gallery visible until the first preview of the new seed arrives.
+Older gallery entries without a saved snapshot, or images whose Forge latent
+has expired, are image-only and cannot restore a timeline. Browser uses the whole workspace. The Tags button folds the prompt action chips to enlarge the editor and remembers its setting. On touch devices the focused prompt takes the available viewport until Done.
 
 **Phone saving — fixed (user confirmed).** Preview and lightbox continue to use the original metadata-bearing WebP.
 
@@ -18,7 +29,12 @@ The PC groups compatible segments inside one processing job. Native schedules, C
 
 Run `python verify.py --grouped` on the Forge PC, then repeat with `--sampler Euler`. This spends 50 sampling steps and nine record slots per invocation. It compares the final latent of eight segmented requests with one grouped request for a 21-step schedule expanded to 25 steps. Wall timings include a polling delay. This is a Timeline comparison only. Native Forge and Mobile comparisons, actual GPU timings and device-specific gestures require live testing.
 
-The bridge reconciles workspace references when a run starts. Unreferenced managed states can release their latents while retaining up to 96 image-only records separately in RAM. Active and archived states share the 96 latent slots. Closed tabs also retain references until removed. Browser storage limits still apply. Restarting Forge clears both caches.
+The bridge reconciles workspace references when a run starts. Unreferenced managed states can release their latents while retaining up to 96 image-only records separately in RAM. Gallery snapshots, active and archived checkpoints and tabs share the
+96 latent slots. A gallery snapshot keeps its backend state protected until
+removed or cleared (or the existing New-generation rollover). The PC pins
+the first new-seed preview even if the browser is disconnected. Clearing or
+removing images releases gallery-only references without affecting ordinary
+checkpoints or the active generation. Closed tabs also retain references until removed. Browser storage limits still apply: gallery snapshots are stored locally and if storage is full, new snapshots survive only in memory for the current page. Restarting Forge clears both backend caches; the saved UI snapshot alone cannot restore a latent.
 
 ## Portable multi-Hiresfix recipes
 

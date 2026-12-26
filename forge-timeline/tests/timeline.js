@@ -204,5 +204,26 @@ function testWorkflow(text=testSample){
  archiveCurrent()
  if(archive.length!==10||archive[0].name!=='item 11')throw Error('FIFO archive')
  console.log('Grouped pass, New, gallery, archived state and one-tap hires passed')
+ const savedGallery=gallery
+ gallery=[{id:'new',src:'new.webp',branch:'test',spec:{step:2}},{id:'old',src:'old.webp',branch:'test',spec:{step:1}}]
+ renderGallery()
+ const markup=$('#galleryList').innerHTML
+ if(markup.indexOf('data-gallery="old"')>=markup.indexOf('data-gallery="new"')||gallery[0].id!=='new')throw Error('Gallery order')
+ gallery=savedGallery
+ renderGallery()
+ config.timelineCollapsed=true
+ config.collapsedPasses=stages.map(s=>s.id)
+ renderTimeline()
+ const timelineMarkup=$('#timeline').innerHTML
+ if(!timelineMarkup.includes('class="passhead ')||timelineMarkup.includes('data-pass-toggle')||timelineMarkup.includes(' hidden'))throw Error('Passes must be expanded')
+ setPromptButtonsCollapsed(true)
+ if(!$('#promptGroups').hidden||!uiSettings.promptButtonsCollapsed)throw Error('Collapse prompt buttons')
+ setPromptButtonsCollapsed(false)
+ if($('#promptGroups').hidden||uiSettings.promptButtonsCollapsed)throw Error('Expand prompt buttons')
+ $('#img2imgView').open=false
+ setAppView('img2img')
+ if(appView!=='params'||$('#img2imgView').hidden||!$('#img2imgView').open)throw Error('Img2img shortcut must expand settings')
+ console.log('Gallery ordering, always-expanded timeline, collapsible prompt buttons and img2img navigation passed')
+
 })().catch(e=>{console.error(e);process.exitCode=1})
 `)

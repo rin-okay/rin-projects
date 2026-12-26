@@ -9,19 +9,19 @@
 <div class="main">
 <section class="panel promptdeck" id="promptDeck">
 <div class="promptfield"><textarea id="masterPrompt" spellcheck="false" aria-label="Positive prompt"></textarea><span id="promptModeLabel">Positive</span></div>
-<div class="promptgroups" role="group" aria-label="Prompt tags"><div class="subbuttons" id="scheduleButtons"></div><div class="subbuttons" id="loraButtons"></div><div class="subbuttons" id="cfgButtons"></div><div class="subbuttons" id="noiseList"></div></div>
-<div class="promptmodes"><button id="keyboardDone" type="button">Done</button><button id="negativeMode" aria-pressed="false">Negative</button><button id="hiresMode" aria-pressed="false">Hires</button></div>
+<div class="promptmodes"><button id="keyboardDone" type="button">Done</button><button id="negativeMode" aria-pressed="false">Negative</button><button id="hiresMode" aria-pressed="false">Hires</button><button id="promptGroupsToggle" type="button" aria-controls="promptGroups" aria-expanded="true">Tags −</button></div>
+<div class="promptgroups" id="promptGroups" role="group" aria-label="Prompt tags"><div class="subbuttons" id="scheduleButtons"></div><div class="subbuttons" id="loraButtons"></div><div class="subbuttons" id="cfgButtons"></div><div class="subbuttons" id="noiseList"></div></div>
 </section>
 <details open class="panel config"><summary><h2>Generation settings</h2><span id="configSummary" class="tiny muted"></span></summary><div class="pad divider fields" id="configFields"></div><div class="pad divider metadata-action"><button type="button" id="importBtn" class="ghost">Import metadata</button></div></details>
 <details class="panel lorabar hiresbar" id="hiresSettings"><summary><h2>Hires fix</h2><span class="tiny muted" id="hiresSummary"></span><label class="hirescheck" aria-label="Enable Hires fix"><input type="checkbox" id="hiresEnabled" aria-label="Enable Hires fix"></label></summary><div class="pad divider fields" id="hiresFields"></div></details>
 <details open class="panel lorabar" id="loraDetails"><summary><h2>Sliders</h2><span class="tiny muted" id="loraCount"></span></summary><div class="divider slider-editor"><div class="slider-tabs" role="tablist" aria-label="Slider editor"><button type="button" id="promptSliderTab" role="tab" aria-controls="promptSliderList">Prompts</button><button type="button" id="loraSliderTab" role="tab" aria-controls="loraList">LoRAs</button></div><div id="promptSliderList" role="tabpanel" aria-labelledby="promptSliderTab"></div><div id="loraList" role="tabpanel" aria-labelledby="loraSliderTab"></div></div></details>
 
-<div id="timelineTools"><button id="renderBtn">Render current</button><button id="extendBtn">Add steps</button></div><section class="panel" id="timelinePanel"><div class="timeline-bar"><h2><button type="button" id="timelineToggle" aria-expanded="true" aria-controls="timelineBody">Timeline</button></h2><button id="addBtn">+ Node</button></div><div id="totalSummary" aria-label="Timeline quick links"></div><div id="timelineBody">
+<section class="panel" id="timelinePanel"><div class="timeline-bar"><h2>Timeline</h2><button id="addBtn">+ Node</button></div><div id="totalSummary" aria-label="Timeline quick links"></div><div id="timelineBody">
 <div class="graphhead"><span title="Add node at this step; colors show scheduled prompt activity">Add</span><span title="Click a step to toggle preview before its event">Step</span><span>Events</span><span class="right">Noise →</span></div><div id="timeline"></div><div class="pad divider timeline-legend"><div class="legend"><span><i class="dot" style="background:var(--blue)"></i>Target σ</span><span><i class="dot" style="background:#b9a2ff"></i>Repeat σ</span><span><i class="dot" style="background:#ffb68a"></i>Sampler noise</span><span><i class="dot" style="background:#ff709e"></i>Injection noise</span><span><i class="dot" style="background:#65d9ab"></i>Hiresfix noise</span><span><i class="dot" style="background:#e3d765"></i>Img2img noise</span><span>Log scale · est.</span></div></div></div></section>
 <details class="panel checkpoints" open><summary><h2>Checkpoints & branches</h2><span id="cpCount" class="muted tiny"></span></summary><div class="branchbar"><span>Active branch: <span id="branchName"></span></span><button id="renameTab" class="ghost">Rename</button></div><div id="checkpointList"></div><div id="branchList"></div><div class="pad divider"><button id="checkpointBtn" class="ghost">Save checkpoint</button><p class="info" id="cpNotice">Tabs are saved here. Checkpoints expire when Forge restarts.</p></div></details>
 </div></div>
-<section class="panel img2img-panel" id="img2imgView" hidden aria-label="Img2img settings">
- <div class="img2img-head"><h2>Img2img settings</h2><label class="img-mode-toggle"><span>Enable Img2img</span><input type="checkbox" id="img2imgPanelEnabled" aria-label="Enable img2img in settings"></label></div>
+<details class="panel img2img-panel" id="img2imgView" hidden aria-label="Img2img settings">
+ <summary class="img2img-head"><h2>Img2img settings</h2><label class="img-mode-toggle"><span>Enable Img2img</span><input type="checkbox" id="img2imgPanelEnabled" aria-label="Enable img2img in settings"></label></summary>
  <div class="pad img2img-body">
   <div class="img-source">
    <div class="img-source-preview"><img id="imgSourcePreview" alt="Source image" hidden><span id="imgSourceEmpty">Choose a source image</span></div>
@@ -40,7 +40,7 @@
    <p class="info" id="imgModeNotice"></p>
   </div>
  </div>
-</section>
+</details>
 <section id="viewerView" hidden aria-label="Image browser">
  <div class="browser-toolbar">
   <input id="browserSearch" type="search" placeholder="Search images…" aria-label="Search image names and metadata">
@@ -63,6 +63,7 @@
 </section>
 <section class="panel" id="settingsView" hidden aria-label="Application settings">
  <div class="img2img-head"><h2>Settings</h2></div>
+ <div class="pad generation-tools"><button id="renderBtn">Render current</button><button id="extendBtn">Add steps</button></div>
  <div class="pad"><div id="compareLive">Final latent SHA-256</div><small id="digestLive" style="overflow-wrap:anywhere"></small></div><details class="pad"><summary id="memoryCount">Forge memory</summary><div id="memoryList"></div></details><div class="settings-options"><label><span>Use segmented sampler for comparison</span><input id="segmentedOption" type="checkbox"></label>
   <label><span>Confirm checkpoint deletion</span><input type="checkbox" id="confirmCheckpointOption"></label>
   <label><span>Confirm tab closure</span><input type="checkbox" id="confirmTabOption"></label>

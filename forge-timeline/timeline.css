@@ -140,12 +140,8 @@ body.modal-open{overflow:hidden}
 #timeline .range .mid button{height:28px;min-height:28px;min-width:30px;font-size:18px;line-height:1;padding:0 5px;border:1px solid var(--line);border-radius:6px}
 #timeline .plot{min-height:34px}
 #timeline .plot .sv{font-size:9px;line-height:10px}
-#timeline .passhead{padding-top:5px;padding-bottom:5px;width:100%;min-height:0;border-radius:0;border:0;border-bottom:1px solid var(--line);text-align:left;align-items:center;cursor:pointer}
-#timeline .passhead:hover{filter:brightness(1.15)}
+#timeline .passhead{padding-top:5px;padding-bottom:5px;width:100%;min-height:0;border-radius:0;border:0;border-bottom:1px solid var(--line);text-align:left;align-items:center;cursor:default}
 #timeline .passhead .pass-title{display:flex;align-items:center;gap:6px;min-width:0}
-#timeline .passhead .pass-chevron{display:inline-block;flex:0 0 7px;width:7px;height:7px;border-right:1px solid currentColor;border-bottom:1px solid currentColor;transform:rotate(45deg);margin:0 2px 3px 1px}
-#timeline .passhead[aria-expanded="false"] .pass-chevron{transform:rotate(-45deg);margin-bottom:0}
-#timeline .pass-content[hidden]{display:none}
 .graphhead{padding-top:5px;padding-bottom:5px}
 @media(max-width:720px){#timeline .node .nTitle{font-size:12px}#timeline .node .nDetail{font-size:10px}#timeline .range .mid button{min-width:34px}#timeline .step strong{font-size:11px}#timeline .step{font-size:9px}}
 .promptdeck{margin:12px 0;padding:10px 12px}
@@ -249,15 +245,11 @@ body.modal-open{overflow:hidden}
 .main>.lorabar>summary h2{font-size:15px}
 /* Compact timeline header, with the existing press-drag preview gesture. */
  .timeline-bar{position:relative;height:46px;min-height:46px}
-.timeline-bar h2{margin:0;height:100%;font-size:15px}
-#timelineToggle{display:flex;align-items:center;justify-content:space-between;width:100%;height:100%;color:var(--text);background:none;border:0;border-radius:0;min-height:46px;padding:0 13px;font-weight:700;font-size:inherit;text-align:left;white-space:nowrap}
-#timelineToggle::after{content:'−';color:var(--muted);font-weight:400;margin-left:10px}
-#timelineToggle[aria-expanded="false"]::after{content:'+'}
-#timelineBody[hidden]{display:none}
+.timeline-bar h2{margin:0;height:100%;font-size:15px;display:flex;align-items:center;padding:0 13px}
 #totalSummary{display:flex;min-width:0;flex-wrap:wrap;align-items:center;gap:3px;margin:0;padding:0 13px 6px}
 #totalSummary .quick-step{color:var(--quick-color);border:1px solid var(--quick-color);background:color-mix(in srgb,var(--quick-color) 10%,transparent);padding:3px 5px;min-height:24px;line-height:1.15;font-size:11px;white-space:nowrap;border-radius:5px}
 #totalSummary .quick-step:hover,#totalSummary .quick-step.chip-target{background:color-mix(in srgb,var(--quick-color) 23%,transparent)}
-#timelinePanel #addBtn{position:absolute;top:50%;right:36px;transform:translateY(-50%);min-height:29px;padding:3px 7px;font-size:11px;line-height:1.2;white-space:nowrap;border-radius:6px}
+#timelinePanel #addBtn{position:absolute;top:50%;right:13px;transform:translateY(-50%);min-height:29px;padding:3px 7px;font-size:11px;line-height:1.2;white-space:nowrap;border-radius:6px}
 @media(max-width:720px){#totalSummary .quick-step{padding:3px 4px;font-size:10.5px}#timelinePanel #addBtn{padding:3px 5px}}
 
 #timeline [data-row-index],#timeline [data-pass-index]{scroll-margin-top:85px}
@@ -572,8 +564,6 @@ body.browser-active .shell{max-width:none;width:100%;height:100%;min-height:0;pa
 .app-tabs-inner{gap:2px}
 .app-tabs-inner button{padding:4px 1px;font-size:clamp(10px,3.1vw,14px);min-height:36px}
 .app-tabs-inner #appTimeline,.app-tabs-inner #appBrowser{flex:1.14}
-#timelineTools{display:flex;justify-content:flex-end;gap:6px;margin-top:5px}
-#timelineTools button{font-size:13px;min-height:32px}
 #seedDisplay{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
 #promptDeck{margin:0}
 #masterPrompt{min-height:100px;font-size:16px;overflow:auto}
@@ -586,3 +576,15 @@ body.prompt-editing .editor-scroll{padding-bottom:env(safe-area-inset-bottom)}
 #hiresNow:enabled{color:var(--accent);border-color:#75638f}
 .generation-dock .dock-action-pair #runBtn,.generation-dock .dock-action-pair #newBtn{height:100%;font-size:14px}
 .dock-actions .dock-action-pair:last-child{grid-template-columns:1fr 1fr}
+
+.generation-tools{display:flex;gap:6px}
+#img2imgView>summary{cursor:pointer;list-style:none;min-height:46px}
+#img2imgView>summary::-webkit-details-marker{display:none}
+#img2imgView>summary h2{flex:1}
+#img2imgView>summary:after{content:'+';color:var(--muted)}
+#img2imgView[open]>summary:after{content:'−'}
+#img2imgView:not([open])>summary{border-bottom:0}
+
+/* Keep the prompt mode controls approximately 30% shorter. */
+.promptmodes #negativeMode,.promptmodes #hiresMode{height:19px;min-height:19px;padding-block:1px}
+@media(max-width:720px){.promptmodes #negativeMode,.promptmodes #hiresMode{height:21px;min-height:21px}}

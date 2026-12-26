@@ -4,11 +4,11 @@ Run a mobile web companion alongside Forge Neo. A pause finishes the current ste
 
 ## Mobile workspace and generation controls
 
-Prompt opens first. Timeline is the second tab, followed by Params, Sliders, Panels and Browser. Swipe across unused editor space to change pages. Params includes img2img and Hiresfix. Panels includes memory management and comparison settings. Model selection remains in Forge.
+Prompt opens first. Timeline is the second tab, followed by Params, Sliders, Panels and Browser. Swipe across unused editor space to change pages. Params includes collapsible img2img and Hiresfix settings. Panels includes memory management and comparison settings. Model selection remains in Forge.
 
 Resume starts with the configured seed or continues the active generation. New rolls a seed, clears the active checkpoint strip and keeps the previous gallery until the first new preview. Reset returns to editable settings for a specific seed. Timeline → Checkpoints & branches keeps up to ten previous checkpoints, newest first. Restoring one opens a separate tab with its saved recipe and sampler state. Duplicate a tab to branch. Keep the same model and additional modules loaded.
 
-At completion, use Timeline → Add steps to reintroduce noise and denoise to zero, or Hiresfix in the dock to start the configured hires pass immediately. One-tap Hiresfix targets the completed base. Render current is still available on the Timeline page. Browser uses the whole workspace. On touch devices the focused prompt takes the available viewport until Done.
+At completion, use Panels → Add steps to reintroduce noise and denoise to zero, or Hiresfix in the dock to start the configured hires pass immediately. One-tap Hiresfix targets the completed base. Render current is available in Panels. The Timeline and its passes are always expanded. The dock gallery puts the newest image at the right. Browser uses the whole workspace. The Tags button folds the prompt action chips to enlarge the editor and remembers its setting. On touch devices the focused prompt takes the available viewport until Done.
 
 **Phone saving — fixed (user confirmed).** Preview and lightbox continue to use the original metadata-bearing WebP.
 

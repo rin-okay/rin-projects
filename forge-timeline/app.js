@@ -2095,14 +2095,14 @@ function openLightbox(mode,index){
  if(!lightboxItems().length)return;
  detail.hidden=false;paintLightbox();beginPopout(detail,$('#lightboxCard'),browserCloseDetail,$('#browserClose'));
 }
-function paintLightbox(){
+function paintLightbox({preserveZoom=false}={}){
  let list=lightboxItems(),item=list[lightboxIndex];if(!item)return;
  let img=$('#viewerImage'),isBrowser=lightboxMode==='browser';
  viewerItem=isBrowser?item:null;
  const galleryEntry=!isBrowser&&!item.transient?gallery.find(g=>g.id===item.id):null
  $('#lightboxBottom').hidden=!isBrowser;$('#viewerRemoveGallery').hidden=!galleryEntry;
  $('#viewerSummary').hidden=!isBrowser;$('#viewerMetaDetails').hidden=!isBrowser;
- lightboxZoom.reset();
+ const dims=isBrowser?item:item.spec;lightboxZoom.setImageSize(dims?.width,dims?.height,preserveZoom);
  if(isBrowser){
   let f=item.fields;img.alt=item.name;$('#viewerName').textContent=browserName(item);
   $('#viewerSummary').textContent=f.Steps+' steps · '+f.Sampler+' / '+f['Schedule type']+' · CFG '+f['CFG scale']+' · '+item.width+'×'+item.height;
@@ -2115,7 +2115,15 @@ function paintLightbox(){
  $('#viewerPrev').disabled=lightboxIndex===0;$('#viewerNext').disabled=lightboxIndex===list.length-1;
  const imageId=isBrowser?item.file:item.spec.record,decoded=!!(isBrowser?item.decoded:item.spec.decoded),fmt=isBrowser?item.format:item.spec.format;
  img.onerror=null;
+ // Use the incoming image's dimensions immediately instead of clamping
+ // against the outgoing image while the next one loads. Correct the estimate
+ // on load when the actual file differs from its metadata.
+ img.onload=()=>{
+  if($('#browserDetail').hidden||!img.complete||img.currentSrc!==img.src||!img.naturalWidth||!img.naturalHeight)return
+  lightboxZoom.setImageSize(img.naturalWidth,img.naturalHeight,true,false)
+ };
  img.src=isBrowser?viewerSrc(item):item.src;
+ if(img.complete&&img.currentSrc===img.src)img.onload();
  const pngLink=$('#viewerOpenPNG'),src=isBrowser?viewerSrc(item,true):imageId?imagePath(imageId,decoded,fmt,true):item.src;pngLink.href=src;pngLink.textContent=src.startsWith('data:')?'Image':imageFormat(fmt).toUpperCase();
  // Browsers block top-level navigation to data URLs; download local inputs instead.
  if(src.startsWith('data:'))pngLink.download='timeline-source.'+(src.startsWith('data:image/jpeg')?'jpg':src.startsWith('data:image/webp')?'webp':'png');else pngLink.removeAttribute('download');
@@ -2137,7 +2145,7 @@ async function restoreGalleryImage(id,{keepViewer=false,transient=null}={}){
   const {records}=await apiLive()
   if(revision!==galleryRestoreRevision||liveLock||running||decodingNow||branchID!==tabId||!exists())return false
   if(!records.some(r=>r.id===item.spec.record)){
-   item.latentAvailable=false;if(!transient)storeGallery();renderGallery();if(!keepViewer)openGalleryImage(id);else if(!$('#browserDetail').hidden&&lightboxMode==='gallery')paintLightbox()
+   item.latentAvailable=false;if(!transient)storeGallery();renderGallery();if(!keepViewer)openGalleryImage(id);else if(!$('#browserDetail').hidden&&lightboxMode==='gallery')paintLightbox({preserveZoom:true})
    failLive(Error('This image is still viewable, but its Forge checkpoint has expired.'));return false
   }
   const next=copyState(item.state),idBefore=branchID,nameBefore=branchName
@@ -2192,8 +2200,8 @@ $('#dockPreviewOpen').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key==
 
 function moveLightbox(delta){
  if($('#browserDetail').hidden)return;
- let index=lightboxIndex+delta;if(index<0||index>=lightboxItems().length){lightboxZoom.reset();return}
- lightboxIndex=index;paintLightbox();
+ let index=lightboxIndex+delta;if(index<0||index>=lightboxItems().length)return
+ lightboxIndex=index;paintLightbox({preserveZoom:true});
  if(lightboxMode!=='gallery')return
  // A swipe or arrow is a checkpoint selection, not merely an image change.
  // Ignore obsolete asynchronous responses during quick navigation.
@@ -2206,14 +2214,14 @@ $('#viewerPrev').onclick=()=>moveLightbox(-1);$('#viewerNext').onclick=()=>moveL
 // implicit capture on the real image so Safari's native save menu still works.
 function attachImageZoom(surface,img,{swipe=false,onTap=null}={}){
  const pointers=new Map()
- let scale=1,x=0,y=0,gesture=null,suppressedUntil=0,tapArmed=false,pressStarted=0
+ let scale=1,x=0,y=0,gesture=null,suppressedUntil=0,tapArmed=false,pressStarted=0,imageSize=null
  const eventTime=e=>Number.isFinite(e.timeStamp)?e.timeStamp:Date.now()
  const clamp=(v,max)=>Math.max(-max,Math.min(max,v))
  function bounds(){
-  const r=surface.getBoundingClientRect(),iw=Number(img.naturalWidth)||r.width,ih=Number(img.naturalHeight)||r.height
+  const r=surface.getBoundingClientRect(),iw=imageSize?.width||Number(img.naturalWidth)||r.width,ih=imageSize?.height||Number(img.naturalHeight)||r.height
   const fit=Math.min(r.width/Math.max(1,iw),r.height/Math.max(1,ih))
   const cover=fit>0?Math.max(r.width/(iw*fit),r.height/(ih*fit)):1
-  return {r,maxScale:swipe?Math.max(6,cover):6,maxX:Math.max(0,(iw*fit*scale-r.width)/2),maxY:Math.max(0,(ih*fit*scale-r.height)/2)}
+  return {r,fitWidth:iw*fit,fitHeight:ih*fit,maxScale:swipe?Math.max(6,cover):6,maxX:Math.max(0,(iw*fit*scale-r.width)/2),maxY:Math.max(0,(ih*fit*scale-r.height)/2)}
  }
  function paint(){
   const {maxX,maxY}=bounds()
@@ -2221,9 +2229,38 @@ function attachImageZoom(surface,img,{swipe=false,onTap=null}={}){
   img.style.transform=scale===1?'':'translate('+x+'px,'+y+'px) scale('+scale+')'
   img.style.opacity=''
  }
+ function clearGesture(){
+  pointers.clear();gesture=null;tapArmed=false;surface.classList.remove('dragging')
+ }
  function reset(){
-  pointers.clear();gesture=null;scale=1;x=y=0;tapArmed=false
-  surface.classList.remove('dragging');img.style.transform='';img.style.opacity=''
+  clearGesture();scale=1;x=y=0;imageSize=null
+  img.style.transform='';img.style.opacity=''
+ }
+ function setImageSize(width,height,preserve=false,cancelGesture=true){
+  const old=bounds()
+  // The location at the viewport centre, normalized to the fitted image,
+  // does not depend on source pixel resolution.
+  const u=old.fitWidth>0?-x/(old.fitWidth*scale):0,v=old.fitHeight>0?-y/(old.fitHeight*scale):0
+  width=Number(width);height=Number(height)
+  if(!(width>0&&height>0&&Number.isFinite(width)&&Number.isFinite(height))){
+   width=imageSize?.width||Number(img.naturalWidth)||old.r.width
+   height=imageSize?.height||Number(img.naturalHeight)||old.r.height
+  }
+  // Actual-load corrections for equivalent ratios do not interrupt a pinch
+  // that started while the new image was loading.
+  if(!cancelGesture&&imageSize&&width*imageSize.height===height*imageSize.width){
+   imageSize={width,height};return
+  }
+  clearGesture();imageSize={width,height}
+  if(!preserve){scale=1;x=y=0;paint();return}
+  const next=bounds(),oldScale=scale
+  scale=Math.min(scale,next.maxScale)
+  // Exact same fitted geometry: keep translation verbatim, avoiding any
+  // floating-point drift while repeatedly comparing two resolutions.
+  if(scale!==oldScale||Math.abs(next.fitWidth-old.fitWidth)>1e-7||Math.abs(next.fitHeight-old.fitHeight)>1e-7){
+   x=-u*next.fitWidth*scale;y=-v*next.fitHeight*scale
+  }
+  paint()
  }
  function center(){
   const [a,b]=pointers.values(),r=surface.getBoundingClientRect()
@@ -2294,7 +2331,7 @@ function attachImageZoom(surface,img,{swipe=false,onTap=null}={}){
   if(dismiss)onTap()
  })
  window.addEventListener('resize',paint)
- return {reset,suppressClick:()=>Date.now()<suppressedUntil}
+ return {reset,setImageSize,suppressClick:()=>Date.now()<suppressedUntil}
 }
 const lightboxZoom=attachImageZoom($('#lightboxStage'),$('#viewerImage'),{swipe:true,onTap:browserCloseDetail})
 const dockZoom=attachImageZoom($('#dockPreviewOpen'),$('#dockImage'))

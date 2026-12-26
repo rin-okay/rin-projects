@@ -15,7 +15,7 @@ scheduled events and Forge latent/RNG state in the current tab; later images
 remain available for moving forward again or making a different continuation.
 Tap the dock preview to browse in a full-height, pinch-zoomable viewer. Tap the image or its black margins to close it (long-pressing to save, horizontal swiping, and pinching do not close it). Swiping or
 using the arrows between gallery checkpoints restores the selected history
-while keeping the viewer open; Remove is beside the original format badge.
+while keeping the viewer open and preserving zoom and the normalized image position for comparisons across resolutions; Remove is beside the original format badge.
 During an active run, gallery navigation is browse-only until paused. Existing manual checkpoints remain unchanged and
 independent; individual gallery removal does not delete them. New still keeps
 the previous gallery visible until the first preview of the new seed arrives.

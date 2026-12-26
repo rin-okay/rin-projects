@@ -1,5 +1,5 @@
 const fs=require('fs'),vm=require('vm'),assert=require('assert')
-const node=()=>new Proxy({value:'',dataset:{},style:{setProperty(){}},classList:{add(){},remove(){},toggle(){},contains(){return false}},getBoundingClientRect(){return {top:0,height:50,width:320,left:0}},getContext(){return {drawImage(){}}},toDataURL(){return 'data:image/jpeg;base64,AA'},querySelectorAll(){return []},querySelector(){return node()},children:[],options:[],clientWidth:350,clientHeight:600,scrollHeight:900,scrollTop:0,hidden:false,checked:false},{get(o,k){if(k==='parentElement')return node();if(k in o)return o[k];return ()=>{}}})
+const node=()=>new Proxy({listeners:{},addEventListener(type,fn){this.listeners[type]=fn},value:'',dataset:{},style:{setProperty(){}},classList:{add(){},remove(){},toggle(){},contains(){return false}},getBoundingClientRect(){return {top:0,height:50,width:320,left:0}},getContext(){return {drawImage(){}}},toDataURL(){return 'data:image/jpeg;base64,AA'},querySelectorAll(){return []},querySelector(){return node()},children:[],options:[],clientWidth:350,clientHeight:600,scrollHeight:900,scrollTop:0,hidden:false,checked:false},{get(o,k){if(k==='parentElement')return node();if(k in o)return o[k];return ()=>{}}})
 const nodes={}
 global.document=Object.assign(node(),{body:node(),documentElement:node(),querySelector(k){return nodes[k]??=node()},createElement:node})
 global.window=global;global.matchMedia=()=>({matches:true,addEventListener(){}});global.innerHeight=740;global.innerWidth=390;global.addEventListener=()=>{};global.requestAnimationFrame=()=>{};global.ResizeObserver=class{observe(){}}
@@ -350,6 +350,32 @@ function testWorkflow(text=testSample){
  tap('pointerdown',1,100,100,0,'mouse');tap('pointerup',1,100,100,50,'mouse');click()
  if(dismissals!==2)throw Error('Mouse click did not dismiss viewer')
  console.log('Pinch, zoom bounds, pan, native menu, cancellation and Mobile tap-dismiss passed')
+ // Use the actual viewer navigation callbacks. Fitted image size is identical
+ // for these resolutions, so the exact CSS zoom/pan must be unchanged.
+ const viewerImg=$('#viewerImage'),viewerHandlers=viewerImg.listeners
+ const viewerPointer=(type,id,x,y)=>viewerHandlers[type]({pointerType:'touch',button:0,pointerId:id,clientX:x,clientY:y,timeStamp:0})
+ const comparisonItems=[{id:'compare1',transient:true,src:'low.webp',branch:'comparison',spec:{width:800,height:400,step:10}},
+ {id:'compare2',transient:true,src:'high.webp',branch:'comparison',spec:{width:1600,height:800,step:20}},
+ {id:'compare3',transient:true,src:'portrait.webp',branch:'comparison',spec:{width:400,height:800,step:30}}]
+ lightboxGallery=comparisonItems;openLightbox('gallery',0)
+ viewerPointer('pointerdown',1,130,25);viewerPointer('pointerdown',2,190,25)
+ viewerPointer('pointermove',1,40,25);viewerPointer('pointermove',2,280,25)
+ viewerPointer('pointerup',2,280,25);viewerPointer('pointermove',1,50,65);viewerPointer('pointerup',1,50,65)
+ const comparisonTransform=viewerImg.style.transform
+ if(!comparisonTransform.endsWith('scale(4)')||comparisonTransform.includes('translate(0px,0px)'))throw Error('Comparison gesture did not zoom/pan')
+ await $('#viewerNext').onclick()
+ if(viewerImg.style.transform!==comparisonTransform||viewerImg.src!=='high.webp')throw Error('Viewer lost comparison zoom on high resolution')
+ await $('#viewerPrev').onclick()
+ if(viewerImg.style.transform!==comparisonTransform||viewerImg.src!=='low.webp')throw Error('Viewer lost comparison zoom on return')
+ await $('#viewerPrev').onclick()
+ if(viewerImg.style.transform!==comparisonTransform)throw Error('Viewer reset at first-image boundary')
+ await $('#viewerNext').onclick();await $('#viewerNext').onclick()
+ if(!viewerImg.style.transform.endsWith('scale(4)')||viewerImg.style.transform===comparisonTransform)throw Error('Different aspect ratio should clamp normalized position')
+ browserCloseDetail();openLightbox('gallery',0)
+ if(viewerImg.style.transform!=='')throw Error('New viewer session should start fitted')
+ browserCloseDetail()
+ console.log('Viewer arrows preserve zoom and normalized focus across resolutions; different ratios clamp; reopening resets')
+
  const savedGallery=gallery
  gallery=[{id:'new',src:'new.webp',branch:'test',spec:{step:2}},{id:'old',src:'old.webp',branch:'test',spec:{step:1}}]
  renderGallery()

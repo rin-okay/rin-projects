@@ -906,6 +906,7 @@ function setAppView(view){
   else b.removeAttribute('aria-current')
  }
  document.body.classList.toggle('browser-active',view==='viewer')
+ document.body.classList.toggle('prompt-active',view==='generate')
  box.scrollTop=appScroll[view]||0
  if(view==='params')renderImg2imgSettings()
  if(view==='settings')renderUiSettings()
@@ -1596,8 +1597,10 @@ function updateViewport(){
   root.style.setProperty('--viewport-'+key,Math.max(0,n)+'px')
  requestAnimationFrame(()=>{
   if($('#promptDeck').hidden)return
-  const field=$('#masterPrompt'),deck=$('#promptDeck')
-  const room=$('#editorScroll').clientHeight-deck.offsetHeight+field.offsetHeight-24
+  const field=$('#masterPrompt'),deck=$('#promptDeck'),editor=$('#editorScroll')
+  const shellStyle=getComputedStyle($('.shell')),editorStyle=getComputedStyle(editor)
+  const padding=style=>(parseFloat(style.paddingTop)||0)+(parseFloat(style.paddingBottom)||0)
+  const room=editor.clientHeight-deck.offsetHeight+field.offsetHeight-padding(shellStyle)-padding(editorStyle)-1
   field.style.height=Math.max(100,room)+'px'
  })
 }

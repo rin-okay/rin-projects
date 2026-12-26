@@ -566,21 +566,23 @@ function testWorkflow(text=testSample){
  importMeta(taggedMeta)
  if(stages.length!==3||stages[2].steps!==10||stages[2].nodes.filter(n=>n.type==='seed'||n.type==='noise').length!==2)throw Error('Metadata round trip')
  console.log('Portable tag import, standalone schedule parity, completed-image metadata round-trip passed')
- // The first preview of a new seed survives later preview boundaries even
- // when the phone is disconnected for the entire execution.
+ // Only checkpoints and renders survive in gallery history. Ordinary
+ // preview boundaries must not create thumbnails, even across reconnection.
  importMeta('forest\\nNegative prompt: blur\\nSteps: 12, Sampler: Euler a, CFG scale: 5, Seed: 123, Size: 736x432')
- stages[0].nodes.push({id:uid(),type:'preview',clock:'scheduler',at:4},{id:uid(),type:'preview',clock:'scheduler',at:8})
+ stages[0].nodes.push({id:uid(),type:'preview',clock:'scheduler',at:4},{id:uid(),type:'checkpoint',clock:'scheduler',at:5},{id:uid(),type:'preview',clock:'scheduler',at:8})
  draw()
  document.visibilityState='hidden'
  await startNew()
  const disconnectedId=remoteId
  document.visibilityState='visible';await syncRemote()
- const firstPreview=gallery.find(g=>g.spec.step===4),finalPreview=gallery[0]
- if(!firstPreview||!galleryRestorable(firstPreview)||!records.some(r=>r.id===firstPreview.spec.record)||finalPreview.spec.step!==12)throw Error('Rollover preview latent released too soon')
+ const firstPreview=gallery.find(g=>g.spec.step===5),finalPreview=gallery[0]
+ if(gallery.length!==2||!firstPreview?.checkpointId||!galleryRestorable(firstPreview)||!records.some(r=>r.id===firstPreview.spec.record)||finalPreview.spec.step!==12||!finalPreview.spec.render||gallery.some(g=>[4,8].includes(g.spec.step)))throw Error('Ordinary previews entered gallery or checkpoint/render missing')
+ const stalePreview={id:'old-preview',src:'preview.webp',spec:{record:'old-preview',step:4,render:false}}
+ if(JSON.stringify(galleryHistoryEntries([stalePreview,...gallery]))!==JSON.stringify(gallery))throw Error('Legacy preview-only gallery migration')
  const persistedHistory=JSON.stringify(gallery)
  remoteReady=false;remoteOffset=0;remoteId=disconnectedId;await syncRemote()
  if(JSON.stringify(gallery)!==persistedHistory)throw Error('Replay replaced existing gallery history')
- if(!await restoreGalleryImage(firstPreview.id)||activeStep!==4||!paused||config._live.id!==firstPreview.spec.record)throw Error('Restore partial gallery image')
+ if(!await restoreGalleryImage(firstPreview.id)||activeStep!==5||!paused||config._live.id!==firstPreview.spec.record)throw Error('Restore partial gallery image')
  const resumeJobs=jobs.length
  await run()
  if(jobs[resumeJobs].parent!==firstPreview.spec.record||activeStep!==12)throw Error('Resume partial gallery checkpoint')
@@ -596,7 +598,24 @@ function testWorkflow(text=testSample){
  reconcileImages(records.filter(r=>r.id!==expired.spec.record),[{id:expired.spec.record}])
  if(galleryRestorable(expired)||await restoreGalleryImage(expired.id)||config._live.id!==beforeExpired)throw Error('Expired image restored as checkpoint')
  browserCloseDetail()
- console.log('Background gallery capture, idempotent replay, partial resume, removal and expired image handling passed')
+ console.log('Background checkpoint/render-only gallery, idempotent replay, partial resume, removal and expired image handling passed')
+ // A New run paused after ordinary previews has no gallery items, but
+ // retains its current latent and can explicitly save a new checkpoint.
+ importMeta('forest\\nNegative prompt: blur\\nSteps: 12, Sampler: Euler a, CFG scale: 5, Seed: 123, Size: 736x432')
+ stages[0].nodes.push({id:uid(),type:'preview',clock:'scheduler',at:4},{id:uid(),type:'pause',clock:'scheduler',at:8})
+ draw()
+ const oldHistory=JSON.stringify(gallery)
+ document.visibilityState='hidden';await startNew()
+ if(JSON.stringify(gallery)!==oldHistory)throw Error('New cleared gallery before first preview')
+ document.visibilityState='visible';await syncRemote()
+ if(!paused||activeStep!==8||gallery.length||previewSpec.record!==config._live.id||$('#dockImage').src!==imagePath(config._live.id,false,config._live.format))throw Error('Preview/pause created thumbnail or lost live image')
+ const pauseId=config._live.id
+ if(addGalleryCheckpoint(imagePath(pauseId),previewSpec)!==null||gallery.length)throw Error('Preview bypassed render-only history')
+ const savedPause=createCheckpoint()
+ if(gallery.length!==1||gallery[0].checkpointId!==savedPause.id||gallery[0].spec.record!==pauseId)throw Error('Explicit checkpoint from paused preview missing')
+ await run()
+ if(gallery.length!==2||!gallery[0].spec.render||gallery[1].checkpointId!==savedPause.id||activeStep!==12)throw Error('Resume overwrote checkpoint or added ordinary thumbnail')
+ console.log('New, preview-only pause, explicit checkpoint and final render passed')
 
 
 })().catch(e=>{console.error(e);process.exitCode=1})

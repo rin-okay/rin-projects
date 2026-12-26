@@ -106,7 +106,7 @@ class RemoteTests(unittest.TestCase):
 
 
 class GalleryRetentionTests(unittest.TestCase):
-    def test_first_new_seed_preview_remains_pinned_without_browser(self):
+    def test_ordinary_new_seed_previews_are_released_without_browser(self):
         records={}
         retained=[]
         deleted=[]
@@ -135,11 +135,9 @@ class GalleryRetentionTests(unittest.TestCase):
         deadline=time.monotonic()+2
         while worker.current['status']=='running' and time.monotonic()<deadline:time.sleep(.01)
         self.assertEqual(worker.current['status'],'complete',worker.current.get('error'))
-        self.assertIn('1',records)
-        self.assertIn('3',records)
-        self.assertNotIn('2',records)
-        self.assertIn('1',retained[-1])
-        self.assertIn('3',retained[-1])
+        self.assertEqual(set(records),{'3'})
+        self.assertEqual(retained[-1],{'3'})
+        self.assertEqual(set(deleted),{'1','2'})
 
     def test_checkpoint_events_bound_to_distinct_retained_records(self):
         records={}

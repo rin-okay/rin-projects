@@ -121,7 +121,6 @@ class Workflow:
             if parent and not rec:
                 raise ValueError('Checkpoint expired. Reset this tab.')
             preview=None
-            rollover=bool(cfg.get('waitForPreview'))
             def release(uid):
                 if not uid or uid in keep or uid==parent or uid==preview:
                     return
@@ -139,9 +138,6 @@ class Workflow:
                     entry=dict(event=op.get('effects',{}))
                     if op.get('preview'):
                         previous,preview=preview,parent
-                        if rollover and parent:
-                            keep.add(parent)
-                            rollover=False
                         release(previous)
                     if (op.get('pin') or op.get('checkpoint')) and parent:
                         keep.add(parent)
@@ -160,8 +156,6 @@ class Workflow:
                             raise ValueError(job.get('error','Decode failed'))
                         entry['decoded']=job.get('format','png')
                     if op.get('hires'):
-                        if parent and rec and rec['sigma']==0:
-                            rollover=False
                         source=parent
                         parent=rec=None
                     with self.lock:

@@ -141,7 +141,16 @@ const $=s=>document.querySelector(s), uid=()=>Math.random().toString(36).slice(2
 const blankMetadata='Steps: 30, Sampler: Euler a, Schedule type: Automatic, CFG scale: 6, Seed: -1, Size: 864x488';
 let config, stages, packages, raw=blankMetadata, imported={}, plan=[], rows=[], total=0, cursor=0, running=false, paused=false, timer=null, pauseRequested=false, doneEvents=new Set(), overrides={}, liveCfg=null, lastPreview=null, activeStep=0, activeStage=0;
 let gallery=[], gallerySelected=null;
-try{gallery=JSON.parse(localStorage.getItem('timeline-gallery-v1')||'[]').filter(g=>g.spec?.record&&g.src).slice(0,96)}catch{gallery=[]}
+// Old versions kept the first ordinary preview of each generation as a
+// gallery item. Only explicitly saved checkpoints and renders belong here.
+function galleryHistoryEntries(items){
+ return items.filter(g=>g?.spec?.record&&g.src&&(g.checkpointId||g.spec.render===true)).slice(0,96)
+}
+try{
+ const saved=JSON.parse(localStorage.getItem('timeline-gallery-v1')||'[]')
+ gallery=galleryHistoryEntries(saved)
+ if(gallery.length!==saved.length)try{localStorage.setItem('timeline-gallery-v1',JSON.stringify(gallery))}catch{}
+}catch{gallery=[]}
 let galleryStorageFailed=false,galleryRevision=0
 function storeGallery(){
  galleryRevision++
@@ -154,7 +163,7 @@ function galleryState(item){
 }
 function galleryRestorable(item){return !!galleryState(item)&&item.latentAvailable!==false}
 function addGalleryCheckpoint(src,spec){
- if(!spec?.record||config._live?.id!==spec.record)return null
+ if(!spec?.render||!spec.record||config._live?.id!==spec.record)return null
  const existing=gallery.find(g=>!g.checkpointId&&g.spec.record===spec.record&&!!g.spec.decoded===!!spec.decoded)
  if(existing){
   // Never overwrite the history of an image that was captured earlier.
@@ -1916,10 +1925,10 @@ function captureRemote(render=false,decoded=false){
    gallery=[];gallerySelected=null;storeGallery()
   }
  }
- if(render||rollover)addGalleryCheckpoint(imagePath(id,decoded,fmt),previewSpec)
+ // Ordinary previews and pauses only update the large preview. A new seed
+ // still clears the previous gallery at its first actual image.
  if(render){
-  const existing=gallery.find(x=>!x.checkpointId&&x.spec.record===id&&!!x.spec.decoded===decoded)
-  if(existing&&!existing.spec.render){existing.spec.render=true;storeGallery()}
+  addGalleryCheckpoint(imagePath(id,decoded,fmt),previewSpec)
   addToBrowser(id,previewSpec.folder,decoded)
  }
 }
@@ -2947,7 +2956,7 @@ $('#gallerySave').onclick=()=>{
  gallerySaveTimer=setTimeout(()=>{b.classList.remove('is-saved');label.textContent='Save';$('#gallerySaveStatus').textContent=''},1100)
 };
 let latestGalleryId=null;
-function renderGallery(){let root=$('#galleryList'),latest=gallery[0]?.id??null,scroll=root.scrollLeft;root.innerHTML=gallery.length?gallery.slice().reverse().map(g=>'<button class="gallery-thumb '+(g.id===gallerySelected?'selected':'')+'" data-gallery="'+g.id+'" title="'+esc((galleryRestorable(g)?'Restore ':'View ')+(g.name||g.branch)+' · step '+g.spec.step)+'" aria-pressed="'+String(g.id===gallerySelected)+'" aria-label="'+esc((galleryRestorable(g)?'Restore ':'View ')+(g.name||'image')+' · step '+g.spec.step)+'"><img src="'+g.src+'" alt="">'+(g.checkpointId?'<span class="gallery-cp-mark" aria-hidden="true">◆</span>':'')+'</button>').join(''):'<span class="gallery-empty">No renders yet</span>';root.querySelectorAll('[data-gallery]').forEach(b=>b.onclick=()=>{if(running||liveLock)openGalleryImage(b.dataset.gallery);else restoreGalleryImage(b.dataset.gallery)});if(latest!==latestGalleryId){latestGalleryId=latest;root.scrollLeft=root.scrollWidth;}else root.scrollLeft=scroll;}
+function renderGallery(){let root=$('#galleryList'),latest=gallery[0]?.id??null,scroll=root.scrollLeft;root.innerHTML=gallery.length?gallery.slice().reverse().map(g=>'<button class="gallery-thumb '+(g.id===gallerySelected?'selected':'')+'" data-gallery="'+g.id+'" title="'+esc((galleryRestorable(g)?'Restore ':'View ')+(g.name||g.branch)+' · step '+g.spec.step)+'" aria-pressed="'+String(g.id===gallerySelected)+'" aria-label="'+esc((galleryRestorable(g)?'Restore ':'View ')+(g.name||'image')+' · step '+g.spec.step)+'"><img src="'+g.src+'" alt="">'+(g.checkpointId?'<span class="gallery-cp-mark" aria-hidden="true">◆</span>':'')+'</button>').join(''):'<span class="gallery-empty">No checkpoints or renders yet</span>';root.querySelectorAll('[data-gallery]').forEach(b=>b.onclick=()=>{if(running||liveLock)openGalleryImage(b.dataset.gallery);else restoreGalleryImage(b.dataset.gallery)});if(latest!==latestGalleryId){latestGalleryId=latest;root.scrollLeft=root.scrollWidth;}else root.scrollLeft=scroll;}
 
 $('#lastCheckpointBtn').onclick=()=>{let cp=tabCheckpoints()[0];if(!running&&cp)restoreSnapshot(cp)};
 

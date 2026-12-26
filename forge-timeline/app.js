@@ -521,15 +521,12 @@ function metadata(s){let match=s.match(/(?:^|\n)Steps:\s*/i);if(!match)throw Err
 const number=(v,d)=>Number.isFinite(Number(v))&&v!==''&&v!=null?Number(v):d;
 function stage(label,n,cfg,strength=1,scale=1){return {id:uid(),label,steps:clamp(Math.round(n),1,300),cfg,strength,scale,nodes:[]}}
 function posOf(v,n){let f=Number(v);if(!Number.isFinite(f))return 0;return clamp(Math.round(String(v).includes('.')&&f<=1?f*n:f),0,n)}
-function importMeta(s){if(liveLock)return;let {pos,negative,fields:f}=metadata(s);hiresTags(pos);if(workspaceReady)archiveCurrent();raw=s;imported=f;packages=[];let sz=(f.Size||'864x488').split('x').map(Number);config={generationId:uid()+uid(),steps:number(f.Steps,30),sampler:f.Sampler||'Euler a',scheduler:f['Schedule type']||'Automatic',cfg:number(f['CFG scale'],6),seed:f.Seed||'-1',width:sz[0]||864,height:sz[1]||488,model:f.Model||'',rng:f.RNG||'CPU'};
+function importMeta(s){if(liveLock)return;let {pos,negative,fields:f}=metadata(s);const tags=hiresTags(pos),passCount=Math.max(f['Hires upscale']||f['Hires steps']?2:1,...tags.map(t=>t.index+1)),controls=importControlMetadata(f,passCount);if(workspaceReady)archiveCurrent();raw=s;imported=f;packages=[];let sz=(f.Size||'864x488').split('x').map(Number);config={generationId:uid()+uid(),steps:number(f.Steps,30),sampler:f.Sampler||'Euler a',scheduler:f['Schedule type']||'Automatic',cfg:number(f['CFG scale'],6),seed:f.Seed||'-1',width:sz[0]||864,height:sz[1]||488,model:f.Model||'',rng:f.RNG||'CPU'};
 let hasHires=!!(f['Hires upscale']||f['Hires steps']),imgStrength=f['Img2img denoising strength']??(!hasHires?f['Denoising strength']:null);
 let isImg2img=imgStrength!=null&&imgStrength!==''&&Number.isFinite(Number(imgStrength));
 let base=stage('Base pass',config.steps,config.cfg,isImg2img?clamp(Number(imgStrength),.01,1):1);base.img2img=isImg2img;stages=[base];importMasters({pos,negative,fields:f});rebuildPackages();
 if(f['Hires upscale']||f['Hires steps']){let hs=stage('Hiresfix',number(f['Hires steps'],config.steps)||config.steps,number(f['Hires CFG Scale'],config.cfg),number(f['Denoising strength'],.35),number(f['Hires upscale'],1.5));hs.upscaler=f['Hires upscaler']||'Latent';hs.reported=number(f['Hires sigma reset steps'],0);stages.push(hs)}applyHiresTags(masterText('positive'),{initial:true});syncHiresTags();syncTagNodes();
-if(f['ControlNet Timeline']){
- const controls=JSON.parse(decodeURIComponent(f['ControlNet Timeline']))
- controls.forEach((u,i)=>{if(u&&stages[i]&&typeof u.key==='string')stages[i].control={...controlDefaults(),...u}})
-}
+controls.forEach((u,i)=>{if(u&&stages[i])stages[i].control=u})
 stages.at(-1).nodes.push({id:uid(),type:'render',clock:'scheduler',at:stages.at(-1).steps});resetRun();draw()}
 function sigma(st,p){
  if(st.grid?.length===st.steps+1&&st.gridKey===gridKey(st)){
@@ -1112,7 +1109,97 @@ function panelModeKey(){return stages[0]?.img2img?'img2img':'txt2img'}
 let controlPass=0
 function controlDefaults(){
  return {enabled:false,exact:true,type_filter:'All',model:'None',module:'None',weight:1,guidance_start:0,guidance_end:1,processor_res:-1,
-  threshold_a:-1,threshold_b:-1,pixel_perfect:false,control_mode:'Balanced',resize_mode:'Crop and Resize',seed:-1,key:''}
+  threshold_a:-1,threshold_b:-1,pixel_perfect:false,control_mode:'Balanced',resize_mode:'Crop and Resize',seed:-1,vary_seed:false,key:''}
+}
+// Neo's integrated ControlNet infotext.py uses these fields in this order.
+const nativeControlFields=['module','model','weight','resize_mode','processor_res','threshold_a','threshold_b','guidance_start','guidance_end','pixel_perfect','control_mode','hr_option']
+const cnDisplay=k=>k.split('_').map(word=>word[0].toUpperCase()+word.slice(1)).join(' ')
+const nativeControlKey=k=>/^ControlNet \d+$|^CN Seed Tools \d+ (?:Vary|Base)$/.test(k)
+const controlSupplementKeys=['Timeline ControlNet','ControlNet Timeline']
+function cnEnum(value,choices,aliases,label){
+ const v=String(value).trim()
+ if(choices.includes(v))return v
+ if(/^\d+$/.test(v)&&choices[Number(v)])return choices[Number(v)]
+ if(Object.hasOwn(aliases,v))return aliases[v]
+ throw Error('Unsupported native ControlNet '+label+': '+v)
+}
+function cnBool(value,label){
+ if(/^(true|false)$/i.test(String(value)))return String(value).toLowerCase()==='true'
+ throw Error('Invalid native ControlNet '+label)
+}
+function parseNativeControl(value,fields,index){
+ const u={...controlDefaults(),enabled:true,exact:false,nativeUnit:index}
+ let hr='Both'
+ const recognized=new Set(nativeControlFields)
+ for(const piece of String(value).split(',')){
+  const m=piece.trim().match(/^([^:]+):\s*(.+)$/)
+  if(!m)throw Error('Invalid ControlNet '+index+' metadata')
+  const k=m[1].trim().toLowerCase().replace(/ +/g,'_'),v=m[2].trim()
+  if(!recognized.has(k))continue
+  if(k==='module'||k==='model')u[k]=v
+  else if(k==='pixel_perfect')u[k]=cnBool(v,k)
+  else if(k==='resize_mode')u[k]=cnEnum(v,['Just Resize','Crop and Resize','Resize and Fill'],{'3':'Just Resize','Inner Fit':'Crop and Resize','Outer Fit':'Resize and Fill','Inner Fit (Scale to Fit)':'Crop and Resize','Outer Fit (Shrink to Fit)':'Resize and Fill','Scale to Fit (Inner Fit)':'Crop and Resize','Envelope (Outer Fit)':'Resize and Fill','ResizeMode.RESIZE':'Just Resize','ResizeMode.INNER_FIT':'Crop and Resize','ResizeMode.OUTER_FIT':'Resize and Fill'},k)
+  else if(k==='control_mode')u[k]=cnEnum(v,['Balanced','My prompt is more important','ControlNet is more important'],{'ControlMode.BALANCED':'Balanced','ControlMode.PROMPT':'My prompt is more important','ControlMode.CONTROL':'ControlNet is more important'},k)
+  else if(k==='hr_option')hr=cnEnum(v,['Both','Low res only','High res only'],{'HiResFixOption.BOTH':'Both','HiResFixOption.LOW_RES_ONLY':'Low res only','HiResFixOption.HIGH_RES_ONLY':'High res only'},k)
+  else {const n=Number(v);if(!Number.isFinite(n))throw Error('Invalid native ControlNet '+k);u[k]=n}
+ }
+ for(const [key,lo,hi] of [['weight',0,2],['processor_res',-1,2048],['threshold_a',-1,4096],['threshold_b',-1,4096],['guidance_start',0,1],['guidance_end',0,1]])if(u[key]<lo||u[key]>hi)throw Error('ControlNet '+index+' has invalid '+key)
+ if(u.guidance_start>=u.guidance_end)throw Error('ControlNet '+index+' start must precede stop')
+ const seed=fields['CN Seed Tools '+index+' Base'],vary=fields['CN Seed Tools '+index+' Vary']
+ if(seed!=null){u.seed=Number(seed);if(!Number.isInteger(u.seed)||u.seed< -1||u.seed>4294967295)throw Error('Invalid ControlNet preprocessor seed')}
+ if(vary!=null)u.vary_seed=cnBool(vary,'vary seed')
+ u.nativeHrOption=hr
+ return u
+}
+function importControlMetadata(fields,count){
+ const supplement=controlSupplementKeys.map(k=>fields[k]).find(Boolean)
+ if(supplement){
+  const saved=JSON.parse(decodeURIComponent(supplement))
+  if(!Array.isArray(saved)||saved.length>33||saved.some(u=>u!=null&&(typeof u!=='object'||typeof u.key!=='string')))throw Error('Invalid Timeline ControlNet metadata')
+  return saved.map(u=>u?{...controlDefaults(),...u}:null)
+ }
+ const units=Object.keys(fields).filter(k=>/^ControlNet \d+$/.test(k)).sort((a,b)=>Number(a.slice(11))-Number(b.slice(11))).map(k=>parseNativeControl(fields[k],fields,Number(k.slice(11))))
+ const controls=Array(count).fill(null)
+ for(const u of units){
+  // Neo ignores Hr Option for a generation without Hiresfix.
+  const passes=count===1?[0]:[...(u.nativeHrOption!=='High res only'?[0]:[]),...(u.nativeHrOption!=='Low res only'?[1]:[])]
+  for(const i of passes){
+   if(controls[i])throw Error('Native ControlNet metadata contains multiple units on the same pass. Timeline currently supports one unit per pass.')
+   controls[i]={...u}
+  }
+ }
+ return controls
+}
+function nativeControlValue(unit,hr){
+ return nativeControlFields.flatMap(k=>{
+  const value=k==='hr_option'?hr:unit[k]
+  if(value===-1||value==null)return []
+  if(/[:,]/.test(String(value)))throw Error('ControlNet '+k+' cannot be represented in native metadata')
+  return [cnDisplay(k)+': '+(typeof value==='boolean'?(value?'True':'False'):value)]
+ }).join(', ')
+}
+function exportControlMetadata(controls){
+ const fields={},base=controls[0],hires=controls[1],units=[]
+ const same=base&&hires&&base.key===hires.key&&base.seed===hires.seed&&!!base.vary_seed===!!hires.vary_seed&&nativeControlValue(base,'Both')===nativeControlValue(hires,'Both')
+ if(base)units.push([base,controls.length===1?(base.nativeHrOption||'Both'):same?'Both':'Low res only'])
+ if(hires&&!same)units.push([hires,'High res only'])
+ for(const [i,[u,hr]] of units.entries()){
+  fields['ControlNet '+i]=nativeControlValue(u,hr)
+  if(u.vary_seed||u.seed!==-1){fields['CN Seed Tools '+i+' Vary']=u.vary_seed?'True':'False';fields['CN Seed Tools '+i+' Base']=String(u.seed)}
+ }
+ // Native metadata cannot carry a reference image or Timeline's exact
+ // scheduler gate and additional hires passes. Keep them in a namespaced
+ // supplement that Neo's ControlNet infotext parser will ignore.
+ if(controls.some(Boolean))fields['Timeline ControlNet']=encodeURIComponent(JSON.stringify(controls))
+ return fields
+}
+function attachControlKey(st,key){
+ const u=st.control
+ u.key=key
+ // A native Both unit uses the same reference in the two passes.
+ if(u.nativeUnit!=null)for(const other of stages){
+  if(other!==st&&other.control?.nativeUnit===u.nativeUnit&&!other.control.key)other.control.key=key
+ }
 }
 function controlPositions(st){
  const u=st.control||controlDefaults(),n=st.steps
@@ -1190,7 +1277,7 @@ function renderControl(){
  check('cnExact','Exact scheduler steps',u.exact)+
  descriptor('processor_res','Preprocessor resolution',64,2048,8)+descriptor('threshold_a','Threshold A',-1,4096,1)+descriptor('threshold_b','Threshold B',-1,4096,1)+
  '<button id="cnDetect" '+(!u.key?'disabled':'')+'>Preview preprocessor</button><small id="cnDetectStatus"></small><img id="cnDetected" hidden alt="Preprocessed image">'+nativeRadio('cnMode','Control Mode',cat.modes,u.control_mode)+nativeRadio('cnResize','Resize Mode',cat.resize,u.resize_mode)+
- (cat.seeds?'<label>Preprocessor seed (−1 for image seed)<input id="cnSeed" type="number" min="-1" max="4294967295" value="'+u.seed+'"></label>':''))
+ (cat.seeds?check('cnVary','Vary preprocessor per image',u.vary_seed)+'<label>Preprocessor seed (−1 for image seed)<input id="cnSeed" type="number" min="-1" max="4294967295" value="'+u.seed+'"></label>':''))
  $('#cnEnabled').onchange=e=>{u.enabled=e.target.checked;commit()}
  $('#cnPixel').onchange=e=>{u.pixel_perfect=e.target.checked;commit();renderControl()}
  $('#cnExact').onchange=e=>{u.exact=e.target.checked;commit();renderControl()}
@@ -1206,7 +1293,7 @@ function renderControl(){
  root.querySelectorAll('[data-control]').forEach(el=>el.onchange=()=>{u[el.dataset.control]=el.value;if(el.dataset.control==='module'){resetPreprocessor();commit();renderControl()}else commit()})
  for(const [name,key] of [['cnMode','control_mode'],['cnResize','resize_mode']])root.querySelectorAll('input[name="'+name+'"]').forEach(el=>el.onchange=()=>{u[key]=el.value;commit()})
  for(const k of ['weight','processor_res','threshold_a','threshold_b'])bindNativeSlider(root,'cn_'+k,v=>{u[k]=v;commit()})
- if(cat.seeds)$('#cnSeed').onchange=e=>{if(e.target.checkValidity()){u.seed=e.target.valueAsNumber;commit()}}
+ if(cat.seeds){$('#cnSeed').onchange=e=>{if(e.target.checkValidity()){u.seed=e.target.valueAsNumber;commit()}};$('#cnVary').onchange=e=>{u.vary_seed=e.target.checked;commit()}}
  const x=$('#cnStart'),y=$('#cnEnd'),xn=$('#cnStartNum'),yn=$('#cnEndNum'),track=x.parentNode
  function rangeChanged(el,save){
   let a=Number(x.value),b=Number(y.value)
@@ -1243,7 +1330,7 @@ function renderControl(){
   try{
    const result=await uploadControlReference(file)
    if(!result.key||!stages.includes(st)||liveLock)throw Error('Reattach the image while idle.')
-   u.key=result.key;commit();if(root.contains(status))renderControl()
+   st.control=u;attachControlKey(st,result.key);commit();if(root.contains(status))renderControl()
   }catch(err){status.textContent='ControlNet upload: '+err.message}
  }
 }
@@ -1876,7 +1963,7 @@ async function buildWorkflow(forceHires=false){
    route.upscaler=st.upscaler||'Latent'
   }
   if(st.control?.enabled){
-   if(!st.control.key)throw Error('Attach a ControlNet reference in Panels.')
+   if(!st.control.key)throw Error('Attach the original ControlNet reference for '+st.label+' in Panels. Native image metadata contains settings, not the reference image.')
    route.control=copyState(st.control)
   }
   if(!e.stage&&!hasParent&&!st.img2img){
@@ -2250,15 +2337,16 @@ function currentMetadata(through=stages.length-1){
  if(through>0&&stages.length>1){let h=stages[1];f['Hires upscale']=String(h.scale);f['Hires steps']=String(h.steps);f['Hires CFG Scale']=String(h.cfg);f['Denoising strength']=String(h.strength);f['Hires upscaler']=h.upscaler||'Latent'}
  if(stages[0].img2img){if(through>0)f['Img2img denoising strength']=String(stages[0].strength);else{f['Denoising strength']=String(stages[0].strength);delete f['Img2img denoising strength']}}
  if(through>0&&config.master.hrpositive!=null)f['Hires prompt']=portablePrompt(config.master.hrpositive,through).replace(/<hr\d*fix\s*:[^<>]*>/gi,'').trimEnd();if(through>0&&config.master.hrnegative!=null)f['Hires negative prompt']=config.master.hrnegative;
- delete f['ControlNet Timeline']
- const controls=stages.slice(0,through+1).map(st=>st.control?.enabled?st.control:null)
- if(controls.some(Boolean))f['ControlNet Timeline']=encodeURIComponent(JSON.stringify(controls))
+ for(const k of Object.keys(f))if(nativeControlKey(k)||controlSupplementKeys.includes(k))delete f[k]
+ const controls=stages.slice(0,through+1).map(st=>st.control?.enabled?{...controlDefaults(),...st.control}:null)
+ Object.assign(f,exportControlMetadata(controls))
  let fields=Object.entries(f).map(([k,v])=>k+': '+(/[,"\n\\]/.test(String(v))||k==='Hires prompt'||k==='Hires negative prompt'?JSON.stringify(String(v)):String(v))).join(', ');
  return portablePrompt(masterText('positive'),through)+'\nNegative prompt: '+masterText('negative')+'\n'+fields;
 }
 function exportRecipe(through,total){
  const m=metadata(currentMetadata(through)),fields={}
- for(const k of ['Steps','CFG scale','Seed','Size','Sampler','Schedule type','Hires upscale','Hires steps','Hires CFG Scale','Denoising strength','Hires upscaler','Hires prompt','Hires negative prompt','Img2img denoising strength','ControlNet Timeline'])if(k in m.fields)fields[k]=m.fields[k]
+ for(const k of ['Steps','CFG scale','Seed','Size','Sampler','Schedule type','Hires upscale','Hires steps','Hires CFG Scale','Denoising strength','Hires upscaler','Hires prompt','Hires negative prompt','Img2img denoising strength','Timeline ControlNet'])if(k in m.fields)fields[k]=m.fields[k]
+ for(const k of Object.keys(m.fields))if(nativeControlKey(k))fields[k]=m.fields[k]
  return {prompt:m.pos,negative:m.negative,cfg:stages[0].cfg,tags:passResetTags(0).map(t=>t.text).join(' '),total,fields}
 }
 async function readImageMetadata(file){

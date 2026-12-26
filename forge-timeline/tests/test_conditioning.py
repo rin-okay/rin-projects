@@ -74,6 +74,7 @@ class Conditioning(unittest.TestCase):
             self.assertEqual(values[0].image.shape,(16,32,3))
             self.assertEqual(values[0].type_filter,'Canny')
             self.assertEqual(values[1:],[False,9])
+            self.assertEqual(api['control_args']({**u,'vary_seed':True})[1:],[True,9])
             self.assertEqual(p.script_args[script.args_from:script.args_to],tuple(values))
             self.assertIsNot(script,runner.alwayson_scripts[0])
             for change in [dict(key='../file'),dict(model='unknown'),dict(guidance_start=.9)]:

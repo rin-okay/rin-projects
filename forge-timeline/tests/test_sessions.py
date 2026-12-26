@@ -57,6 +57,35 @@ class Tests(unittest.TestCase):
                                 dict(recipe=recipe,total=25))
         self.assertEqual(info,prompt+'\nNegative prompt: [fog::0.5]\nSteps: 21, CFG scale: 6.5, Seed: 42, Sigma reset steps: 25, Sigma reset tags: "<reset:0.4:0.2>", Version: neo')
 
+    def test_native_controlnet_recipe(self):
+        import json
+        base = 'Module: shuffle, Model: line, Weight: 0.7, Resize Mode: Crop and Resize, Guidance Start: 0, Guidance End: 0.8, Pixel Perfect: False, Control Mode: Balanced, Hr Option: Low res only'
+        hires = base.replace('Weight: 0.7','Weight: 0.9').replace('Low res only','High res only')
+        fields={'Steps':'21','ControlNet 0':base,'ControlNet 1':hires,'CN Seed Tools 0 Vary':'True',
+                'CN Seed Tools 0 Base':'99','Timeline ControlNet':'%5B%5D'}
+        recipe=dict(prompt='tree',negative='',cfg=6.5,tags='',fields=fields)
+        c=api['config'](dict(C,steps=21))
+        self.assertEqual(api['route_options']({'route':dict(points=[0,1],recipe=recipe)},c,None)['recipe'],recipe)
+        with self.assertRaises(ValueError):
+            api['route_options']({'route':dict(points=[0,1],recipe={**recipe,'fields':{'ControlNet arbitrary':'bad'}})},c,None)
+        # Stale per-segment native fields must be replaced, not duplicated.
+        segment='tree\nSteps: 21, Model: example, ControlNet 0: '+json.dumps(hires)+', CN Seed Tools 0 Base: 123, CN Seed Tools 0 Vary: False, ControlNet Timeline: old, Version: neo'
+        result=api['master_info'](segment,dict(recipe=recipe,total=21))
+        self.assertEqual(result.count('ControlNet 0:'),1)
+        self.assertEqual(result.count('ControlNet 1:'),1)
+        self.assertIn('ControlNet 0: '+json.dumps(base),result)
+        self.assertIn('ControlNet 1: '+json.dumps(hires),result)
+        self.assertIn('CN Seed Tools 0 Base: 99',result)
+        self.assertNotIn('Base: 123',result)
+        self.assertNotIn('ControlNet Timeline: old',result)
+        self.assertIn('Timeline ControlNet: %5B%5D',result)
+        self.assertIn('Model: example',result)
+        self.assertIn('Version: neo',result)
+        # Disabled controls do not leak from original native parameters.
+        disabled=api['master_info'](segment,dict(recipe={**recipe,'fields':{'Steps':'21'}},total=21))
+        self.assertNotIn('ControlNet 0:',disabled)
+        self.assertNotIn('CN Seed Tools',disabled)
+
     def test_neo_stream_and_reset(self):
         image=SimpleNamespace(generators=[random.Random(42)])
         gen=api['ForgeStream'](image)

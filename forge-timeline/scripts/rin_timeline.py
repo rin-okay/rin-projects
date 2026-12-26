@@ -162,7 +162,7 @@ def route_options(d, c, parent):
             type(recipe.get('cfg')) not in (float,int) or not 0<=recipe['cfg']<=30):
         raise ValueError('Invalid master prompt metadata')
     if recipe is not None and 'fields' in recipe and (not isinstance(recipe['fields'],dict) or
-            any(k not in NATIVE_RECIPE_FIELDS or not isinstance(v,str) or len(v)>16000 for k,v in recipe['fields'].items())):
+            any(not native_recipe_field(k) or not isinstance(v,str) or len(v)>(48000 if k in ('Timeline ControlNet','ControlNet Timeline') else 16000) for k,v in recipe['fields'].items())):
         raise ValueError('Invalid native recipe fields')
     upcoming=route.get('nextReset')
     if upcoming is not None and (not isinstance(upcoming,dict) or
@@ -192,7 +192,12 @@ def continuations(raw, route, c, start):
 
 NATIVE_RECIPE_FIELDS=('Steps','CFG scale','Seed','Size','Sampler','Schedule type',
                       'Hires upscale','Hires steps','Hires CFG Scale','Denoising strength',
-                      'Hires upscaler','Hires prompt','Hires negative prompt','Img2img denoising strength','ControlNet Timeline')
+                      'Hires upscaler','Hires prompt','Hires negative prompt','Img2img denoising strength','ControlNet Timeline','Timeline ControlNet')
+CONTROL_INFOTEXT_KEY=r'(?:ControlNet [0-9]{1,2}|CN Seed Tools [0-9]{1,2} (?:Vary|Base))'
+
+
+def native_recipe_field(key):
+    return isinstance(key,str) and (key in NATIVE_RECIPE_FIELDS or re.fullmatch(CONTROL_INFOTEXT_KEY,key) is not None)
 
 def master_info(info,route):
     recipe=route and route.get('recipe')
@@ -209,7 +214,12 @@ def master_info(info,route):
         for key in owned:
             pattern=r',\s*'+re.escape(key)+r':\s*(?:"(?:[^"\\]|\\.)*"|[^,]*)'
             params=re.sub(pattern,'',params)
-        for key in NATIVE_RECIPE_FIELDS:
+        # A Forge segment reports only its own ControlNet unit. Replace its
+        # numbered native fields with the complete through-pass recipe, even
+        # when the final hires segment itself had no ControlNet.
+        params=re.sub(r',\s*'+CONTROL_INFOTEXT_KEY+r':\s*(?:"(?:[^"\\]|\\.)*"|[^,]*)','',params)
+        ordered=[*NATIVE_RECIPE_FIELDS,*(key for key in fields if re.fullmatch(CONTROL_INFOTEXT_KEY,key))]
+        for key in ordered:
             if key=='Steps' or key not in fields:continue
             value=fields[key]
             if key in ('Hires prompt','Hires negative prompt') or any(ch in value for ch in ',"\n\\'):
@@ -457,8 +467,10 @@ def control_args(unit):
     from lib_controlnet.external_code import ControlNetUnit
     native=ControlNetUnit(**args,image=pixels,image_fg=np.zeros((*pixels.shape[:2],4),dtype=np.uint8),
                           pixel_perfect=bool(unit.get('pixel_perfect')),save_detected_map=False)
-    if not catalog['seeds'] and unit['seed']!=-1:raise ValueError('Install ControlNet Seed Tools or use image seed')
-    return [native,False,int(unit['seed'])] if catalog['seeds'] else [native]
+    vary=unit.get('vary_seed',False)
+    if type(vary) is not bool:raise ValueError('Invalid ControlNet vary seed option')
+    if not catalog['seeds'] and (unit['seed']!=-1 or vary):raise ValueError('Install ControlNet Seed Tools or use image seed')
+    return [native,vary,int(unit['seed'])] if catalog['seeds'] else [native]
 
 
 def control_detect(data):

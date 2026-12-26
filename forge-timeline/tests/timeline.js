@@ -115,6 +115,55 @@ function testWorkflow(text=testSample){
  const cnInfo=currentMetadata()
  importMeta(cnInfo)
  if(controlPositions(stages[0]).join()!=='3,14'||!lumexTag(masterText('positive'))||!controlEvents(stages[0]).some(n=>n.action==='off'))throw Error('ControlNet metadata')
+ // Verify standard Neo infotext without a Timeline supplement.
+ const nativeBase='tree\\nNegative prompt: fog\\nSteps: 21, Sampler: Euler a, CFG scale: 6.5, Seed: 123, Size: 736x432'
+ const nativeUnit='Module: shuffle, Model: illustriousXLShuffle_v10, Weight: 0.7, Resize Mode: Crop and Resize, Processor Res: 512, Threshold A: 0.5, Threshold B: 0.5, Guidance Start: 0, Guidance End: 0.8095238095238095, Pixel Perfect: False, Control Mode: Balanced, Hr Option: Both'
+ const native='ControlNet 0: '+JSON.stringify(nativeUnit)+', CN Seed Tools 0 Vary: True, CN Seed Tools 0 Base: 99'
+ importMeta(nativeBase+', Hires upscale: 1.5, Hires steps: 24, Denoising strength: 0.25, '+native)
+ assert.equal(stages.length,2)
+ for(const st of stages){
+  const u=st.control
+  assert.equal(u.enabled,true);assert.equal(u.exact,false);assert.equal(u.key,'');assert.equal(u.seed,99);assert.equal(u.vary_seed,true);assert.equal(u.module,'shuffle');assert.equal(u.model,'illustriousXLShuffle_v10');assert.equal(u.guidance_end,17/21)
+ }
+ await assert.rejects(buildWorkflow(),/original ControlNet reference/)
+ attachControlKey(stages[0],'b'.repeat(64))
+ assert.equal(stages[1].control.key,stages[0].control.key)
+ const nativeFields=metadata(currentMetadata()).fields
+ assert.equal(nativeFields['ControlNet 0'],nativeUnit)
+ assert.equal(nativeFields['CN Seed Tools 0 Vary'],'True')
+ assert.equal(nativeFields['CN Seed Tools 0 Base'],'99')
+ assert.ok(nativeFields['Timeline ControlNet'])
+ assert.ok(!nativeFields['ControlNet Timeline'])
+ const recipe=exportRecipe(1,21)
+ assert.equal(recipe.fields['ControlNet 0'],nativeUnit)
+ const baseRecipe=exportRecipe(0,21)
+ assert.ok(baseRecipe.fields['ControlNet 0'].endsWith('Hr Option: Both'))
+ assert.equal((await buildWorkflow()).ops.filter(o=>o.type==='segment').every(o=>o.route.control?.enabled&&!o.route.control.exact),true)
+ // Different settings per pass get separate native low/high units, never
+ // the final segment's unit mislabeled as a base+hires unit.
+ stages[1].control.weight=.9
+ const separate=metadata(currentMetadata()).fields
+ assert.ok(separate['ControlNet 0'].endsWith('Hr Option: Low res only'))
+ assert.ok(separate['ControlNet 1'].endsWith('Hr Option: High res only'))
+ assert.equal(separate['CN Seed Tools 1 Base'],'99')
+ importMeta(currentMetadata())
+ assert.equal(stages[1].control.weight,.9);assert.equal(stages[0].control.key,'b'.repeat(64))
+ const legacy=metadata(cnInfo).fields['Timeline ControlNet']
+ importMeta(nativeBase+', ControlNet Timeline: '+legacy)
+ assert.equal(stages[0].control.exact,true);assert.equal(stages[0].control.key,'a'.repeat(64));assert.equal(controlPositions(stages[0]).join(),'3,14')
+ // Native high-only works on hires; without hires Neo uses it on base.
+ const high=nativeUnit.replace('Hr Option: Both','Hr Option: High res only')
+ importMeta(nativeBase+', Hires upscale: 1.5, Hires steps: 24, ControlNet 0: '+JSON.stringify(high))
+ assert.ok(!stages[0].control);assert.equal(stages[1].control.enabled,true)
+ importMeta(nativeBase+', ControlNet 0: '+JSON.stringify(high))
+ assert.equal(stages[0].control.enabled,true)
+ // Never silently discard a second simultaneous native ControlNet.
+ const beforeInvalid=currentMetadata()
+ assert.throws(()=>importMeta(nativeBase+', '+native+', ControlNet 1: '+JSON.stringify(nativeUnit)),/multiple units/)
+ assert.equal(currentMetadata(),beforeInvalid)
+ stages[0].control.enabled=false
+ assert.ok(!metadata(currentMetadata()).fields['ControlNet 0'])
+ console.log('Native ControlNet import/export, hires scope, seed options, legacy metadata and missing reference passed')
  importMeta(beforeControl)
  // Direct FileReader path: no blob URL fetch on iOS.
  const oldReader=global.FileReader,oldLive=apiLive

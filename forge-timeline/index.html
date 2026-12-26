@@ -84,7 +84,7 @@
  </nav>
  <div class="dock-grid">
   <div class="dock-preview">
-   <div class="preview" id="dockPreviewOpen" role="button" tabindex="0" aria-label="Open preview and browse gallery"><canvas id="canvas" width="480" height="270" aria-label="image preview"></canvas><span class="overlay" id="previewLabel">Latent preview</span></div>
+   <div class="preview" id="dockPreviewOpen" role="button" tabindex="0" aria-label="Open preview and browse gallery"><canvas id="canvas" width="480" height="270" hidden aria-hidden="true"></canvas><img id="dockImage" alt="Image preview" hidden draggable="false"><span class="overlay" id="previewLabel">Latent preview</span></div>
    <div class="dock-status"><div class="dock-status-line"><b id="stateTitle">Ready</b><span id="stepMetric">0 / 70</span><span>σ <b id="sigmaMetric">14.61</b></span><span>CFG <b id="cfgMetric">6</b></span></div><div class="progress"><i id="progressBar" style="width:0%"></i></div><div class="dock-status-line secondary"><span id="sizeText">864 × 488</span><span id="footerStatus" role="status">Ready</span></div></div>
   </div>
   <div class="dock-actions">
@@ -94,7 +94,7 @@
    <button id="runBtn" class="primary" title="Start generation. While running, pause after the current step completes.">Start</button>
   </div>
  </div>
- <div class="dock-gallery"><span>Gallery</span><div id="galleryList" class="gallery-list" aria-label="Rendered images"><span class="gallery-empty">No renders yet</span></div><div class="gallery-save-box" role="group" aria-label="Context actions"><button id="galleryContext2" type="button" disabled aria-label="Reserved context action 2"></button><button id="galleryContext3" type="button" title="Add a scheduled prompt at the current generation position" aria-label="Add prompt">+Prompt</button><button id="gallerySave" type="button" title="Download current preview" aria-label="Download preview"><span id="gallerySaveText">Save</span></button><span id="gallerySaveStatus" class="visually-hidden" role="status"></span></div></div>
+ <div class="dock-gallery"><div id="galleryList" class="gallery-list" aria-label="Rendered images"><span class="gallery-empty">No renders yet</span></div><div class="gallery-save-box" role="group" aria-label="Context actions"><button id="galleryContext2" type="button" title="Clear the gallery" aria-label="Clear gallery">Clear</button><button id="galleryContext3" type="button" title="Add a scheduled prompt at the current generation position" aria-label="Add prompt">+Prompt</button><button id="gallerySave" type="button" title="Download current preview" aria-label="Download preview"><span id="gallerySaveText">Save</span></button><span id="gallerySaveStatus" class="visually-hidden" role="status"></span></div></div>
 </div>
 </section>
 <aside class="browser-detail popout-layer" id="browserDetail" hidden><div class="lightbox-card popout-card" id="lightboxCard" role="dialog" aria-modal="true" aria-label="Image viewer">

@@ -60,7 +60,7 @@ class Handler(BaseHTTPRequestHandler):
             if not re.fullmatch('[0-9]{1,8}',size) or not 0<int(size)<=12582912:
                 return self.reply(400,b'{"detail":"Invalid command size"}')
             body=self.rfile.read(int(size))
-        elif self.command!='GET' or not re.fullmatch('/(state|[0-9a-f]{32})',self.path):
+        elif self.command!='GET' or not re.fullmatch('/(state|[0-9a-f]{32}(?:-latent)?)',self.path):
             return self.reply(404,b'{}')
         req=request.Request(self.server.target+self.path,body,headers={
             'Content-Type':'application/json','X-Timeline-Key':self.server.key})

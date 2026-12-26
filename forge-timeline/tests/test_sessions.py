@@ -68,6 +68,33 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(s.records),2)
         self.assertNotIn('x',s.status()['records'][0])
 
+    def test_decode(self):
+        gate=threading.Event()
+        calls=[]
+        def decoder(r):
+            calls.append(r['x'])
+            gate.wait(2)
+            return b'decoded'
+        s=api['Sessions'](decoder=decoder)
+        latent,rng=object(),object()
+        record=dict(x=latent,rng=rng,png=b'preview',step=7,sigma=3)
+        s.records['sample']=record
+        original_job=s.job.copy()
+        self.assertEqual(s.command(dict(action='decode',id='sample'))['state'],'running')
+        with self.assertRaises(ValueError):
+            s.command(dict(action='delete',id='sample'))
+        gate.set()
+        for _ in range(200):
+            if s.status()['decode_job']['state']!='running':break
+            time.sleep(.01)
+        self.assertEqual(s.status()['decode_job']['state'],'complete')
+        self.assertEqual(s.job,original_job)
+        self.assertEqual((record['x'],record['rng'],record['step'],record['png']),(latent,rng,7,b'preview'))
+        self.assertEqual(record['decoded_png'],b'decoded')
+        self.assertNotIn('decoded_png',s.status()['records'][0])
+        self.assertEqual(s.command(dict(action='decode',id='sample'))['state'],'complete')
+        self.assertEqual(calls,[latent])
+
     def test_rewind_and_resume(self):
         route=api['route_options']
         parent=dict(step=14,position=14,strength=1)

@@ -256,19 +256,50 @@ def generate(c, parent, stop, pause, progress, route=None):
     return result
 
 
+def decode_current(record):
+    """Full VAE decode of a copy of the saved sampler tensor."""
+    import torch
+    from PIL import Image
+    from PIL.PngImagePlugin import PngInfo
+    from modules import shared, devices
+    from modules.call_queue import queue_lock
+
+    with queue_lock, torch.inference_mode():
+        sd = shared.sd_model
+        identity = (str(sd.sd_checkpoint_info.filename), str(sd.sd_model_hash),
+                    str(shared.opts.forge_additional_modules))
+        if identity != record['identity']:
+            raise ValueError('Restore the original model and additional modules before decoding.')
+        # The native sampler returns this same tensor representation for VAE decoding.
+        latent = record['x'].detach().clone().to(devices.device)
+        rgb = sd.decode_first_stage(latent).detach().cpu().float()
+        rgb = rgb.reshape(-1, *rgb.shape[-3:])[0]
+        if not torch.isfinite(rgb).all():
+            raise ValueError('The VAE returned non-finite pixels.')
+        pixels = ((rgb + 1) * 127.5).round().clamp(0,255).to(torch.uint8).permute(1,2,0).contiguous().numpy()
+        buf = io.BytesIO()
+        info = PngInfo()
+        info.add_itxt('Timeline', json.dumps(dict(model=record['model'], segments=record['history'],
+            digest=record['digest'], step=record['step'], sigma=record['sigma'], image='decoded latent')))
+        Image.fromarray(pixels).save(buf, format='PNG', pnginfo=info)
+        return buf.getvalue()
+
+
 class Sessions:
-    def __init__(self, runner=generate):
+    def __init__(self, runner=generate, decoder=decode_current):
         self.lock = threading.RLock()
         self.pause = threading.Event()
         self.records = {}
         self.sequence = 0
         self.job = dict(state='idle')
         self.runner = runner
+        self.decoder = decoder
+        self.decode_job = dict(state="idle")
 
     def status(self):
         with self.lock:
-            return dict(protocol=2,seed_nodes=True,job=self.job.copy(), records=[
-                {k:v for k,v in r.items() if k not in ('png','x','schedule','rng','identity','history')}
+            return dict(protocol=2,seed_nodes=True,latent_decode=True,decode_job=self.decode_job.copy(),job=self.job.copy(), records=[
+                {k:v for k,v in r.items() if k not in ('png','decoded_png','x','schedule','rng','identity','history')}
                 for r in self.records.values()])
 
     def command(self, d):
@@ -282,6 +313,31 @@ class Sessions:
                 return self.job.copy()
             if self.job['state'] in ('running','pausing'):
                 raise ValueError('Another segment is running')
+            if self.decode_job['state']=='running':
+                if action=='decode' and d.get('id')==self.decode_job['id']:
+                    return self.decode_job.copy()
+                raise ValueError('A latent decode is running')
+            if action=='decode':
+                uid=d.get('id')
+                record=self.records.get(uid)
+                if not record:
+                    raise ValueError('Checkpoint expired')
+                if record.get('decoded_png') is not None:
+                    return dict(id=uid,state='complete')
+                self.decode_job=dict(id=uid,state='running')
+                def decode_work():
+                    try:
+                        result=self.decoder(record)
+                        with self.lock:
+                            record['decoded_png']=result
+                            record['decoded']=True
+                            self.decode_job.update(state='complete')
+                    except Exception as exc:
+                        with self.lock:
+                            self.decode_job.update(state='error',error=str(exc) or type(exc).__name__)
+                threading.Thread(target=decode_work,daemon=True).start()
+                return self.decode_job.copy()
+
             if action == 'delete':
                 if d.get('id') not in self.records:
                     raise ValueError('Unknown checkpoint')
@@ -351,6 +407,10 @@ def mount(_, app):
             if op=='state':
                 return sessions.status()
             with sessions.lock:
+                if op.endswith('-latent'):
+                    record=sessions.records.get(op[:-7],{})
+                    if record.get('decoded_png') is not None:
+                        return Response(record['decoded_png'],media_type='image/png')
                 if op in sessions.records:
                     return Response(sessions.records[op]['png'],media_type='image/png')
         if request.method=='POST' and op=='command':

@@ -25,7 +25,8 @@ global.testSample=sample;
 vm.runInThisContext(`
 let records=[],jobs=[],job={}
 apiLive=async d=>{
- if(!d)return {records,job,seed_nodes:true}
+ if(!d)return {records,job,seed_nodes:true,latent_decode:true}
+ if(d.action==='decode'){records.find(r=>r.id===d.id).decoded=true;return {state:'complete',id:d.id}}
  if(d.action==='delete'){records=records.filter(r=>r.id!==d.id);return {}}
  let parent=records.find(r=>r.id===d.parent)
  if(d.parent&&!parent)throw Error('missing parent')
@@ -66,6 +67,13 @@ function testWorkflow(text=testSample){
  testWorkflow();
  await run();console.log('pause',activeStep,paused,checkpoints.length)
  if(activeStep!==12||!paused)throw Error('pause')
+ const prevId=config._live.id, prevJobs=jobs.length, prevCount=gallery.length
+ await manualDecode()
+ if(activeStep!==12||!paused||config._live.id!==prevId||jobs.length!==prevJobs||gallery.length!==prevCount+1||!gallery[0].spec.decoded)throw Error('latent decode changed generation '+JSON.stringify({activeStep,paused,id:config._live.id,prevId,jobs:jobs.length,prevJobs,gallery:gallery.length,prevCount,decoded:gallery[0]?.spec.decoded,liveLock,running}))
+ const savedCheckpoints=checkpoints.length
+ $('#galleryContext2').onclick()
+ if(gallery.length||checkpoints.length!==savedCheckpoints)throw Error('clear gallery')
+
  await run();console.log('complete',activeStep,total,paused, gallery.length, jobs.length,jobs.map(x=>[x.route.points[0],x.route.points.at(-1),x.config.cfg_scale]))
  if(activeStep!==total||paused||!jobs.some(j=>j.route.reset)||!jobs.some(j=>j.route.sourceId))throw Error('completion')
  restoreSnapshot(checkpoints[0]);console.log('restored',activeStep,config._live.id);duplicateTabById(branchID);await run();console.log('branched',activeStep,total)

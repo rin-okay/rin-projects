@@ -623,3 +623,16 @@ button:not(.primary):not(.danger):hover{border-color:var(--focus)}
 #promptModeLabel{box-shadow:none}
 #viewerOpenPNG{color:var(--accent)}
 html{scrollbar-color:#5d3b62 var(--bg-soft)}
+
+/* Panels */
+.panel-top,#promptExtras{display:flex;align-items:center;gap:8px}
+#settingsView>.panel-top{padding:10px}
+.panel-top select,.panel-top label{flex:1;min-width:0}
+.panel-controls{display:grid;gap:12px;border:0;min-width:0;margin:0;padding:12px}
+.panel-controls label{display:grid;gap:5px;min-width:0;overflow-wrap:anywhere}
+.panel-controls label:has(input[type=checkbox]){display:flex;justify-content:space-between;align-items:center}
+.panel-controls select,.panel-controls input:not([type=checkbox]),#stylePicker{width:100%;min-width:0;font-size:16px}
+.panel-controls select[multiple]{height:auto}
+#panelMessage:empty,.hide-collapsed-run .generation-dock #collapsedRunBtn,#settingsView [hidden],#promptDeck [hidden]{display:none!important}
+#performanceLog{white-space:pre-wrap}
+#forgeQuick{display:contents}

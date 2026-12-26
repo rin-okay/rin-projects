@@ -148,7 +148,7 @@ def route_options(d, c, parent):
     if upcoming is not None and (not isinstance(upcoming,dict) or
             type(upcoming.get('target')) not in (int,float) or not -100000<=upcoming['target']<=c['steps']):
         raise ValueError('Invalid next reset')
-    return dict(total=total,recipe=recipe,autoSeed=bool(route.get('autoSeed')),nextReset=upcoming,reseed=reseed,afterSeed=after,points=points,strength=strength,seed=seed,image=image,mode=route.get('mode','exact'),
+    return dict(panels=route.get('panels'),total=total,recipe=recipe,autoSeed=bool(route.get('autoSeed')),nextReset=upcoming,reseed=reseed,afterSeed=after,points=points,strength=strength,seed=seed,image=image,mode=route.get('mode','exact'),
                 reset=bool(route.get('reset')),resize=route.get('resize','crop'),upscaler=route.get('upscaler',''))
 
 
@@ -325,6 +325,153 @@ def source_latent(route, c, sd, initial, processing, shared):
     return latent.to(initial)
 
 
+def extension_panels(runner):
+    """Expose only scripts whose arguments can round-trip without Gradio callbacks."""
+    for script in getattr(runner, 'alwayson_scripts', ()):
+        name = script.name or ''
+        if not name or 'docker manager' in name.lower() or not getattr(script,'controls',None):
+            continue
+        fields = []
+        for control in script.controls:
+            kind = type(control).__name__.lower()
+            if kind not in ('checkbox','slider','number','dropdown','radio','textbox','checkboxgroup'):
+                break
+            choices = [x[1] if isinstance(x, (list, tuple)) else x for x in (getattr(control, 'choices', None) or [])]
+            many = kind == 'checkboxgroup' or bool(getattr(control, 'multiselect', False))
+            value = control.value
+            if many and value is None:
+                value = []
+            if (getattr(control, 'type', None) == 'index' or
+                    any(type(x) not in (str, int, float, bool) for x in choices) or
+                    kind in ('dropdown','radio','checkboxgroup') and not choices):
+                break
+            field = dict(label=control.label or 'Option '+str(len(fields)+1), kind=kind,
+                         choices=choices, many=many, value=value,
+                         min=getattr(control,'minimum',None), max=getattr(control,'maximum',None))
+            if not valid_panel_value(field, value):
+                break
+            fields.append(field)
+        else:
+            yield script, dict(name=name, label=script.title(), fields=fields)
+
+
+def valid_panel_value(field, value):
+    if field['many']:
+        return isinstance(value,list) and all(v in field['choices'] for v in value)
+    if field['choices']:
+        return value in field['choices'] or (value is None and field['value'] is None)
+    if field['kind']=='checkbox':
+        return type(value) is bool
+    if field['kind']=='textbox':
+        return isinstance(value,str) and len(value)<=8000
+    return (type(value) in (int,float) and math.isfinite(value)
+            and (field['min'] is None or value>=field['min'])
+            and (field['max'] is None or value<=field['max']))
+
+
+def attach_panels(p, options):
+    from modules import scripts
+    runner = copy(scripts.scripts_img2img if options.get('img2img') else scripts.scripts_txt2img)
+    selected = dict(options['scripts'])
+    args = [None]*len(runner.inputs)
+    args[0] = 0
+    enabled = []
+    for script, panel in extension_panels(runner):
+        if panel['name'] not in selected:
+            continue
+        values = selected.pop(panel['name'])
+        if (not isinstance(values,list) or len(values)!=len(panel['fields']) or
+                any(not valid_panel_value(f,v) for f,v in zip(panel['fields'],values))):
+            raise ValueError('Invalid panel settings for '+panel['name'])
+        args[script.args_from:script.args_to] = values
+        enabled.append(script)
+    if selected:
+        raise ValueError('Unavailable Forge panel: '+str(next(iter(selected))))
+    runner.alwayson_scripts = runner.scripts = enabled
+    runner.callback_map = {}
+    p.scripts = runner
+    p.script_args = tuple(args)
+
+
+def quick_fields(opts):
+    for key in getattr(opts,'quicksettings_list',[]):
+        control = QUICK_CONTROLS.get(key)
+        if control is None or key in ('sd_model_checkpoint','forge_additional_modules','forge_preset','forge_unet_storage_dtype'):
+            continue
+        kind = type(control).__name__.lower()
+        if kind not in ('checkbox','radio','dropdown','number','slider'):
+            continue
+        choices = [x[1] if isinstance(x,(tuple,list)) else x for x in (getattr(control,'choices',None) or [])]
+        if any(type(x) not in (bool,str,float,int) for x in choices):
+            continue
+        field = dict(key=key,kind=kind,label=control.label or key,value=getattr(opts,key,None),
+                     min=getattr(control,'minimum',None),max=getattr(control,'maximum',None),
+                     many=bool(getattr(control,'multiselect',False)),choices=choices)
+        if valid_panel_value(field,field['value']):
+            yield field
+
+
+QUICK_CONTROLS = {}
+
+
+def forge_panels(data):
+    from modules import shared, scripts, sd_models
+    from modules_forge import main_entry as neo
+    from modules.call_queue import queue_lock
+    opts = shared.opts
+    if not queue_lock.acquire(blocking=False):
+        raise ValueError('Forge is busy. Refresh Panels when idle.')
+    try:
+        quick = {f['key']:f for f in quick_fields(opts)}
+        checkpoints, modules = neo.refresh_models() if data.get('refresh') else neo.model_choices()
+        presets = list(neo.ALL_PRESETS)
+        dtypes = list(neo.forge_unet_storage_dtype_options)
+        def match_checkpoint(name):
+            if name in checkpoints:
+                return name
+            current = sd_models.get_closet_checkpoint_match(name) if name else None
+            return next((v for v in (getattr(current,'title',None),getattr(current,'name',None),
+                                     getattr(current,'short_title',None)) if v in checkpoints),name)
+        def model(values):
+            return dict(checkpoint=match_checkpoint(values.get('checkpoint',opts.sd_model_checkpoint)),
+                        modules=[os.path.basename(m) if opts.sd_modules_dropdown_use_short else
+                                 neo.module_map.get(os.path.basename(m),os.path.basename(m)) for m in values.get('modules',[])],
+                        dtype=values.get('dtype','Automatic'))
+        if 'apply' in data:
+            change = data['apply']
+            if not isinstance(change,dict) or (change.get('preset') not in presets or
+                    change.get('checkpoint') not in checkpoints or change.get('dtype') not in dtypes or
+                    not isinstance(change.get('modules'),list) or any(m not in modules for m in change['modules'])):
+                raise ValueError('Invalid Forge model selection. Refresh the list.')
+            updates = change.get('quick',{})
+            if not isinstance(updates,dict) or any(k not in quick or not valid_panel_value(quick[k],v) for k,v in updates.items()):
+                raise ValueError('Invalid quick setting')
+            for k,v in updates.items():
+                if v!=quick[k]['value']:
+                    opts.set(k,v)
+            preset = change['preset']
+            opts.set('forge_preset',preset)
+            neo.checkpoint_change(change['checkpoint'],preset,save=False,refresh=False)
+            neo.modules_change(change['modules'],preset,save=False,refresh=False)
+            neo.dtype_change(change['dtype'],preset,save=False,refresh=False)
+            # Neo skips saving unchanged selections when switching presets.
+            if hasattr(neo,'_save_models_to_preset'):
+                neo._save_models_to_preset(preset,'checkpoint',change['checkpoint'])
+                neo._save_models_to_preset(preset,'modules',opts.forge_additional_modules)
+            opts.save(shared.config_filename)
+            neo.refresh_model_loading_parameters()
+        current = model(dict(checkpoint=opts.sd_model_checkpoint,modules=opts.forge_additional_modules,
+                             dtype=opts.forge_unet_storage_dtype))
+        runner = scripts.scripts_img2img if data.get('img2img') else scripts.scripts_txt2img
+        styles = [dict(name=s.name,positive=s.prompt,negative=s.negative_prompt)
+                  for s in shared.prompt_styles.styles.values() if s.prompt or s.negative_prompt]
+        return dict(current=current, quick=list(quick_fields(opts)), preset=getattr(opts,'forge_preset',None), checkpoints=checkpoints, modules=modules,
+                    dtypes=dtypes, presets={k:model(getattr(opts,'forge_preset_models',{}).get(k,{})) for k in presets},
+                    extensions=[panel for _,panel in extension_panels(runner)], styles=styles)
+    finally:
+        queue_lock.release()
+
+
 def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
     import torch
     from modules import processing, shared, sd_samplers, images
@@ -462,6 +609,8 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
             with closing(Request(sd_model=shared.sd_model, **c, batch_size=1, n_iter=1,
                                  do_not_save_samples=True, do_not_save_grid=True, enable_hr=False)) as p:
                 p.is_api = True
+                if route and route.get('panels'):
+                    attach_panels(p, route['panels'])
                 p.outpath_samples = shared.opts.outdir_txt2img_samples
                 p.outpath_grids = shared.opts.outdir_txt2img_grids
                 import time
@@ -552,6 +701,8 @@ class Sessions:
                 if action=='decode' and d.get('id')==self.decode_job['id']:
                     return self.decode_job.copy()
                 raise ValueError('A latent decode is running')
+            if action=='panels':
+                return forge_panels(d)
             if action=='decode':
                 uid=d.get('id')
                 record=self.records.get(uid)
@@ -648,7 +799,12 @@ class Sessions:
             return self.job.copy()
 
 
-def mount(_, app):
+def mount(demo, app):
+    QUICK_CONTROLS.clear()
+    for component in getattr(demo,'blocks',{}).values():
+        element = getattr(component,'elem_id',None)
+        if isinstance(element,str) and element.startswith('setting_') and getattr(component,'visible',True):
+            QUICK_CONTROLS[element[8:]]=component
     from fastapi import HTTPException, Request, Response
     key = Path.home()/'.rin-forge-timeline-key'
     if not key.exists():

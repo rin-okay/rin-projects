@@ -8,6 +8,8 @@
 <div class="layout" id="generationView">
 <div class="main">
 <section class="promptdeck" id="promptDeck">
+<select id="stylePicker" hidden aria-label="Apply Forge style"></select>
+<div id="promptExtras" hidden><button id="cloneRegular">Clone regular prompt</button><button id="clearPrompt">Clear prompt</button><button id="parsePrompt">Import metadata</button></div>
 <div class="promptfield"><textarea id="masterPrompt" spellcheck="false" aria-label="Positive prompt"></textarea><span id="promptModeLabel">Positive</span></div>
 <div class="promptmodes"><button id="keyboardDone" type="button">Done</button><button id="negativeMode" aria-pressed="false">Negative</button><button id="hiresMode" aria-pressed="false">Hires</button><button id="promptGroupsToggle" type="button" aria-controls="promptGroups" aria-expanded="true">Tags −</button></div>
 <div class="promptgroups" id="promptGroups" role="group" aria-label="Prompt tags"><div class="subbuttons" id="scheduleButtons"></div><div class="subbuttons" id="loraButtons"></div><div class="subbuttons" id="cfgButtons"></div><div class="subbuttons" id="noiseList"></div></div>
@@ -62,12 +64,42 @@
  </div>
 </section>
 <section class="panel" id="settingsView" hidden aria-label="Application settings">
+ <div class="panel-top"><select id="panelPicker" aria-label="Panel"></select><button id="panelRefresh">Refresh</button></div>
+ <div class="pad" id="panelMessage" role="status"></div>
+ <fieldset id="panelModel" class="panel-controls" disabled>
+  <label>UI preset<select id="forge_preset"></select></label>
+  <label>Checkpoint<select id="forge_checkpoint"></select></label>
+  <label>VAE / Text Encoder<select multiple size="4" id="forge_modules"></select></label>
+  <label>Diffusion in Low Bits<select id="forge_dtype"></select></label>
+  <div id="forgeQuick"></div>
+  <small>Applies across Forge. Restore the original model and modules before resuming a saved latent.</small>
+  <button class="primary" id="panelApply">Apply to Forge</button>
+ </fieldset>
+ <fieldset id="panelExtension" class="panel-controls" hidden></fieldset>
+ <div id="panelHires"></div>
+ <div id="panelSettings" hidden>
+ <div class="panel-controls">
+  <div class="panel-top">UI scale <button id="scaleDown" aria-label="Decrease scale">−</button><output id="scaleOutput"></output><button id="scaleUp" aria-label="Increase scale">+</button></div>
+  <div class="panel-top"><label>LoRA min<input type="number" step="any" id="pref_loraMin"></label><label>LoRA max<input type="number" step="any" id="pref_loraMax"></label></div>
+  <div class="panel-top"><button id="exportSettings">Export settings</button><button id="importSettings">Import settings</button><input id="settingsFile" type="file" accept=".json" hidden></div>
+ </div>
+ <div class="settings-options">
+<label><span>Show generation button when dock is collapsed</span><input type="checkbox" id="pref_lockedGenerate"></label>
+<label><span>Prompt extras</span><input type="checkbox" id="pref_promptExtras"></label>
+<label><span>Show styles dropdown</span><input type="checkbox" id="pref_showStyles"></label>
+<label><span>Enable Hires fix prompt</span><input type="checkbox" id="pref_enableHiresPrompt"></label>
+<label><span>Keep Hires fix in Params</span><input type="checkbox" id="pref_hiresInParams"></label>
+<label><span>Performance logger</span><input type="checkbox" id="pref_performance"></label>
+ </div>
+ <div class="pad"><button id="clearExtensions" hidden>Disable all extension panels</button></div>
+ <pre class="pad" id="performanceLog" hidden></pre>
  <div class="img2img-head"><h2>Settings</h2></div>
  <div class="pad generation-tools"><button id="renderBtn">Render current</button><button id="extendBtn">Add steps</button></div>
  <div class="pad"><div id="compareLive">Final latent SHA-256</div><small id="digestLive" style="overflow-wrap:anywhere"></small></div><details class="pad"><summary id="memoryCount">Forge memory</summary><div id="memoryList"></div></details><div class="settings-options"><label><span>Use segmented sampler for comparison</span><input id="segmentedOption" type="checkbox"></label>
   <label><span>Confirm checkpoint deletion</span><input type="checkbox" id="confirmCheckpointOption"></label>
   <label><span>Confirm tab closure</span><input type="checkbox" id="confirmTabOption"></label>
   <label><span>Always pause before hiresfix</span><input type="checkbox" id="pauseBeforeHiresOption"></label>
+ </div>
  </div>
 </section>
 </div>

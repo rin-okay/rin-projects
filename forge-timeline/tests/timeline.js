@@ -79,6 +79,21 @@ function testWorkflow(text=testSample){
  console.log('Prompt keyboard detection: focus, real viewport occlusion, stale focus, zoom and rotation passed')
  const original='[tree:0.2] <lora:off:0> <lora:split:0:0.7> <hypernet:demo:0.5> <cfg:9,0.2:6> <reset:0.4:0.2>'
  importMeta(original+'\\nNegative prompt: [fog::0.3]\\nSteps: 21, Sampler: Euler a, CFG scale: 6.5, Seed: 123, Size: 736x432')
+ const savedApi=apiLive
+ apiLive=async()=>({current:{checkpoint:'A',modules:[],dtype:'Auto'},presets:{SDXL:{}},preset:'SDXL',checkpoints:['A'],modules:[],dtypes:['Auto'],styles:[],extensions:[{name:'demo',label:'Demo',fields:[{label:'Strength',kind:'slider',value:.5,choices:[]}]}]})
+ await loadPanels()
+ showPanel('script:demo')
+ $('#panelEnabled').checked=true
+ $('#panelEnabled').onchange()
+ const custom=await buildWorkflow()
+ config.panelScripts.txt2img.demo[0]=.8
+ if(custom.base.config.panelScripts.txt2img.demo[0]!==.5||custom.ops.filter(op=>op.type==='segment').some(op=>op.route.panels.scripts.demo[0]!==.5))throw Error('Panel snapshot or segment settings changed')
+ delete config.panelScripts
+ apiLive=savedApi
+ let invalid=false
+ try{panelPreferences({loraMin:1,loraMax:0})}catch{invalid=true}
+ if(!invalid)throw Error('Invalid LoRA bounds accepted')
+ console.log('Panels discovery, settings validation and generation snapshots passed')
  const manifest=await buildWorkflow(), parts=manifest.ops.filter(op=>op.type==='segment')
  if(manifest.base.recipe.prompt!==original||manifest.base.recipe.cfg!==6.5||manifest.base.recipe.total!==25)throw Error('Master recipe')
  if(!parts.every(op=>op.config.prompt.includes('[tree:0.2] <lora:off:0> <lora:split:0:0.7> <hypernet:demo:0.5>')))throw Error('Native network extraction')

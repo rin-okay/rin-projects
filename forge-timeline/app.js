@@ -878,7 +878,7 @@ function setLoraWeight(l,weight){
 }
 function loraSliderRow(l,i,disabled){
  let on=l.weight!==0;
- return '<div class="lorarow'+(on?'':' lora-off')+'" style="--row-color:#a7d6ff"><div class="timing-name-wrap"><button type="button" class="prompt-toggle" data-lora-toggle="'+i+'" aria-pressed="'+on+'" aria-label="'+esc((on?'Disable ':'Enable ')+l.name)+'" title="'+(on?'Set weight to zero':'Restore LoRA weight')+'" '+disabled+'>'+(on?'✓':'○')+'</button><span class="timing-name" title="'+esc(l.name)+'">'+esc(l.name)+'</span></div><input type="range" aria-label="'+esc(l.name+' weight')+'" min="'+Math.min(-1,l.weight)+'" max="'+Math.max(2,l.weight)+'" step=".05" value="'+l.weight+'" data-lora="'+i+'" '+disabled+'><output>'+l.weight.toFixed(2)+'</output></div>';
+ return '<div class="lorarow'+(on?'':' lora-off')+'" style="--row-color:#a7d6ff"><div class="timing-name-wrap"><button type="button" class="prompt-toggle" data-lora-toggle="'+i+'" aria-pressed="'+on+'" aria-label="'+esc((on?'Disable ':'Enable ')+l.name)+'" title="'+(on?'Set weight to zero':'Restore LoRA weight')+'" '+disabled+'>'+(on?'✓':'○')+'</button><span class="timing-name" title="'+esc(l.name)+'">'+esc(l.name)+'</span></div><input type="range" aria-label="'+esc(l.name+' weight')+'" min="'+Math.min(prefs.loraMin,l.weight)+'" max="'+Math.max(prefs.loraMax,l.weight)+'" step=".05" value="'+l.weight+'" data-lora="'+i+'" '+disabled+'><output>'+l.weight.toFixed(2)+'</output></div>';
 }
 function renderPackages(){
  if(!config.master)return;
@@ -888,6 +888,7 @@ function renderPackages(){
  // Inherited Hires fields show the effective text; edits make an independent field.
  $('#promptModeLabel').textContent=masterLabel(key);$('#promptModeLabel').title=isHiresKey(key)&&config.master[key]==null?'Inherited from base prompt until edited':'';
  field.setAttribute('aria-label',masterLabel(key)+' prompt');field.readOnly=running;updatePromptLabel();
+ $('#cloneRegular').hidden=!isHiresKey(key)
  $('#negativeMode').setAttribute('aria-pressed',String(isNegativeKey(key)));$('#hiresMode').setAttribute('aria-pressed',String(isHiresKey(key)));
  let disabled=running?'disabled':'',list=packages.filter(p=>p.key===key);
  $('#scheduleButtons').innerHTML=list.map(p=>'<button class="schedulechip '+p.mode+(p.enabled===false?' commented':'')+'" style="--schedule-color:'+promptScheduleColor(p)+'" title="'+esc(p.text)+'" data-pkg="'+p.id+'" '+disabled+'>'+esc(p.name)+'</button>').join('');
@@ -1021,6 +1022,189 @@ const uiSettingsKey='forge-timeline-ui-settings-v1';
 let uiSettings={confirmCheckpoint:false,confirmTab:false,pauseBeforeHires:false};try{let x=JSON.parse(localStorage.getItem(uiSettingsKey)||'{}');uiSettings.segmented=x?.segmented===true;uiSettings.promptButtonsCollapsed=x?.promptButtonsCollapsed===true;uiSettings.confirmCheckpoint=x?.confirmCheckpoint===true;uiSettings.confirmTab=x?.confirmTab===true;uiSettings.pauseBeforeHires=x?.pauseBeforeHires===true}catch{}
 function renderUiSettings(){$("#segmentedOption").checked=!!uiSettings.segmented;refreshMemory().catch(failLive);$('#confirmCheckpointOption').checked=uiSettings.confirmCheckpoint;$('#confirmTabOption').checked=uiSettings.confirmTab;$('#pauseBeforeHiresOption').checked=uiSettings.pauseBeforeHires}
 for(let [id,key] of [['confirmCheckpointOption','confirmCheckpoint'],['confirmTabOption','confirmTab'],['pauseBeforeHiresOption','pauseBeforeHires'],['segmentedOption','segmented']])$('#'+id).onchange=e=>{uiSettings[key]=e.target.checked;try{localStorage.setItem(uiSettingsKey,JSON.stringify(uiSettings))}catch{}};
+const panelDefaults={scale:100,loraMin:-1,loraMax:2,showStyles:false,promptExtras:false,enableHiresPrompt:true,hiresInParams:true,lockedGenerate:true,performance:false}
+function panelPreferences(input){
+ const result={}
+ for(const [key,value] of Object.entries(panelDefaults))result[key]=typeof input?.[key]===typeof value?input[key]:value
+ if(!Number.isFinite(result.scale)||result.scale<80||result.scale>120||result.scale%5||
+    !Number.isFinite(result.loraMin)||!Number.isFinite(result.loraMax)||result.loraMin>=result.loraMax)throw Error('Check UI scale and LoRA weight range.')
+ return result
+}
+let panelsBusy=false,prefs={...panelDefaults},panelData=null,panelRequest=0,selectedPanels={},panelMode='',panelBranch='',timings=[]
+try{const saved=JSON.parse(localStorage.getItem(uiSettingsKey));prefs=panelPreferences(saved?.panels);selectedPanels=saved?.selectedPanels||{}}catch{}
+function savePanels(){
+ uiSettings.panels=prefs;uiSettings.selectedPanels=selectedPanels
+ try{localStorage.setItem(uiSettingsKey,JSON.stringify(uiSettings))}catch{}
+}
+function panelOptions(values,value){
+ return values.map(v=>'<option value="'+esc(v)+'" '+((Array.isArray(value)?value.includes(v):v===value)?'selected':'')+'>'+esc(v)+'</option>').join('')
+}
+function panelModeKey(){return stages[0]?.img2img?'img2img':'txt2img'}
+function showPanel(key){
+ const picker=$('#panelPicker')
+ const choices=[['model','Model'],...(panelData?.extensions||[]).map(p=>['script:'+p.name,p.label]),...(!prefs.hiresInParams?[['hires','Hires fix']]:[]),['settings','Settings']]
+ if(!choices.some(x=>x[0]===key))key='model'
+ picker.innerHTML=choices.map(([k,label])=>'<option value="'+esc(k)+'">'+esc(label)+'</option>').join('')
+ picker.value=key
+ $('#panelModel').hidden=key!=='model'
+ $('#panelSettings').hidden=key!=='settings'
+ $('#panelExtension').hidden=!key.startsWith('script:')
+ if(!prefs.hiresInParams){
+  $('#hiresSettings').hidden=key!=='hires'||appView!=='settings'
+  if(key==='hires'){$('#hiresSettings').open=true;renderHiresSettings()}
+ }
+ if(key==='settings')$('#clearExtensions').hidden=!Object.keys(config.panelScripts?.[panelModeKey()]||{}).length
+ if(key.startsWith('script:'))renderExtension(panelData.extensions.find(p=>p.name===key.slice(7)))
+}
+let quickValues={}
+function renderExtension(panel){
+ const root=$('#panelExtension'),mode=panelModeKey(),saved=config.panelScripts?.[mode]?.[panel.name]
+ const values=saved||panel.fields.map(f=>f.value)
+ root.innerHTML='<label>Use in '+mode+'<input type="checkbox" id="panelEnabled" '+(saved?'checked':'')+'></label>'
+ const commit=()=>{
+  if(running||liveLock)return
+  const store=((config.panelScripts??={})[mode]??={})
+  if($('#panelEnabled').checked)store[panel.name]=values
+  else delete store[panel.name]
+  scheduleWorkspaceSave()
+ }
+ $('#panelEnabled').onchange=()=>{commit();renderExtension(panel)}
+ panelInputs(root,panel.fields,values,!saved,commit)
+ root.disabled=running||liveLock
+}
+function panelInputs(root,fields,values,disabled,commit){
+ fields.forEach((f,i)=>{
+  const label=document.createElement('label'),input=document.createElement(f.choices.length?'select':'input')
+  label.textContent=f.label
+  if(f.choices.length){
+   input.multiple=f.many
+   input.innerHTML=f.choices.map((v,j)=>'<option value="'+j+'" '+((f.many?values[i]?.includes(v):values[i]===v)?'selected':'')+'>'+esc(v)+'</option>').join('')
+   if(values[i]==null)input.selectedIndex=-1
+  }else{
+   input.type=f.kind==='textbox'?'text':f.kind==='checkbox'?'checkbox':'number'
+   if(input.type==='checkbox')input.checked=values[i]
+   else input.value=values[i]
+   if(f.min!=null)input.min=f.min
+   if(f.max!=null)input.max=f.max
+   input.step='any'
+  }
+  input.disabled=disabled
+  input.onchange=()=>{
+   if(!input.checkValidity()||input.type==='number'&&!input.value){input.value=values[i];return}
+   values[i]=f.many?Array.from(input.selectedOptions,o=>f.choices[o.value]):f.choices.length?f.choices[input.value]:
+    input.type==='checkbox'?input.checked:input.type==='number'?input.valueAsNumber:input.value
+   commit()
+  }
+  label.append(input);root.append(label)
+ })
+}
+function modelFields(model){
+ for(const key of ['checkpoint','modules','dtype']){
+  const list=panelData[key==='modules'?key:key+'s']
+  const value=model[key]
+  $('#forge_'+key).innerHTML=panelOptions(list,value)
+  if(key!=='modules'&&!list.includes(value))$('#forge_'+key).selectedIndex=-1
+ }
+}
+async function loadPanels(extra={}){
+ const request=++panelRequest,mode=panelModeKey(),branch=branchID
+ panelsBusy=true;panelMode=mode;panelBranch=branch
+ $('#panelMessage').textContent='Reading Forge controls…'
+ $('#panelModel').disabled=true
+ if(panelData&&panelData.mode!==mode)panelData=null
+ if(!panelData)showPanel(selectedPanels[mode])
+ $('#panelExtension').disabled=true
+ $('#panelRefresh').disabled=true
+ try{
+  const data=await apiLive({action:'panels',img2img:mode==='img2img',...extra})
+  if(request!==panelRequest||mode!==panelModeKey()||branch!==branchID)return
+  if(!data.current)throw Error('Restart Forge with the updated Timeline bridge.')
+  panelData={...data,mode}
+  $('#forge_preset').innerHTML=panelOptions(Object.keys(data.presets),data.preset)
+  modelFields(data.current)
+  const quick=data.quick||[],values=quick.map(f=>f.value)
+  quickValues={}
+  $('#forgeQuick').replaceChildren()
+  panelInputs($('#forgeQuick'),quick,values,false,()=>{quickValues=Object.fromEntries(quick.map((f,i)=>[f.key,values[i]]))})
+  $('#stylePicker').innerHTML='<option value="">Apply style…</option>'+data.styles.map((s,i)=>'<option value="'+i+'">'+esc(s.name)+'</option>').join('')
+  $('#panelMessage').textContent=extra.apply?'Applied to Forge.':''
+  $('#panelModel').disabled=running||liveLock
+  showPanel(selectedPanels[mode])
+ }catch(error){if(request===panelRequest)$('#panelMessage').textContent=error.message}
+ finally{if(request===panelRequest){panelsBusy=false;$('#panelRefresh').disabled=false}}
+}
+$('#clearExtensions').onclick=()=>{
+ if(running||liveLock||!confirm('Disable all extension panels for this generation mode?'))return
+ delete config.panelScripts[panelModeKey()]
+ scheduleWorkspaceSave();showPanel('settings')
+}
+$('#panelPicker').onchange=e=>{
+ selectedPanels[panelModeKey()]=e.target.value;savePanels();showPanel(e.target.value);$('#editorScroll').scrollTop=0
+}
+$('#forge_preset').onchange=e=>modelFields(panelData.presets[e.target.value])
+$('#panelRefresh').onclick=()=>loadPanels({refresh:true})
+$('#panelApply').onclick=()=>{
+ if(panelsBusy||running||liveLock)return
+ const apply={quick:quickValues,preset:$('#forge_preset').value,checkpoint:$('#forge_checkpoint').value,
+  modules:Array.from($('#forge_modules').selectedOptions,o=>o.value),dtype:$('#forge_dtype').value}
+ if(!apply.checkpoint||!apply.dtype){$('#panelMessage').textContent='Choose a checkpoint and diffusion type.';return}
+ loadPanels({apply})
+}
+function applyPanelPrefs(){
+ $('.shell').style.zoom=prefs.scale/100
+ $('#scaleOutput').textContent=prefs.scale+'%'
+ for(const [key,value] of Object.entries(prefs))if(key!=='scale')$('#pref_'+key)[typeof value==='boolean'?'checked':'value']=value
+ $('#promptExtras').hidden=!prefs.promptExtras
+ $('#stylePicker').hidden=!prefs.showStyles
+ $('#hiresMode').hidden=!prefs.enableHiresPrompt
+ if(!prefs.enableHiresPrompt&&isHiresKey(currentMasterKey()))changePromptMode('hires')
+ document.body.classList.toggle('hide-collapsed-run',!prefs.lockedGenerate)
+ $('#performanceLog').hidden=!prefs.performance
+ const hires=$('#hiresSettings')
+ if(prefs.hiresInParams) $('.config').after(hires)
+ else $('#panelHires').append(hires)
+ hires.hidden=!prefs.hiresInParams||appView!=='params'
+ if(appView==='settings')showPanel(selectedPanels[panelModeKey()])
+ if(prefs.showStyles&&!panelData&&appView!=='settings')loadPanels()
+ renderPackages();updateViewport()
+}
+function changePrefs(delta){
+ try{prefs=panelPreferences({...prefs,...delta});savePanels();applyPanelPrefs()}
+ catch(error){alert(error.message);applyPanelPrefs()}
+}
+for(const [key,value] of Object.entries(panelDefaults))if(key!=='scale')$('#pref_'+key).onchange=e=>changePrefs({[key]:typeof value==='boolean'?e.target.checked:e.target.valueAsNumber})
+$('#scaleDown').onclick=()=>changePrefs({scale:Math.max(80,prefs.scale-5)})
+$('#scaleUp').onclick=()=>changePrefs({scale:Math.min(120,prefs.scale+5)})
+$('#exportSettings').onclick=()=>{
+ const link=document.createElement('a')
+ link.href=URL.createObjectURL(new Blob([JSON.stringify({...uiSettings,panels:prefs},null,2)],{type:'application/json'}))
+ link.download='timeline-settings.json';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000)
+}
+$('#importSettings').onclick=()=>$('#settingsFile').click()
+$('#settingsFile').onchange=async e=>{
+ try{
+  const input=JSON.parse(await e.target.files[0].text())
+  if(!input.panels||typeof input.panels!=='object'||Array.isArray(input.panels))throw Error('Choose a Timeline settings export.')
+  prefs=panelPreferences(input.panels)
+  for(const key of ['segmented','confirmCheckpoint','confirmTab','pauseBeforeHires','promptButtonsCollapsed'])if(typeof input[key]==='boolean')uiSettings[key]=input[key]
+  selectedPanels={txt2img:input.selectedPanels?.txt2img,img2img:input.selectedPanels?.img2img}
+  savePanels();setPromptButtonsCollapsed(uiSettings.promptButtonsCollapsed,false);renderUiSettings();applyPanelPrefs()
+ }catch(error){alert(error.message)}
+ e.target.value=''
+}
+$('#stylePicker').onchange=e=>{
+ const style=panelData?.styles[e.target.value];e.target.value=''
+ if(!style||running||liveLock)return
+ const prefix=isHiresKey(currentMasterKey())?'hr':''
+ for(const side of ['positive','negative']){
+  const key=prefix+side,text=masterText(key),template=style[side]
+  if(template)config.master[key]=template.includes('{prompt}')?template.replaceAll('{prompt}',()=>text):[text,template].filter(Boolean).join(', ')
+ }
+ rebuildPackages();syncTagNodes();recompileFuture();scheduleWorkspaceSave()
+}
+$('#cloneRegular').onclick=()=>{if(!running&&!liveLock){setMaster(currentMasterKey(),masterText(currentMasterKey().replace(/^hr/,'')));scheduleWorkspaceSave()}}
+$('#clearPrompt').onclick=()=>{if(!running&&!liveLock&&confirm('Clear this prompt?')){setMaster(currentMasterKey(),'');scheduleWorkspaceSave()}}
+
 const pages={generate:'Generate',timeline:'Timeline',params:'Params',sliders:'Sliders',settings:'Settings',viewer:'Viewer'}
 let appView='generate',appScroll={}
 function setAppView(view){
@@ -1043,7 +1227,8 @@ function setAppView(view){
  document.body.classList.toggle('prompt-active',view==='generate')
  box.scrollTop=appScroll[view]||0
  if(view==='params'){renderImg2imgSettings();renderHiresSettings()}
- if(view==='settings')renderUiSettings()
+ if(!prefs.hiresInParams)$('#hiresSettings').hidden=true
+ if(view==='settings'){renderUiSettings();showPanel(selectedPanels[panelModeKey()]);loadPanels()}
  if(view==='viewer')renderViewer()
  if(view==='timeline')renderTimeline()
  if(source){$('#img2imgView').open=true;$('#img2imgView').scrollIntoView({block:'start'})}
@@ -1152,7 +1337,13 @@ function stateAt(){
   if(current?.type==='step'&&current.global===activeStep)return current
  }
  return plan[cursor-1]||{stage:0,global:0,local:0,to:stages[0].img2img?0:sigma(stages[0],0),width:config.width,height:config.height}}
-function uiState(){syncImg2imgLocks();syncViewerLocks();let e=stateAt();$('#stepMetric').textContent=activeStep+' / '+total;$('#sigmaMetric').textContent=(running?e.to:(config._live?.sigma??e.to)).toFixed(2);$('#cfgMetric').textContent=(running?reportedCfg:null)??liveCfg??cfgEvents(stages[activeStage],plan.filter(x=>x.type==='step'&&x.stage===activeStage).length)[0]?.value??stages[activeStage].cfg;$('#progressBar').style.width=(total?activeStep/total*100:0)+'%';let finished=cursor>=plan.length&&plan.length;$('#stateTitle').textContent=pauseRequested?'Pausing':running?'Generating':paused?'Paused':finished?'Complete':'Ready';for(let b of [$('#runBtn'),$('#collapsedRunBtn')]){b.textContent=remoteSubmitting?'Sending…':pauseRequested?'Pausing…':running?'Pause':'Resume';b.disabled=remoteSubmitting||pauseRequested||decodingNow||(!running&&!!finished);b.classList.toggle('is-running',running);b.classList.toggle('is-pending',pauseRequested);b.title=running?'Pause after the current step completes.':paused?'Resume from the current step.':'Start the generation.';}$('#lastCheckpointBtn').disabled=running||!tabCheckpoints().length;$('#addBtn').disabled=running;
+function uiState(){
+ if(appView==='settings'){
+  $('#panelExtension').disabled=running||liveLock||panelsBusy
+  $('#panelModel').disabled=running||liveLock||panelsBusy||!panelData
+  if(!running&&!liveLock&&(panelBranch!==branchID||panelMode!==panelModeKey()))loadPanels()
+ }
+ syncImg2imgLocks();syncViewerLocks();let e=stateAt();$('#stepMetric').textContent=activeStep+' / '+total;$('#sigmaMetric').textContent=(running?e.to:(config._live?.sigma??e.to)).toFixed(2);$('#cfgMetric').textContent=(running?reportedCfg:null)??liveCfg??cfgEvents(stages[activeStage],plan.filter(x=>x.type==='step'&&x.stage===activeStage).length)[0]?.value??stages[activeStage].cfg;$('#progressBar').style.width=(total?activeStep/total*100:0)+'%';let finished=cursor>=plan.length&&plan.length;$('#stateTitle').textContent=pauseRequested?'Pausing':running?'Generating':paused?'Paused':finished?'Complete':'Ready';for(let b of [$('#runBtn'),$('#collapsedRunBtn')]){b.textContent=remoteSubmitting?'Sending…':pauseRequested?'Pausing…':running?'Pause':'Resume';b.disabled=remoteSubmitting||pauseRequested||decodingNow||(!running&&!!finished);b.classList.toggle('is-running',running);b.classList.toggle('is-pending',pauseRequested);b.title=running?'Pause after the current step completes.':paused?'Resume from the current step.':'Start the generation.';}$('#lastCheckpointBtn').disabled=running||!tabCheckpoints().length;$('#addBtn').disabled=running;
  $('#newBtn').disabled=running||decodingNow
  $('#extendBtn').disabled=running||decodingNow||config._live?.sigma!==0||!finished
  $('#hiresNow').disabled=!canHiresNow()
@@ -1368,12 +1559,19 @@ async function buildWorkflow(forceHires=false){
    if(!e.stage)route.image=await imageBytes(c.img2imgImage?.data)
    route.upscaler=st.upscaler||'Latent'
   }
+  const scripts=c.panelScripts?.[panelModeKey()]
+  if(scripts&&Object.keys(scripts).length)route.panels={img2img:!!stages[0].img2img,scripts:copyState(scripts)}
   ops.push({type:'segment',config:settingsAt(e,ctx),route,recipe:recipes[e.stage],hires:!hasParent&&!!e.stage,local:e.local-1,global:e.global-1})
   hasParent=true;position=points.at(-1);delete c._reset;delete c._reseed
  }
  return {base,ops}
 }
 function applyRecord(rec,count){
+ if(prefs.performance&&Number.isFinite(rec.processing_ms)&&!timings.some(t=>t.id===rec.id)){
+  timings.unshift({id:rec.id,text:rec.width+'×'+rec.height+' · '+rec.processing_ms+' ms processing'})
+  timings.length=Math.min(20,timings.length)
+  $('#performanceLog').textContent=timings.map(t=>t.text).join('\n')
+ }
  const e=plan[cursor],st=stages[e.stage]
  cursor+=count;activeStep=e.global-1+count;activeStage=e.stage
  config._live={id:rec.id,sigma:rec.sigma,position:rec.position,width:rec.width,height:rec.height,digest:rec.digest,format:imageFormat(rec.format)}
@@ -1794,7 +1992,7 @@ function updateViewport(){
   const field=$('#masterPrompt'),deck=$('#promptDeck'),editor=$('#editorScroll')
   const shellStyle=getComputedStyle($('.shell')),editorStyle=getComputedStyle(editor)
   const padding=style=>(parseFloat(style.paddingTop)||0)+(parseFloat(style.paddingBottom)||0)
-  const room=editor.clientHeight-deck.offsetHeight+field.offsetHeight-padding(shellStyle)-padding(editorStyle)-1
+  const room=editor.clientHeight/(prefs.scale/100)-deck.offsetHeight+field.offsetHeight-padding(shellStyle)-padding(editorStyle)-1
   field.style.height=Math.max(100,room)+'px'
  })
 }
@@ -2614,6 +2812,8 @@ function reconcileImages(records,images=[]){
  renderGallery()
  try{localStorage.setItem('timeline-browser-v2',JSON.stringify(viewerSamples.filter(x=>x.file.length===32)))}catch{}
 }
+$('#parsePrompt').onclick=()=>$('#importBtn').click()
+applyPanelPrefs()
 const initialGalleryRevision=galleryRevision
 apiLive().then(s=>{if(!running&&!liveLock&&galleryRevision===initialGalleryRevision)reconcileImages(s.records,s.images||[])}).catch(failLive)
 

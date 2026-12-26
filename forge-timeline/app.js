@@ -1036,9 +1036,9 @@ function imagePath(id,decoded=false,fmt='png',original=false){
  return '/'+id+(decoded?'-latent':'')+(fallback?'-display.png':'.'+fmt)
 }
 function applePhotoClient(){return /iPhone|iPad|iPod/i.test(navigator.userAgent||'')||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1)}
-function photoPath(id,decoded=false){return '/'+id+(decoded?'-latent':'')+'-photos.png'}
+function photoPath(id,decoded=false){return '/'+id+(decoded?'-latent':'')+'-photos.webp'}
 function photoPreviewPath(id,decoded,fmt,src,apple=applePhotoClient()){
- return apple&&id&&!['png','jpg','jpeg'].includes(imageFormat(fmt))?photoPath(id,decoded):src
+ return apple&&id&&imageFormat(fmt)==='webp'?photoPath(id,decoded):src
 }
 async function decodeLive(){
  const rec=config._live
@@ -1709,7 +1709,7 @@ function paintLightbox(){
  img.onerror=()=>{if(img.getAttribute('src')===display&&display!==regular){img.onerror=null;img.src=regular}};
  img.src=display;
  const pngLink=$('#viewerOpenPNG'),src=isBrowser?viewerSrc(item,true):imageId?imagePath(imageId,decoded,fmt,true):item.src;pngLink.href=src;pngLink.textContent=src.startsWith('data:')?'Image':imageFormat(fmt).toUpperCase();
- const photosLink=$('#viewerPhotosPNG');photosLink.hidden=!imageId||!applePhotoClient()||src.startsWith('data:');
+ const photosLink=$('#viewerPhotosWebP');photosLink.hidden=!imageId||!applePhotoClient()||imageFormat(fmt)!=='webp'||src.startsWith('data:');
  if(!photosLink.hidden)photosLink.href=photoPath(imageId,decoded);
  // Browsers block top-level navigation to data URLs; download local inputs instead.
  if(src.startsWith('data:'))pngLink.download='timeline-source.'+(src.startsWith('data:image/jpeg')?'jpg':src.startsWith('data:image/webp')?'webp':'png');else pngLink.removeAttribute('download');

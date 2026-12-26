@@ -115,18 +115,34 @@ class Tests(unittest.TestCase):
             self.assertEqual(api['image_response_data'](dict(image=data,format=fmt)),(data,fmt))
         self.assertEqual(api['image_response_data'](dict(decoded_image=b'raw',decoded_format='heif',decoded_display_png=b'png'),True,True),(b'png','png'))
 
-    def test_photo_compatible_png(self):
+    def test_photo_compatible_webp(self):
         import io
         from PIL import Image
         image=Image.new('RGB',(12,8),(200,100,50))
-        buf=io.BytesIO()
-        image.save(buf,format='WEBP',lossless=True,exif=b'Exif\x00\x00')
-        png=api['photo_compatible_png'](buf.getvalue())
-        with Image.open(io.BytesIO(png)) as result:
-            self.assertEqual(result.format,'PNG')
-            self.assertEqual(result.mode,'RGB')
-            self.assertEqual(result.tobytes(),image.tobytes())
-            self.assertNotIn('exif',result.info)
+        exif=Image.Exif()
+        exif[0x010e]='generation metadata'
+        strip=api['photo_compatible_webp']
+        def chunks(data):
+            result={}
+            pos=12
+            while pos<len(data):
+                size=int.from_bytes(data[pos+4:pos+8],'little')
+                result[data[pos:pos+4]]=data[pos+8:pos+8+size]
+                pos+=8+size+(size&1)
+            return result
+        for lossless in (True,False):
+            buf=io.BytesIO()
+            image.save(buf,format='WEBP',lossless=lossless,exif=exif,xmp=b'<xmp>test</xmp>')
+            original=buf.getvalue()
+            clean=strip(original)
+            self.assertEqual(chunks(original)[b'VP8L' if lossless else b'VP8 '],chunks(clean)[b'VP8L' if lossless else b'VP8 '])
+            self.assertNotIn(b'EXIF',chunks(clean))
+            self.assertNotIn(b'XMP ',chunks(clean))
+            with Image.open(io.BytesIO(clean)) as result, Image.open(io.BytesIO(original)) as source:
+                self.assertEqual(result.format,'WEBP')
+                self.assertEqual(result.tobytes(),source.tobytes())
+                self.assertNotIn('exif',result.info)
+            self.assertEqual(strip(clean),clean)
 
     def test_rewind_and_resume(self):
         route=api['route_options']

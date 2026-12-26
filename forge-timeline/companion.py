@@ -21,6 +21,7 @@ def node_scripts():
 
 
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
     def reply(self, code, data, mime='application/json', filename=None):
         content_range=None
         etag=None
@@ -39,6 +40,9 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         data=data[start:end+1];code=206;content_range=f'bytes {start}-{end}/{total}'
         self.send_response(code)
+        if code>=400:
+            self.close_connection=True
+            self.send_header('Connection','close')
         self.send_header('Content-Type',mime)
         self.send_header('Content-Length',str(len(data)))
         self.send_header('Cache-Control','private, max-age=60' if filename else 'no-store')
@@ -49,7 +53,7 @@ class Handler(BaseHTTPRequestHandler):
             if content_range:self.send_header('Content-Range',content_range)
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('Referrer-Policy','no-referrer')
-        self.send_header('Content-Security-Policy',"default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
+        if not filename:self.send_header('Content-Security-Policy',"default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
         self.end_headers()
         if self.command!="HEAD":self.wfile.write(data)
 

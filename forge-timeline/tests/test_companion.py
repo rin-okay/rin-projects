@@ -18,10 +18,11 @@ class Backend(BaseHTTPRequestHandler):
         self.send_response(200)
         image=bool(re.fullmatch(r'/[0-9a-f]{32}(?:-latent)?(?:-display|-photos)?',self.path))
         jpeg=image and self.path[1:33]=='b'*32 and not self.path.endswith(('-display','-photos'))
-        self.send_header('Content-Type','image/jpeg' if jpeg else 'image/png' if image else 'application/json')
+        webp=image and self.path.endswith('-photos')
+        self.send_header('Content-Type','image/webp' if webp else 'image/jpeg' if jpeg else 'image/png' if image else 'application/json')
         if jpeg:self.send_header('Content-Disposition','inline; filename="timeline-'+self.path[1:]+'.jpeg"')
         self.end_headers()
-        self.wfile.write(b'jpeg-bytes' if jpeg else PNG if image else b'{"job":{},"records":[]}')
+        self.wfile.write(b'webp-bytes' if webp else b'jpeg-bytes' if jpeg else PNG if image else b'{"job":{},"records":[]}')
     do_POST=do_GET
     def log_message(self,*args):pass
 
@@ -73,10 +74,12 @@ class TestCompanion(unittest.TestCase):
                 self.assertEqual(r.headers.get_content_type(),'image/jpeg')
                 self.assertEqual(r.headers['Content-Disposition'],'inline; filename="timeline-'+uid+suffix+'"')
                 self.assertEqual(r.read(),b'jpeg-bytes')
-        for suffix in ('-display.png','-photos.png','-latent-photos.png'):
+        for suffix in ('-display.png','-photos.webp','-latent-photos.webp'):
             with urlopen(self.url+'/'+uid+suffix) as r:
-                self.assertEqual(r.headers.get_content_type(),'image/png')
-                self.assertEqual(r.read(),PNG)
+                is_webp=suffix.endswith('.webp')
+                self.assertEqual(r.headers.get_content_type(),'image/webp' if is_webp else 'image/png')
+                self.assertEqual(r.read(),b'webp-bytes' if is_webp else PNG)
+                self.assertNotIn('Content-Security-Policy',r.headers)
                 self.assertEqual(r.headers['Content-Disposition'],'inline; filename="timeline-'+uid+suffix+'"')
 
     def test_native_image_head_and_range(self):

@@ -254,10 +254,8 @@ function testWorkflow(text=testSample){
  // In the gallery viewer every navigation path restores the selected history,
  // without dismissing the viewer or mutating the gallery. A late response must
  // not override a more recent selection.
- let ratio
- $('#lightboxStage').style.setProperty=(key,value)=>{if(key==='--lightbox-ratio')ratio=value}
  openGalleryImage(finalImage.id)
- if($('#lightboxBottom').hidden!==true||$('#viewerRemoveGallery').hidden||Math.abs(ratio-Math.max(.3,Math.min(4,finalImage.spec.width/finalImage.spec.height))/1.7)>1e-9)throw Error('Compact taller gallery viewer')
+ if($('#lightboxBottom').hidden!==true||$('#viewerRemoveGallery').hidden)throw Error('Compact full-height gallery viewer')
  const finalIndex=lightboxIndex,baseIndex=lightboxGallery.findIndex(g=>g.id===baseImage.id)
  if(!await moveLightbox(baseIndex-finalIndex)||$('#browserDetail').hidden||config._live.id!==completed||gallerySelected!==baseImage.id||previewSpec.record!==completed||$('#dockImage').src!==baseImage.src)throw Error('Viewer backward restoration')
  if(!await moveLightbox(finalIndex-baseIndex)||$('#browserDetail').hidden||config._live.id!==finalImage.spec.record||gallerySelected!==finalImage.id||$('#dockImage').src!==finalImage.src)throw Error('Viewer forward restoration')
@@ -307,6 +305,15 @@ function testWorkflow(text=testSample){
  pointer('pointermove',2,1000,100)
  if(!img.style.transform.endsWith('scale(6)'))throw Error('Zoom maximum')
  pointer('pointercancel',2,1000,100);pointer('pointercancel',1,100,100);zoom.reset()
+ // Full-height viewer must allow even panoramic images to cover a tall
+ // screen with a pinch, rather than stopping at the old fixed 6x ceiling.
+ const fullHandlers={},fullSurface={classList:{add(){},remove(){}},getBoundingClientRect(){return {left:0,top:0,width:300,height:750}}}
+ const fullImg={style:{},naturalWidth:1200,naturalHeight:300,addEventListener(type,fn){fullHandlers[type]=fn}}
+ attachImageZoom(fullSurface,fullImg,{swipe:true})
+ const fullPointer=(type,id,x,y)=>fullHandlers[type]({pointerType:'touch',button:0,pointerId:id,clientX:x,clientY:y})
+ fullPointer('pointerdown',1,120,375);fullPointer('pointerdown',2,180,375)
+ fullPointer('pointermove',2,1000,375)
+ if(!fullImg.style.transform.endsWith('scale(10)'))throw Error('Full-height panoramic pinch cover')
  console.log('Pinch, zoom bounds, pan, native menu and cancellation passed')
  const savedGallery=gallery
  gallery=[{id:'new',src:'new.webp',branch:'test',spec:{step:2}},{id:'old',src:'old.webp',branch:'test',spec:{step:1}}]

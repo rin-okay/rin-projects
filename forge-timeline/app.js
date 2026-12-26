@@ -2097,7 +2097,7 @@ function openLightbox(mode,index){
 }
 function paintLightbox(){
  let list=lightboxItems(),item=list[lightboxIndex];if(!item)return;
- let img=$('#viewerImage'),isBrowser=lightboxMode==='browser';let dims=isBrowser?item:item.spec;$('#lightboxStage').style.setProperty('--lightbox-ratio',Math.max(0.3,Math.min(4,(Number(dims.width)||864)/(Number(dims.height)||488)))/1.7);
+ let img=$('#viewerImage'),isBrowser=lightboxMode==='browser';
  viewerItem=isBrowser?item:null;
  const galleryEntry=!isBrowser&&!item.transient?gallery.find(g=>g.id===item.id):null
  $('#lightboxBottom').hidden=!isBrowser;$('#viewerRemoveGallery').hidden=!galleryEntry;
@@ -2211,7 +2211,8 @@ function attachImageZoom(surface,img,{swipe=false}={}){
  function bounds(){
   const r=surface.getBoundingClientRect(),iw=Number(img.naturalWidth)||r.width,ih=Number(img.naturalHeight)||r.height
   const fit=Math.min(r.width/Math.max(1,iw),r.height/Math.max(1,ih))
-  return {r,maxX:Math.max(0,(iw*fit*scale-r.width)/2),maxY:Math.max(0,(ih*fit*scale-r.height)/2)}
+  const cover=fit>0?Math.max(r.width/(iw*fit),r.height/(ih*fit)):1
+  return {r,maxScale:swipe?Math.max(6,cover):6,maxX:Math.max(0,(iw*fit*scale-r.width)/2),maxY:Math.max(0,(ih*fit*scale-r.height)/2)}
  }
  function paint(){
   const {maxX,maxY}=bounds()
@@ -2248,7 +2249,7 @@ function attachImageZoom(surface,img,{swipe=false}={}){
   const g=gesture
   if(g.mode==='pinch'){
    const c=center()
-   scale=Math.max(1,Math.min(6,g.scale*c.d/g.d))
+   scale=Math.max(1,Math.min(bounds().maxScale,g.scale*c.d/g.d))
    x=c.x-(g.x-g.tx)*scale/g.scale;y=c.y-(g.y-g.ty)*scale/g.scale
    suppressedUntil=Date.now()+450;paint();return
   }

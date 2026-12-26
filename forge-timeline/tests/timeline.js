@@ -22,6 +22,7 @@ Steps: 34, Sampler: Euler a, Schedule type: Automatic, CFG scale: 6, Seed: 26771
 const script=fs.readFileSync('app.js','utf8')
 vm.runInThisContext(script,{filename:'app.js'})
 global.testSample=sample;
+global.fsCheckClearButton=()=>fs.readFileSync('index.html','utf8').includes('id="galleryContext2"');
 global.compileStandalone=data=>JSON.parse(require('child_process').execFileSync(process.env.PYTHON||'python',['-c','import sys,json;sys.path.insert(0,"../extensions/forge-multi-hiresfix");from multi_hires_core import compile_recipe; print(json.dumps(compile_recipe(**json.load(sys.stdin))))'],{input:JSON.stringify(data),encoding:'utf8'}));
 global.simulatePlan=data=>JSON.parse(require('child_process').execFileSync(process.env.PYTHON||'python',['tests/plan_fixture.py'],{input:JSON.stringify(data),encoding:'utf8'}));
 vm.runInThisContext(`
@@ -86,8 +87,10 @@ function testWorkflow(text=testSample){
  if(activeStep!==12||!paused||config._live.id!==prevId||jobs.length!==prevJobs||gallery.length!==prevCount+1||!gallery[0].spec.decoded)throw Error('latent decode changed generation '+JSON.stringify({activeStep,paused,id:config._live.id,prevId,jobs:jobs.length,prevJobs,gallery:gallery.length,prevCount,decoded:gallery[0]?.spec.decoded,liveLock,running}))
  if(!gallery[0].src.endsWith('-latent.jpeg')||gallery[0].spec.format!=='jpeg'||!imagePath(prevId,false,'heif').endsWith('-display.png')||!imagePath(prevId,false,'heif',true).endsWith('.heif'))throw Error('image format paths')
  const savedCheckpoints=checkpoints.length
- $('#galleryContext2').onclick()
- if(gallery.length||checkpoints.length!==savedCheckpoints)throw Error('clear gallery')
+ const removed=gallery[0].id,beforeRemoval=gallery.length
+ removeGalleryImage(removed)
+ if(gallery.length!==beforeRemoval-1||gallery.some(g=>g.id===removed)||checkpoints.length!==savedCheckpoints)throw Error('Individual gallery removal')
+ if(fsCheckClearButton())throw Error('Bulk gallery clear button still present')
 
  await run();console.log('complete',activeStep,total,paused, gallery.length, jobs.length,jobs.map(x=>[x.route.points[0],x.route.points.at(-1),x.config.cfg_scale]))
  if(activeStep!==total||paused||!jobs.some(j=>j.route.reset)||!jobs.some(j=>j.route.sourceId))throw Error('completion')

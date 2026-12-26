@@ -2354,7 +2354,6 @@ $('#viewerToImg').onclick=()=>importViewerImage('img2img');
 $('#viewerRemoveGallery').onclick=()=>removeGalleryImage(lightboxGallery[lightboxIndex]?.id)
 let gallerySaveTimer;
 $('#galleryContext3').onclick=()=>pkgDialog();
-$('#galleryContext2').onclick=()=>{gallery=[];gallerySelected=null;storeGallery();renderGallery();reconcileGalleryRetention()};
 $('#gallerySave').onclick=()=>{
  const id=previewSpec?.record||config._live?.id
  if(!id)return failLive(Error('Generate a preview before saving.'))

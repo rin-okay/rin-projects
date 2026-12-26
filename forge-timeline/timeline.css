@@ -498,8 +498,8 @@ body.browser-active .shell{max-width:none;width:100%;height:100%;min-height:0;pa
 .browser-toolbar{padding:5px;gap:4px}.browser-toolbar select{font-size:11px}.browser-path{padding:4px 7px;min-height:27px}
 .lightbox-nav{min-width:30px;padding:3px 6px;min-height:42px;font-size:22px}
 }
-/* Three reserved context actions align with the generation controls above. */
-.gallery-save-box{flex:0 0 max(144px,29%);display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;align-items:center;align-self:stretch;min-width:0}
+/* Keep the two remaining actions compact to maximise the gallery area. */
+.gallery-save-box{flex:0 0 max(112px,20%);display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px;align-items:center;align-self:stretch;min-width:0}
 .generation-dock .gallery-save-box button{width:100%;min-width:0;min-height:25px;height:25px;padding:2px 3px;font-size:12px;font-weight:700;line-height:1;border:1px solid var(--line);background:var(--panel2);color:var(--muted);border-radius:4px}
 .generation-dock .gallery-save-box button:disabled{opacity:.65;cursor:default}
 .generation-dock #gallerySave{border-color:#78b695;background:#214538;color:#a8dfbe}
@@ -534,7 +534,7 @@ body.browser-active .shell{max-width:none;width:100%;height:100%;min-height:0;pa
 .prompt-edit-timing .dual-range:before{top:13px}
 .prompt-edit-note{font-size:12px;color:var(--muted);margin:5px 0 0}
 
-@media(max-width:720px){.gallery-save-box{flex-basis:max(137px,43%)}}
+@media(max-width:720px){.gallery-save-box{flex-basis:max(108px,29%)}}
 .visually-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
 @media(max-width:600px){.dock-gallery{gap:4px}.dock-gallery>span{padding:0 2px}}
 

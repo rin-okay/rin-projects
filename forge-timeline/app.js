@@ -472,6 +472,10 @@ let hasHires=!!(f['Hires upscale']||f['Hires steps']),imgStrength=f['Img2img den
 let isImg2img=imgStrength!=null&&imgStrength!==''&&Number.isFinite(Number(imgStrength));
 let base=stage('Base pass',config.steps,config.cfg,isImg2img?clamp(Number(imgStrength),.01,1):1);base.img2img=isImg2img;stages=[base];importMasters({pos,negative,fields:f});rebuildPackages();
 if(f['Hires upscale']||f['Hires steps']){let hs=stage('Hiresfix',number(f['Hires steps'],config.steps)||config.steps,number(f['Hires CFG Scale'],config.cfg),number(f['Denoising strength'],.35),number(f['Hires upscale'],1.5));hs.upscaler=f['Hires upscaler']||'Latent';hs.reported=number(f['Hires sigma reset steps'],0);stages.push(hs)}applyHiresTags(masterText('positive'),{initial:true});syncHiresTags();syncTagNodes();
+if(f['ControlNet Timeline']){
+ const controls=JSON.parse(decodeURIComponent(f['ControlNet Timeline']))
+ controls.forEach((u,i)=>{if(u&&stages[i]&&typeof u.key==='string')stages[i].control={...controlDefaults(),...u}})
+}
 stages.at(-1).nodes.push({id:uid(),type:'render',clock:'scheduler',at:stages.at(-1).steps});resetRun();draw()}
 function sigma(st,p){
  if(st.grid?.length===st.steps+1&&st.gridKey===gridKey(st)){
@@ -784,11 +788,12 @@ function renderTimeline(){
  for(let [i,e] of rows.entries()){
   let st=stages[e.stage];
   if(e.kind==='pass'){if(passOpen)html+='</div>';let bodyId='timeline-pass-'+st.id;
-   html+='<div class="passhead '+(e.stage?'hires-pass':st.img2img?'img2img-pass':'')+'" data-pass-index="'+e.stage+'"><span class="pass-title">'+esc(e.stage===0?st.label:st.label+' pass')+' · '+e.width+'×'+e.height+'</span><span>'+st.steps+(e.stage===0?' base steps':' steps')+' · CFG '+st.cfg+'</span></div><div class="pass-content" id="'+esc(bodyId)+'">';passOpen=true;continue}
+   html+='<div class="passhead '+(e.stage?'hires-pass':st.img2img?'img2img-pass':'')+'" data-pass-index="'+e.stage+'"><span class="pass-title">'+esc(e.stage===0?st.label:st.label+' pass')+' · '+e.width+'×'+e.height+'</span><span>'+st.steps+(e.stage===0?' base steps':' steps')+' · CFG '+st.cfg+'</span></div><div class="pass-content" id="'+esc(bodyId)+'">'+controlNodes(st,e.stage);passOpen=true;continue}
   if(e.kind==='event')html+=row(i);
  }
  if(passOpen)html+='</div>';$('#timeline').innerHTML=html;$('#totalSummary').innerHTML=quickSummaryHtml();
 
+ document.querySelectorAll('[data-cn]').forEach(b=>b.onclick=()=>editControlRange(Number(b.dataset.cn)))
  document.querySelectorAll('[data-quick-jump]').forEach(b=>b.onclick=()=>{let [kind,i]=b.dataset.quickJump.split(':');let target=document.querySelector(kind==='pass'?'[data-pass-index="'+i+'"]':'[data-row-index="'+i+'"]');if(target)target.scrollIntoView({block:'center',behavior:'smooth'})});
  document.querySelectorAll('[data-order]').forEach(b=>b.onclick=()=>{let [i,d]=b.dataset.order.split(',').map(Number);if(moveEventOrder(rows[i],d)){recompileFuture();scheduleWorkspaceSave()}});
  document.querySelectorAll('[data-preview-before]').forEach(b=>b.onclick=()=>{let e=rows[Number(b.dataset.previewBefore)];if(e&&togglePreviewBefore(e)){syncPreviewButton(b,e);scheduleWorkspaceSave()}});
@@ -1040,12 +1045,129 @@ function panelOptions(values,value){
  return values.map(v=>'<option value="'+esc(v)+'" '+((Array.isArray(value)?value.includes(v):v===value)?'selected':'')+'>'+esc(v)+'</option>').join('')
 }
 function panelModeKey(){return stages[0]?.img2img?'img2img':'txt2img'}
+let controlPass=0
+function controlDefaults(){
+ return {enabled:false,exact:true,model:'None',module:'None',weight:1,guidance_start:0,guidance_end:1,processor_res:512,
+  threshold_a:-1,threshold_b:-1,pixel_perfect:true,control_mode:'Balanced',resize_mode:'Crop and Resize',seed:-1,key:''}
+}
+function controlPositions(st){
+ const u=st.control||controlDefaults(),n=st.steps
+ const start=clamp(Math.round(n*u.guidance_start),0,n-1)
+ return [start,clamp(Math.round(n*u.guidance_end),start+1,n)]
+}
+function setControlRange(st,a,b){
+ if(!Number.isInteger(a)||!Number.isInteger(b)||a<0||a>=b||b>st.steps)throw Error('Start must precede stop within the pass.')
+ st.control.exact=true;st.control.guidance_start=a/st.steps;st.control.guidance_end=b/st.steps
+}
+function controlNodes(st,i){
+ if(!st.control?.enabled||!st.control.exact)return ''
+ const [a,b]=controlPositions(st)
+ return '<div class="cn-range"><button data-cn="'+i+'" aria-label="Edit ControlNet start">CN start · '+a+'</button><div style="--a:'+100*a/st.steps+'%;--b:'+100*b/st.steps+'%"></div><button data-cn="'+i+'" aria-label="Edit ControlNet stop">CN stop · '+b+'</button></div>'
+}
+function editControlRange(i){
+ if(liveLock||running)return
+ const st=stages[i],[a,b]=controlPositions(st)
+ dialog('<div class="sectionhead"><h2>ControlNet · '+esc(st.label)+'</h2></div><div class="panel-controls"><label>Start position<input type="number" id="cnA" min="0" value="'+a+'"></label><label>Stop position<input type="number" id="cnB" max="'+st.steps+'" value="'+b+'"></label><small>Start is inclusive. Stop is exclusive. A reset can revisit active steps.</small><button id="cnOpen">ControlNet settings</button></div><div class="actions"><button id="save">Save</button></div>')
+ $('#cnOpen').onclick=()=>{$('#dialog').close();controlPass=i;selectedPanels[panelModeKey()]='control';setAppView('settings')}
+ $('#save').onclick=()=>{
+  try{setControlRange(st,$('#cnA').valueAsNumber,$('#cnB').valueAsNumber)}
+  catch(e){return alert(e.message)}
+  $('#dialog').close();renderTimeline();if(appView==='settings')renderControl();scheduleWorkspaceSave()
+ }
+}
+function renderControl(){
+ const root=$('#nativePanel'),cat=panelData?.control
+ controlPass=clamp(controlPass,0,stages.length-1)
+ const st=stages[controlPass],u=st.control||controlDefaults(),[a,b]=controlPositions(st)
+ root.innerHTML='<label>Pass<select id="cnPass">'+stages.map((s,i)=>'<option value="'+i+'" '+(i===controlPass?'selected':'')+'>'+esc(s.label)+'</option>').join('')+'</select></label><label>Enable ControlNet<input type="checkbox" id="cnEnabled" '+(u.enabled?'checked':'')+'></label>'
+ $('#cnPass').onchange=e=>{controlPass=Number(e.target.value);renderControl()}
+ const commit=()=>{st.control=u;renderTimeline();scheduleWorkspaceSave()}
+ $('#cnEnabled').onchange=e=>{u.enabled=e.target.checked;commit()}
+ if(!cat){root.insertAdjacentHTML('beforeend','<small>Enable integrated ControlNet in Forge and refresh Panels.</small>');return}
+ const list=(k,label,choices)=>'<label>'+label+'<select data-control="'+k+'">'+panelOptions([...new Set([u[k],...choices])],u[k])+'</select></label>'
+ const num=(k,label,min,max,step=1)=>'<label>'+label+'<input data-control="'+k+'" type="number" min="'+min+'" max="'+max+'" step="'+step+'" value="'+esc(u[k])+'" required></label>'
+ root.insertAdjacentHTML('beforeend','<img hidden id="cnPreview" alt="ControlNet reference" style="max-width:100%;max-height:130px;justify-self:center"><label>Reference image<input id="cnFile"  type="file" accept="image/png,image/jpeg,image/webp"></label><small id="cnStatus">'+(u.key?'Reference · '+esc(u.key.slice(0,12)):'No reference attached')+'</small>'+
+  list('module','Preprocessor',cat.modules)+list('model','Control model',cat.models)+num('weight','Control weight',0,2,.01)+
+  '<label>Exact scheduler steps<input data-control="exact" type="checkbox" '+(u.exact?'checked':'')+'></label>'+
+  (u.exact?'<button id="cnTiming">Guidance · '+a+' → '+b+' of '+st.steps+'</button>':
+  num('guidance_start','Guidance start · 0–1',0,1,'any')+num('guidance_end','Guidance stop · 0–1',0,1,'any'))+
+  list('control_mode','Control mode',cat.modes)+list('resize_mode','Resize mode',cat.resize)+
+  '<label>Pixel perfect<input data-control="pixel_perfect" type="checkbox" '+(u.pixel_perfect?'checked':'')+'></label>'+
+  num('processor_res','Resolution',64,2048)+num('threshold_a','Threshold A (−1 for default)',-1,4096,'any')+
+  num('threshold_b','Threshold B (−1 for default)',-1,4096,'any')+(cat.seeds?num('seed','Preprocessor seed (−1 for image seed)',-1,4294967295):''))
+ if(u.exact)$('#cnTiming').onclick=()=>{commit();editControlRange(controlPass)}
+ root.querySelectorAll('[data-control]').forEach(el=>el.onchange=()=>{
+  if(!el.reportValidity())return
+  u[el.dataset.control]=el.type==='checkbox'?el.checked:el.type==='number'?el.valueAsNumber:el.value;commit();if(el.dataset.control==='exact')renderControl()
+ })
+ async function preview(key){
+  const img=$('#cnPreview'),status=$('#cnStatus')
+  try{
+   const result=await apiLive({action:'controlPreview',key})
+   if(key===u.key&&result.preview){img.src='data:image/jpeg;base64,'+result.preview;img.hidden=false}
+  }catch(error){if(key===u.key)status.textContent=error.message}
+ }
+ if(u.key)preview(u.key)
+ $('#cnFile').onchange=async e=>{
+  const file=e.target.files[0],status=$('#cnStatus')
+  if(!file)return
+  status.textContent='Saving reference…'
+  const url=URL.createObjectURL(file)
+  try{
+   if(file.size>8000000)throw Error('Choose an image under 8 MB.')
+   const result=await apiLive({action:'controlImage',data:await imageBytes(url)})
+   if(!result.key||!stages.includes(st)||liveLock)throw Error('Reattach the image while idle.')
+   u.key=result.key;commit();preview(u.key);status.textContent=file.name+' · '+u.key.slice(0,12)
+  }catch(err){status.textContent=err.message}finally{URL.revokeObjectURL(url)}
+ }
+}
+function lumexTag(text){return [...maskPromptComments(text).matchAll(/<lumex:[^<>]+>/gi)].at(-1)?.[0]||''}
+function renderLumex(){
+ const root=$('#nativePanel'),tag=lumexTag(masterText('positive'))
+ root.innerHTML='<small>Initial txt2img noise only. Requires Forge Lum Experiment.</small><label>Prompt tag<input id="lumTag" value="'+esc(tag||'<lumex:0.2>')+'"></label><div class="panel-top"><button id="lumApply">Apply tag</button><button id="lumRemove">Remove</button></div>'
+ const body=tag.slice(7,-1),parts=Object.fromEntries(body.split(':').map(t=>t.split('=')))
+ const field=(id,name,val,min,max,step)=>'<label>'+name+'<input id="'+id+'" type="number" required step="'+step+'" min="'+min+'" max="'+max+'" value="'+esc(val)+'"></label>'
+ const [grid,amount,contrast,mode]=(parts.splotch||'8,0.25,2,bilinear').split(',')
+ root.insertAdjacentHTML('beforeend','<label>Mode<select id="lumMode">'+panelOptions(['tonal','legacy'],tag?parts.mode||'legacy':'tonal')+'</select></label>'+
+  field('lumValue','Luminance',parts.lum??(body.includes('=')?0:body||.2),-1,1,'any')+
+  field('lumStrength','Strength',parts.strength??1,0,3,'any')+
+  '<label>Splotches<input id="lumPattern" type="checkbox" '+(parts.splotch?'checked':'')+'></label>'+
+  field('lumGrid','Splotch scale',grid,2,128,1)+field('lumAmount','Reference range',amount,0,5,'any')+
+  field('lumContrast','Pattern hardness',contrast,.05,20,'any')+
+  '<label>Interpolation<select id="lumInterp">'+panelOptions(['nearest','bilinear','bicubic'],mode)+'</select></label>'+
+  field('lumDenoise','Tonal attenuation',parts.denoise??.85,0,1,'any'))
+ root.querySelectorAll('input:not(#lumTag),select').forEach(el=>el.oninput=()=>{
+  const parts=['mode='+$('#lumMode').value,'lum='+$('#lumValue').value,'strength='+$('#lumStrength').value]
+  if($('#lumPattern').checked)parts.push('splotch='+['lumGrid','lumAmount','lumContrast','lumInterp'].map(k=>$('#'+k).value).join(','),'denoise='+$('#lumDenoise').value)
+  $('#lumTag').value='<lumex:'+parts.join(':')+'>'
+ })
+ function update(value){
+  const text=masterText('positive'),plain=stripLumex(text).trimEnd()
+  setMaster('positive',[plain,value].filter(Boolean).join('\n'));scheduleWorkspaceSave();renderLumex()
+ }
+ $('#lumApply').onclick=()=>{
+  const value=$('#lumTag').value.trim()
+  if(!/^<lumex:[^<>\r\n]+>$/i.test(value))return alert('Enter one complete Lumex tag.')
+  update(value)
+ }
+ $('#lumRemove').onclick=()=>update('')
+}
+function stripLumex(text){
+ const matches=[...maskPromptComments(text).matchAll(/<lumex:[^<>]+>/gi)]
+ for(const m of matches.reverse())text=text.slice(0,m.index)+text.slice(m.index+m[0].length)
+ return text
+}
+
 function showPanel(key){
  const picker=$('#panelPicker')
- const choices=[['model','Model'],...(panelData?.extensions||[]).map(p=>['script:'+p.name,p.label]),...(!prefs.hiresInParams?[['hires','Hires fix']]:[]),['settings','Settings']]
+ const choices=[['model','Model'],['control','ControlNet'],['lumex','Lumex'],...(panelData?.extensions||[]).map(p=>['script:'+p.name,p.label]),...(!prefs.hiresInParams?[['hires','Hires fix']]:[]),['settings','Settings']]
  if(!choices.some(x=>x[0]===key))key='model'
  picker.innerHTML=choices.map(([k,label])=>'<option value="'+esc(k)+'">'+esc(label)+'</option>').join('')
  picker.value=key
+ $('#nativePanel').hidden=!['control','lumex'].includes(key)
+ $('#nativePanel').disabled=running||liveLock
+ if(key==='control')renderControl()
+ if(key==='lumex')renderLumex()
  $('#panelModel').hidden=key!=='model'
  $('#panelSettings').hidden=key!=='settings'
  $('#panelExtension').hidden=!key.startsWith('script:')
@@ -1339,6 +1461,7 @@ function stateAt(){
  return plan[cursor-1]||{stage:0,global:0,local:0,to:stages[0].img2img?0:sigma(stages[0],0),width:config.width,height:config.height}}
 function uiState(){
  if(appView==='settings'){
+  $('#nativePanel').disabled=running||liveLock
   $('#panelExtension').disabled=running||liveLock||panelsBusy
   $('#panelModel').disabled=running||liveLock||panelsBusy||!panelData
   if(!running&&!liveLock&&(panelBranch!==branchID||panelMode!==panelModeKey()))loadPanels()
@@ -1405,7 +1528,7 @@ function settingsAt(e,ctx={overrides,cfg:liveCfg}){
  // Keep that order on the base pass unless a manual override needs resolving.
  const prompt=k=>si||Object.keys(ctx.overrides).length?resolveText(key+k,st,e.local-1,ctx.overrides):
    removeExtensionTags(maskPromptComments(masterText(k))).replace(/<(?:(?:hr\d*)?(?:reset|rewind|cfg)|hr\d*fix)\s*:[^>]*>/gi,'').trim()
- return {prompt:prompt('positive')||' ',negative_prompt:prompt('negative'),
+ return {prompt:stripLumex(prompt('positive')).trim()||' ',negative_prompt:prompt('negative'),
  steps:st.steps,width:e.width,height:e.height,seed:Number(st.seed??config.seed),sampler_name:config.sampler.trim(),scheduler:config.scheduler.trim(),cfg_scale:Number(ctx.cfg??st.cfg)}
 }
 async function imageBytes(src){
@@ -1558,6 +1681,14 @@ async function buildWorkflow(forceHires=false){
   if(!hasParent&&(e.stage||st.img2img)){
    if(!e.stage)route.image=await imageBytes(c.img2imgImage?.data)
    route.upscaler=st.upscaler||'Latent'
+  }
+  if(st.control?.enabled){
+   if(!st.control.key)throw Error('Attach a ControlNet reference in Panels.')
+   route.control=copyState(st.control)
+  }
+  if(!e.stage&&!hasParent&&!st.img2img){
+   const tag=lumexTag(masterText('positive'))
+   if(tag)route.lumex=tag
   }
   const scripts=c.panelScripts?.[panelModeKey()]
   if(scripts&&Object.keys(scripts).length)route.panels={img2img:!!stages[0].img2img,scripts:copyState(scripts)}
@@ -1912,12 +2043,15 @@ function currentMetadata(through=stages.length-1){
  if(through>0&&stages.length>1){let h=stages[1];f['Hires upscale']=String(h.scale);f['Hires steps']=String(h.steps);f['Hires CFG Scale']=String(h.cfg);f['Denoising strength']=String(h.strength);f['Hires upscaler']=h.upscaler||'Latent'}
  if(stages[0].img2img){if(through>0)f['Img2img denoising strength']=String(stages[0].strength);else{f['Denoising strength']=String(stages[0].strength);delete f['Img2img denoising strength']}}
  if(through>0&&config.master.hrpositive!=null)f['Hires prompt']=portablePrompt(config.master.hrpositive,through).replace(/<hr\d*fix\s*:[^<>]*>/gi,'').trimEnd();if(through>0&&config.master.hrnegative!=null)f['Hires negative prompt']=config.master.hrnegative;
+ delete f['ControlNet Timeline']
+ const controls=stages.slice(0,through+1).map(st=>st.control?.enabled?st.control:null)
+ if(controls.some(Boolean))f['ControlNet Timeline']=encodeURIComponent(JSON.stringify(controls))
  let fields=Object.entries(f).map(([k,v])=>k+': '+(/[,"\n\\]/.test(String(v))||k==='Hires prompt'||k==='Hires negative prompt'?JSON.stringify(String(v)):String(v))).join(', ');
  return portablePrompt(masterText('positive'),through)+'\nNegative prompt: '+masterText('negative')+'\n'+fields;
 }
 function exportRecipe(through,total){
  const m=metadata(currentMetadata(through)),fields={}
- for(const k of ['Steps','CFG scale','Seed','Size','Sampler','Schedule type','Hires upscale','Hires steps','Hires CFG Scale','Denoising strength','Hires upscaler','Hires prompt','Hires negative prompt','Img2img denoising strength'])if(k in m.fields)fields[k]=m.fields[k]
+ for(const k of ['Steps','CFG scale','Seed','Size','Sampler','Schedule type','Hires upscale','Hires steps','Hires CFG Scale','Denoising strength','Hires upscaler','Hires prompt','Hires negative prompt','Img2img denoising strength','ControlNet Timeline'])if(k in m.fields)fields[k]=m.fields[k]
  return {prompt:m.pos,negative:m.negative,cfg:stages[0].cfg,tags:passResetTags(0).map(t=>t.text).join(' '),total,fields}
 }
 $('#importBtn').onclick=()=>{dialog('<div class="sectionhead"><h2>Import Forge metadata</h2><button id="cancel">Close</button></div><p class="muted">Paste complete generation parameters, including prompts and the Steps line.</p><textarea id="raw" style="margin-top:12px">'+esc(currentMetadata())+'</textarea><p id="importError" class="notice"></p><div class="actions"><button id="save" class="primary">Convert to timeline</button></div>');$('#save').onclick=()=>{try{importMeta($('#raw').value);$('#dialog').close();repaint()}catch(e){$('#importError').textContent=e.message}}};

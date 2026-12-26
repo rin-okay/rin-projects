@@ -79,6 +79,17 @@ function testWorkflow(text=testSample){
  console.log('Prompt keyboard detection: focus, real viewport occlusion, stale focus, zoom and rotation passed')
  const original='[tree:0.2] <lora:off:0> <lora:split:0:0.7> <hypernet:demo:0.5> <cfg:9,0.2:6> <reset:0.4:0.2>'
  importMeta(original+'\\nNegative prompt: [fog::0.3]\\nSteps: 21, Sampler: Euler a, CFG scale: 6.5, Seed: 123, Size: 736x432')
+ const beforeControl=currentMetadata()
+ setMaster('positive',masterText('positive')+' <lumex:mode=tonal:lum=0.2>')
+ stages[0].control={...controlDefaults(),enabled:true,key:'a'.repeat(64),model:'line'}
+ setControlRange(stages[0],3,14)
+ const conditioned=await buildWorkflow(),controlSegments=conditioned.ops.filter(o=>o.type==='segment')
+ if(controlSegments.filter(o=>o.route.lumex).length!==1||controlSegments.some(o=>o.config.prompt.includes('lumex')||o.route.control.model!=='line'))throw Error('Conditioning plan')
+ const cnInfo=currentMetadata()
+ importMeta(cnInfo)
+ if(controlPositions(stages[0]).join()!=='3,14'||!lumexTag(masterText('positive'))||!controlNodes(stages[0],0).includes('CN stop'))throw Error('ControlNet metadata')
+ importMeta(beforeControl)
+ console.log('ControlNet range and Lumex metadata round trip passed')
  const savedApi=apiLive
  apiLive=async()=>({current:{checkpoint:'A',modules:[],dtype:'Auto'},presets:{SDXL:{}},preset:'SDXL',checkpoints:['A'],modules:[],dtypes:['Auto'],styles:[],extensions:[{name:'demo',label:'Demo',fields:[{label:'Strength',kind:'slider',value:.5,choices:[]}]}]})
  await loadPanels()

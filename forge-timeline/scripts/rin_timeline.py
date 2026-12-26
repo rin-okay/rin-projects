@@ -148,7 +148,7 @@ def route_options(d, c, parent):
     if upcoming is not None and (not isinstance(upcoming,dict) or
             type(upcoming.get('target')) not in (int,float) or not -100000<=upcoming['target']<=c['steps']):
         raise ValueError('Invalid next reset')
-    return dict(panels=route.get('panels'),total=total,recipe=recipe,autoSeed=bool(route.get('autoSeed')),nextReset=upcoming,reseed=reseed,afterSeed=after,points=points,strength=strength,seed=seed,image=image,mode=route.get('mode','exact'),
+    return dict(control=route.get('control'),lumex=route.get('lumex'),panels=route.get('panels'),total=total,recipe=recipe,autoSeed=bool(route.get('autoSeed')),nextReset=upcoming,reseed=reseed,afterSeed=after,points=points,strength=strength,seed=seed,image=image,mode=route.get('mode','exact'),
                 reset=bool(route.get('reset')),resize=route.get('resize','crop'),upscaler=route.get('upscaler',''))
 
 
@@ -172,7 +172,7 @@ def continuations(raw, route, c, start):
 
 NATIVE_RECIPE_FIELDS=('Steps','CFG scale','Seed','Size','Sampler','Schedule type',
                       'Hires upscale','Hires steps','Hires CFG Scale','Denoising strength',
-                      'Hires upscaler','Hires prompt','Hires negative prompt','Img2img denoising strength')
+                      'Hires upscaler','Hires prompt','Hires negative prompt','Img2img denoising strength','ControlNet Timeline')
 
 def master_info(info,route):
     recipe=route and route.get('recipe')
@@ -325,6 +325,113 @@ def source_latent(route, c, sd, initial, processing, shared):
     return latent.to(initial)
 
 
+CONTROL_DIR = Path.home()/'.rin-forge-timeline'/'controlnet'
+
+
+def control_image(data):
+    from PIL import Image, ImageOps
+    if not isinstance(data,str) or len(data)>11000000:
+        raise ValueError('Select a control image under 8 MB')
+    raw=base64.b64decode(data,validate=True)
+    try:
+        with Image.open(io.BytesIO(raw),formats=['PNG','JPEG','WEBP']) as image:
+            if image.width*image.height>16777216:
+                raise ValueError('Control image exceeds 16 megapixels')
+            out=io.BytesIO()
+            ImageOps.exif_transpose(image).convert('RGB').save(out,'PNG')
+    except OSError as exc:
+        raise ValueError('Choose a PNG, JPEG or WebP control image') from exc
+    data=out.getvalue()
+    key=hashlib.sha256(data).hexdigest()
+    CONTROL_DIR.mkdir(parents=True,exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=CONTROL_DIR,delete=False) as tmp:
+        tmp.write(data)
+    os.replace(tmp.name,CONTROL_DIR/(key+'.png'))
+    return dict(key=key)
+
+
+def control_preview(key):
+    from PIL import Image
+    if not isinstance(key,str) or not re.fullmatch('[a-f0-9]{64}',key):
+        raise ValueError('Invalid reference key')
+    path=CONTROL_DIR/(key+'.png')
+    if not path.is_file():raise ValueError('Reference missing. Reattach the original image.')
+    with Image.open(path) as image:
+        image.thumbnail((256,256))
+        out=io.BytesIO()
+        image.save(out,'JPEG',quality=85)
+    return dict(preview=base64.b64encode(out.getvalue()).decode('ascii'))
+
+
+def control_script():
+    from modules import scripts
+    return next((s for s in getattr(scripts.scripts_txt2img,"alwayson_scripts",())
+                 if type(s).__name__=='ControlNetForForgeOfficial'),None)
+
+
+def control_catalog(refresh=False):
+    script=control_script()
+    if not script:return None
+    from lib_controlnet import global_state as state, external_code as ext
+    if refresh:state.update_controlnet_filenames()
+    return dict(models=list(state.get_all_controlnet_names()),modules=state.get_all_preprocessor_names(),
+                modes=[v.value for v in ext.ControlMode],resize=[v.value for v in ext.ResizeMode],
+                seeds=bool(getattr(script,'_seedtools_patched',False)))
+
+
+def control_args(unit):
+    import numpy as np
+    from PIL import Image
+    catalog=control_catalog()
+    if not catalog:raise ValueError('Enable integrated ControlNet in Forge')
+    if not isinstance(unit,dict) or not re.fullmatch('[a-f0-9]{64}',str(unit.get('key',''))):
+        raise ValueError('Choose a ControlNet reference image')
+    for key,choices in [('model','models'),('module','modules'),('control_mode','modes'),('resize_mode','resize')]:
+        if unit.get(key) not in catalog[choices]:raise ValueError('Unavailable ControlNet '+key)
+    for key,lo,hi in [('weight',0,2),('guidance_start',0,1),('guidance_end',0,1),
+                      ('processor_res',64,2048),('threshold_a',-1,4096),('threshold_b',-1,4096),('seed',-1,4294967295)]:
+        v=unit.get(key)
+        if type(v) not in (int,float) or not lo<=v<=hi:raise ValueError('Invalid ControlNet '+key)
+    if unit['guidance_start']>=unit['guidance_end']:raise ValueError('ControlNet start must precede stop')
+    path=CONTROL_DIR/(unit['key']+'.png')
+    if not path.is_file():raise ValueError('ControlNet reference missing. Reattach the original image in Panels.')
+    with Image.open(path) as image:
+        pixels=np.array(image.convert('RGB'))
+    args={k:unit[k] for k in ('model','module','weight','guidance_start','guidance_end','control_mode',
+                             'resize_mode','processor_res','threshold_a','threshold_b')}
+    from lib_controlnet.external_code import ControlNetUnit
+    native=ControlNetUnit(**args,image=pixels,image_fg=np.zeros((*pixels.shape[:2],4),dtype=np.uint8),
+                          pixel_perfect=bool(unit.get('pixel_perfect')),save_detected_map=False)
+    if not catalog['seeds'] and unit['seed']!=-1:raise ValueError('Install ControlNet Seed Tools or use image seed')
+    return [native,False,int(unit['seed'])] if catalog['seeds'] else [native]
+
+
+def control_window(unit,steps):
+    # Match Math.round for nonnegative positions. Stop is exclusive.
+    start=min(steps-1,int(unit['guidance_start']*steps+.5))
+    return start,max(start+1,int(unit['guidance_end']*steps+.5))
+
+
+def gate_control(control,window,position):
+    # Neo tests t against descending bounds. None permits all noise levels.
+    control.timestep_range=None if window[0]<=position<window[1] else (-math.inf,math.inf)
+
+
+def initial_lumex(p,noise,route,parent):
+    if parent or not route or not route.get('lumex') or route.get('source') or route.get('image'):
+        return noise
+    try:
+        from lumex_core import apply_lumex,last_lumex_from_prompt,VERSION
+    except ImportError as exc:
+        raise ValueError('Install and enable Forge Lum Experiment to use <lumex>') from exc
+    if not isinstance(route['lumex'],str) or len(route['lumex'])>1024:raise ValueError('Invalid Lumex tag')
+    found,config,error=last_lumex_from_prompt(route['lumex'])
+    if error or not found or config is None:raise ValueError(error or 'Invalid Lumex tag')
+    p.extra_generation_params['Lumex version']=VERSION
+    p.extra_generation_params['Lumex mode']=config.mode
+    return apply_lumex(noise,p.sd_model,config,[p.seed],p.width,p.height)
+
+
 def extension_panels(runner):
     """Expose only scripts whose arguments can round-trip without Gradio callbacks."""
     for script in getattr(runner, 'alwayson_scripts', ()):
@@ -369,7 +476,7 @@ def valid_panel_value(field, value):
             and (field['max'] is None or value<=field['max']))
 
 
-def attach_panels(p, options):
+def attach_panels(p, options, control=None):
     from modules import scripts
     runner = copy(scripts.scripts_img2img if options.get('img2img') else scripts.scripts_txt2img)
     selected = dict(options['scripts'])
@@ -387,6 +494,17 @@ def attach_panels(p, options):
         enabled.append(script)
     if selected:
         raise ValueError('Unavailable Forge panel: '+str(next(iter(selected))))
+    if control:
+        script=next((s for s in runner.alwayson_scripts if type(s).__name__=='ControlNetForForgeOfficial'),None)
+        if script is None:raise ValueError('Enable integrated ControlNet in Forge')
+        script=copy(script)
+        values=control_args(control)
+        script.args_from=len(args)
+        args.extend(values)
+        script.args_to=len(args)
+        script.current_params={}
+        p.timeline_control=(script,values)
+        enabled.append(script)
     runner.alwayson_scripts = runner.scripts = enabled
     runner.callback_map = {}
     p.scripts = runner
@@ -465,7 +583,7 @@ def forge_panels(data):
         runner = scripts.scripts_img2img if data.get('img2img') else scripts.scripts_txt2img
         styles = [dict(name=s.name,positive=s.prompt,negative=s.negative_prompt)
                   for s in shared.prompt_styles.styles.values() if s.prompt or s.negative_prompt]
-        return dict(current=current, quick=list(quick_fields(opts)), preset=getattr(opts,'forge_preset',None), checkpoints=checkpoints, modules=modules,
+        return dict(control=control_catalog(data.get('refresh')),current=current, quick=list(quick_fields(opts)), preset=getattr(opts,'forge_preset',None), checkpoints=checkpoints, modules=modules,
                     dtypes=dtypes, presets={k:model(getattr(opts,'forge_preset_models',{}).get(k,{})) for k in presets},
                     extensions=[panel for _,panel in extension_panels(runner)], styles=styles)
     finally:
@@ -504,7 +622,7 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
             if self.sampler.config.name != c['sampler_name']:
                 raise ValueError('Forge substituted a different sampler')
             native = self.sampler.func
-            initial = self.rng.next()
+            initial = initial_lumex(self,self.rng.next(),route,parent)
             sd.forge_objects = sd.forge_objects_after_applying_lora.shallow_copy()
             apply_token_merging(sd, self.get_token_merging_ratio())
 
@@ -516,6 +634,21 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
                 source=torch.nn.functional.interpolate(base['x'].to(initial),size=initial.shape[-2:],**latent_upscale_options(shared,route['upscaler']))
             elif base or (route and route['image']):
                 source=source_latent(route,c,sd,initial,processing,shared)
+            gate=None
+            if getattr(self,'timeline_control',None):
+                original_control=getattr(sd.forge_objects.unet,'controlnet_linked_list',None)
+                script,values=self.timeline_control
+                if not script.current_params or script.current_params[0].model is None:
+                    raise ValueError('ControlNet preprocessing or model loading failed. Check the Forge console.')
+                script.process_before_every_sampling(self,*values,x=initial if source is None else source,
+                    noise=initial,c=conditioning,uc=unconditional_conditioning)
+                if route['control'].get('exact'):
+                    gate=getattr(sd.forge_objects.unet,'controlnet_linked_list',None)
+                    if gate is original_control or not hasattr(gate,'timestep_range'):
+                        raise ValueError('This adapter needs native percentage timing. Disable exact steps in ControlNet.')
+                    window=control_window(route['control'],c['steps'])
+                if getattr(self,'modified_noise',None) is not None:
+                    initial,self.modified_noise=self.modified_noise,None
             @torch.no_grad()
             def segment(model, x, sigmas, extra_args=None, callback=None, disable=None, eta=1., s_noise=1.):
                 schedule = sigmas.detach().cpu().clone()
@@ -576,6 +709,7 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
                     def report(d):callback(dict(d,i=d['i']+offset))
                     def advance(i):progress(offset+i)
                     def step(m,*args,**kwargs):
+                        if gate is not None:gate_control(gate,window,points[step.count])
                         m.step=offset+step.count
                         step.count+=1
                         return native(m,*args,**kwargs)
@@ -601,6 +735,7 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
                 return self.sampler.sample(self, initial, conditioning, unconditional_conditioning,
                                            image_conditioning=self.txt2img_image_conditioning(initial))
             finally:
+                if gate is not None:gate.timestep_range=None
                 self.sampler.func = native
 
     with (nullcontext() if forge_job else queue_lock):
@@ -609,8 +744,8 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
             with closing(Request(sd_model=shared.sd_model, **c, batch_size=1, n_iter=1,
                                  do_not_save_samples=True, do_not_save_grid=True, enable_hr=False)) as p:
                 p.is_api = True
-                if route and route.get('panels'):
-                    attach_panels(p, route['panels'])
+                if route and (route.get('panels') or route.get('control')):
+                    attach_panels(p,route.get('panels') or dict(scripts={}),route.get('control'))
                 p.outpath_samples = shared.opts.outdir_txt2img_samples
                 p.outpath_grids = shared.opts.outdir_txt2img_grids
                 import time
@@ -695,12 +830,14 @@ class Sessions:
                 self.pause.set()
                 self.job['state']='pausing'
                 return self.job.copy()
+            if action=='controlPreview':return control_preview(d.get('key'))
             if self.job['state'] in ('running','pausing'):
                 raise ValueError('Another segment is running')
             if self.decode_job['state']=='running':
                 if action=='decode' and d.get('id')==self.decode_job['id']:
                     return self.decode_job.copy()
                 raise ValueError('A latent decode is running')
+            if action=='controlImage':return control_image(d.get('data'))
             if action=='panels':
                 return forge_panels(d)
             if action=='decode':

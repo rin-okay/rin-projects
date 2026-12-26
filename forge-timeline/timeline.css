@@ -636,3 +636,6 @@ html{scrollbar-color:#5d3b62 var(--bg-soft)}
 #panelMessage:empty,.hide-collapsed-run .generation-dock #collapsedRunBtn,#settingsView [hidden],#promptDeck [hidden]{display:none!important}
 #performanceLog{white-space:pre-wrap}
 #forgeQuick{display:contents}
+.cn-range{display:flex;align-items:center;gap:6px;padding:6px 4px}
+.cn-range button{font-size:12px;color:var(--accent);border-color:var(--focus)}
+.cn-range div{flex:1;height:5px;border-radius:4px;background:linear-gradient(to right,var(--line) var(--a),var(--accent) var(--a) var(--b),var(--line) var(--b))}

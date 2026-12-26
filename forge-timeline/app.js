@@ -40,18 +40,34 @@ function extensionNodes(si,st,old,used){
 function locateTag(source,n){
  return plugins.has(n.type)?extensionTags(source).find(t=>t.start===n.tagStart&&t.text===n.tag):locateTag(source,n)
 }
-async function executeExtension(e){
- const plugin=plugins.get(e.type),states=config._nodeStates??={}
- const state=copyState(states[e.type]||{})
- const effects=await plugin.run({state,value:e.node.value,step:e.global,position:e.p,pass:e.stage,sigma:config._live?.sigma??e.from})||{}
- if(effects.reseed!=null){
-  if(!Number.isInteger(effects.reseed)||effects.reseed<0||effects.reseed>4294967295)throw Error('Invalid noise seed')
-  config._noiseSeed=config._reseed=effects.reseed
+async function planEffects(e,ctx,currentSigma){
+ if(!plugins.has(e.type))return {}
+ const state=copyState(ctx.config._nodeStates?.[e.type]||{})
+ const effects=await plugins.get(e.type).run({state,value:e.node.value,step:e.global,position:e.p,pass:e.stage,sigma:currentSigma??e.from})||{}
+ if(effects.reseed!=null&&(!Number.isInteger(effects.reseed)||effects.reseed<0||effects.reseed>4294967295))throw Error('Invalid noise seed')
+ return {...effects,state}
+}
+function applyEffects(e,ctx,effects){
+ const c=ctx.config
+ if(plugins.has(e.type)){
+  ;(c._nodeStates??={})[e.type]=copyState(effects.state)
+  if(effects.reseed!=null)c._noiseSeed=c._reseed=effects.reseed
+  if(effects.cfg!=null)ctx.cfg=clamp(Number(effects.cfg),0,30)
  }
- if(effects.cfg!=null)liveCfg=clamp(Number(effects.cfg),0,30)
- if(effects.preview)await paintLive()
- if(effects.pause)pauseRequested=true
- states[e.type]=copyState(state)
+ if(e.type==='prompt')delete ctx.overrides[e.node.pkg]
+ if(e.type==='change'){
+  if(e.node.setting==='cfg')ctx.cfg=e.node.value
+  else ctx.overrides[e.node.package]=e.node.value==='on'
+ }
+ if(e.type==='noise'&&e.target<e.p){
+  const explicit=e.node.noiseSeed!=null&&e.node.noiseSeed!==''&&e.node.noiseSeed!=='auto'
+  c._reset={target:e.target,beforeSeed:c._reseed,seed:injectionSeed(e,c),mode:explicit&&e.node.mode==='shared'?'exact':e.node.mode}
+  delete c._reseed
+ }
+ if(e.type==='hires'){
+  delete c._nodeStates;delete c._reseed;delete c._noiseSeed
+  ctx.cfg=stages[e.stage].cfg;ctx.overrides={}
+ }
 }
 function clearPassNodes(){
  delete config._nodeStates;delete config._reseed;delete config._noiseSeed
@@ -61,6 +77,8 @@ const $=s=>document.querySelector(s), uid=()=>Math.random().toString(36).slice(2
 const blankMetadata='Steps: 30, Sampler: Euler a, Schedule type: Automatic, CFG scale: 6, Seed: -1, Size: 864x488';
 let config, stages, packages, raw=blankMetadata, imported={}, plan=[], rows=[], total=0, cursor=0, running=false, paused=false, timer=null, pauseRequested=false, doneEvents=new Set(), overrides={}, liveCfg=null, lastPreview=null, activeStep=0, activeStage=0;
 let gallery=[], gallerySelected=null;
+try{gallery=JSON.parse(localStorage.getItem('timeline-gallery-v1')||'[]').filter(g=>g.spec?.record&&g.src).slice(0,96)}catch{gallery=[]}
+function storeGallery(){try{localStorage.setItem('timeline-gallery-v1',JSON.stringify(gallery))}catch{}}
 let dockMode='shortcuts';try{let savedMode=localStorage.getItem('forge-dock-mode');if(['shortcuts','checkpoints','tabs'].includes(savedMode))dockMode=savedMode}catch{};let dockMenuAnchor=null;
 let checkpoints=[], branches=[], branchName='Original', branchID=uid(), latentKey=0, lastNoiseSeed=null, previewSpec=null, workspaceTabs=[], saveTimer=null, workspaceReady=false;
 const CP_STORAGE='forge-timeline-checkpoints-v1';
@@ -187,7 +205,7 @@ function restoreSnapshot(entry,isBranch=false,fromStrip=false){
 function renderSaves(){let c=$('#checkpointList'),b=$('#branchList'),own=tabCheckpoints();if(!c||!b)return;$('#branchName').textContent=branchName;$('#cpCount').textContent=own.length+' saved · '+branches.length+' archived';const row=(item,kind)=>{let q=item.state;return '<div class="checkpointrow"><div class="cptext">'+esc(item.name)+'<small>Step '+q.activeStep+'/'+q.total+' · p'+Math.round(q.position)+' · σ '+Number(q.sigma).toFixed(2)+' · '+q.width+'×'+q.height+'</small></div><button data-restore="'+kind+':'+item.id+'" '+(running?'disabled':'')+'>'+(kind==='cp'?'Restore':'Open branch')+'</button>'+(kind==='branch'?'<button class="ghost cpdelete" data-cp-delete="'+kind+':'+item.id+'" aria-label="Remove '+esc(item.name)+'" '+(running?'disabled':'')+'>×</button>':'')+'</div>'};c.innerHTML=own.length?own.map(x=>row(x,'cp')).join(''):'<p class="cpempty">No checkpoints yet. Save while paused or add a checkpoint node.</p>';$('#lastCheckpointBtn').disabled=running||!own.length;$('#lastCheckpointBtn').title=own.length?'Restore '+own[0].name+' (step '+own[0].state.activeStep+') in this tab.':'No saved checkpoints in this tab.';b.innerHTML=branches.length?'<div class="branchbar">Closed tabs / previous branch states</div>'+branches.map(x=>row(x,'branch')).join(''):'';
  c.parentElement.querySelectorAll('[data-restore]').forEach(el=>el.onclick=()=>{let [kind,id]=el.dataset.restore.split(':'),item=(kind==='cp'?own:branches).find(x=>x.id===id);if(item)restoreSnapshot(item,kind==='branch')});c.parentElement.querySelectorAll('[data-cp-delete]').forEach(el=>el.onclick=()=>{let [kind,id]=el.dataset.cpDelete.split(':');if(kind==='cp'){deleteCheckpointDialog(id);return}let item=branches.find(x=>x.id===id);if(!item)return;dialog('<div class="sectionhead"><h2>Delete archived tab?</h2><button id="cancel">Cancel</button></div><p>'+esc(item.name)+'</p><p class="muted">This permanently removes the archived state.</p><div class="actions"><button id="confirmArchiveDelete" class="danger">Delete archive</button></div>',{confirmation:true});$('#confirmArchiveDelete').onclick=()=>{$('#dialog').close();branches=branches.filter(x=>x.id!==id);persistSaves();renderSaves()}});renderDockCheckpoints();updateDockControls()}
 function checkpointDialog(){if(running)return;dialog('<div class="sectionhead"><h2>Save checkpoint</h2><button id="cancel" class="ghost">Close</button></div><label class="label">Name</label><input id="cpTitle" value="Checkpoint '+activeStep+'"><p class="info">Stores the current latent state, sigma, prompt packages, noise seed and timeline. Restoring returns this tab to the saved state. Duplicate the tab first to preserve an alternate future.</p><div class="actions"><button id="save" class="primary">Save checkpoint</button></div>');$('#save').onclick=()=>{saveCheckpoint($('#cpTitle').value.trim());$('#dialog').close();$('.checkpoints').open=true}}
-function injectionSeed(e){let value=e.node?.noiseSeed;if(value!==undefined&&value!==''&&value!=='auto')return Number(value)>>>0;return ((config._noiseSeed??(Number(config.seed)||123))^Math.imul(e.global+1,2654435761)^Math.imul(e.stage+1,1013904223))>>>0}
+function injectionSeed(e,source=config){let value=e.node?.noiseSeed;if(value!==undefined&&value!==''&&value!=='auto')return Number(value)>>>0;return ((source._noiseSeed??(Number(source.seed)||123))^Math.imul(e.global+1,2654435761)^Math.imul(e.stage+1,1013904223))>>>0}
 function applyInjection(e){if(e.to<=e.from)return;lastNoiseSeed=injectionSeed(e);latentKey=(Math.imul(latentKey^lastNoiseSeed,1664525)+1013904223)>>>0}
 
 function splitTop(s,sep){let a=[],start=0,stack=[],quote=false;for(let i=0;i<s.length;i++){let c=s[i];if(c==='\\'){i++;continue}if(c===sep&&!stack.length){a.push(s.slice(start,i));start=i+1;continue}if('[('.includes(c))stack.push(c);else if(c===']'&&stack.at(-1)==='['||c===')'&&stack.at(-1)==='(')stack.pop()}a.push(s.slice(start));return a}
@@ -954,8 +972,14 @@ function configUI(){
  $('#configFields').insertAdjacentHTML('beforeend','<div class="wide info">SDXL · Euler / Euler a · select the model in Forge · Imported RNG: '+esc(config.rng)+' · '+(imported.Version?'Version '+esc(imported.Version):'')+' '+(stages[1]?.reported?'· Hires reset count in metadata: '+stages[1].reported:'')+'</div>');
  document.querySelectorAll('[data-config]').forEach(el=>{if(el.dataset.config==='model'){el.disabled=true;el.value=config._live?config.model:'Current Forge model'}bindSliderReadout(el);el.onchange=()=>{let k=el.dataset.config;config[k]=el.type==='range'?number(el.value,config[k]):el.value;if(k==='steps'){let st=stages[0],old=st.steps;st.steps=clamp(Math.round(config.steps),1,300);st.nodes.forEach(n=>{if(n.clock==='scheduler')n.at=n.type==='render'&&n.at===old?st.steps:clamp(n.at,0,st.steps)})}if(k==='cfg')stages[0].cfg=config.cfg;if(k==='steps')syncTagNodes();draw()}})
 }
-function stateAt(){return plan.slice(0,cursor).at(-1)||{stage:0,global:0,local:0,to:stages[0].img2img?0:sigma(stages[0],0),width:config.width,height:config.height}}
-function uiState(){syncImg2imgLocks();syncViewerLocks();let e=stateAt();$('#stepMetric').textContent=activeStep+' / '+total;$('#sigmaMetric').textContent=(running?e.to:(config._live?.sigma??e.to)).toFixed(2);$('#cfgMetric').textContent=liveCfg??cfgEvents(stages[activeStage],plan.filter(x=>x.type==='step'&&x.stage===activeStage).length)[0]?.value??stages[activeStage].cfg;$('#progressBar').style.width=(total?activeStep/total*100:0)+'%';let finished=cursor>=plan.length&&plan.length;$('#stateTitle').textContent=pauseRequested?'Pausing':running?'Generating':paused?'Paused':finished?'Complete':'Ready';for(let b of [$('#runBtn'),$('#collapsedRunBtn')]){b.textContent=pauseRequested?'Pausing…':running?'Pause':paused?'Resume':finished?'Run again':'Start';b.disabled=pauseRequested||decodingNow;b.classList.toggle('is-running',running);b.classList.toggle('is-pending',pauseRequested);b.title=running?'Pause after the current step completes.':paused?'Resume from the current step.':'Start the generation.';}$('#lastCheckpointBtn').disabled=running||!tabCheckpoints().length;$('#addBtn').disabled=running||!!finished;$('#hiresEnabled').disabled=!canEditHires();$('#hiresFields').querySelectorAll('input').forEach(el=>el.disabled=!canEditHires());$('#renderBtn').disabled=running||decodingNow||!config._live;$('#previewBtn').disabled=running||decodingNow;$('#resetBtn').disabled=running||decodingNow;$('#importBtn').disabled=running;$('#checkpointBtn').disabled=running||!config._live;updateActiveTabLabel();updateDockControls();scheduleWorkspaceSave()}
+function stateAt(){
+ const next=plan[cursor]
+ if(running&&next?.type==='step'&&activeStep>=next.global){
+  const current=plan[cursor+activeStep-next.global]
+  if(current?.type==='step'&&current.global===activeStep)return current
+ }
+ return plan[cursor-1]||{stage:0,global:0,local:0,to:stages[0].img2img?0:sigma(stages[0],0),width:config.width,height:config.height}}
+function uiState(){syncImg2imgLocks();syncViewerLocks();let e=stateAt();$('#stepMetric').textContent=activeStep+' / '+total;$('#sigmaMetric').textContent=(running?e.to:(config._live?.sigma??e.to)).toFixed(2);$('#cfgMetric').textContent=liveCfg??cfgEvents(stages[activeStage],plan.filter(x=>x.type==='step'&&x.stage===activeStage).length)[0]?.value??stages[activeStage].cfg;$('#progressBar').style.width=(total?activeStep/total*100:0)+'%';let finished=cursor>=plan.length&&plan.length;$('#stateTitle').textContent=pauseRequested?'Pausing':running?'Generating':paused?'Paused':finished?'Complete':'Ready';for(let b of [$('#runBtn'),$('#collapsedRunBtn')]){b.textContent=remoteSubmitting?'Sending…':pauseRequested?'Pausing…':running?'Pause':paused?'Resume':finished?'Run again':'Start';b.disabled=remoteSubmitting||pauseRequested||decodingNow;b.classList.toggle('is-running',running);b.classList.toggle('is-pending',pauseRequested);b.title=running?'Pause after the current step completes.':paused?'Resume from the current step.':'Start the generation.';}$('#lastCheckpointBtn').disabled=running||!tabCheckpoints().length;$('#addBtn').disabled=running||!!finished;$('#hiresEnabled').disabled=!canEditHires();$('#hiresFields').querySelectorAll('input').forEach(el=>el.disabled=!canEditHires());$('#renderBtn').disabled=running||decodingNow||!config._live;$('#previewBtn').disabled=running||decodingNow;$('#resetBtn').disabled=running||decodingNow;$('#importBtn').disabled=running;$('#checkpointBtn').disabled=running||!config._live;updateActiveTabLabel();updateDockControls();scheduleWorkspaceSave()}
 function draw(){compile();renderTimeline();renderPackages();configUI();uiState();renderSaves();if(workspaceReady){syncActiveTab();renderWorkspaceTabs();scheduleWorkspaceSave()}}
 let sourcePreviewCache=new Map(),paintRevision=0,paintedPreviewBranch=null,paintedPreviewSpec=null;
 function previewMatchesSnapshot(snap){return !!snap.config._live&&paintedPreviewSpec?.record===snap.config._live.id&&paintedPreviewBranch===snap.branchID}
@@ -968,7 +992,7 @@ function thumbnailFromCanvas(c){
 }
 function checkpointThumbnail(snap){return previewMatchesSnapshot(snap)?thumbnailFromCanvas($('#canvas')):null}
 // A segment ends at the next timeline event. Forge owns the latent and RNG.
-let activeJob=null, liveLock=false, lastDigest='', liveOwner=null
+let liveLock=false, lastDigest=''
 function failLive(error){
  let b=$('#liveMessage');b.hidden=false;b.textContent=String(error.message||error)+' ×'
 }
@@ -979,7 +1003,7 @@ async function apiLive(data){
  if(!data&&v.protocol!==2)throw Error('Stop Timeline, restart Forge, then start Timeline to load the new bridge.')
  return v
 }
-function resolveText(key,st,local){
+function resolveText(key,st,local,flags=overrides){
  const text=maskPromptComments(masterText(key))
  function parse(s,offset){
   let out=''
@@ -996,7 +1020,7 @@ function resolveText(key,st,local){
     const p=packages.find(p=>p.key===key&&p.start===offset+i)
     const on=local>=promptBoundary(t,st)
     let body=t.mode==='window'?(on&&local<promptBoundary({when:t.until,whenToken:t.untilToken},st)?t.body:''):on?t.after:t.before
-    if(p&&p.id in overrides)body=overrides[p.id]?t.body:''
+    if(p&&p.id in flags)body=flags[p.id]?t.body:''
     if(body)out+=parse(body,offset+i+full.indexOf(body,1))
    }
    i=end
@@ -1005,10 +1029,10 @@ function resolveText(key,st,local){
  }
  return removeExtensionTags(parse(text,0)).replace(/<(?:hrreset|reset|rewind|cfg|hrcfg):[^>]*>/gi,'').replace(/<lora:[^<>]+:0(?:\.0+)?>/gi,'').trim()
 }
-function settingsAt(e){
+function settingsAt(e,ctx={overrides,cfg:liveCfg}){
  const si=e.stage,st=stages[si],key=si?'hr':''
- return {prompt:resolveText(key+'positive',st,e.local-1)||' ',negative_prompt:resolveText(key+'negative',st,e.local-1),
- steps:st.steps,width:e.width,height:e.height,seed:Number(config.seed),sampler_name:config.sampler.trim(),scheduler:config.scheduler.trim(),cfg_scale:Number(liveCfg??st.cfg)}
+ return {prompt:resolveText(key+'positive',st,e.local-1,ctx.overrides)||' ',negative_prompt:resolveText(key+'negative',st,e.local-1,ctx.overrides),
+ steps:st.steps,width:e.width,height:e.height,seed:Number(config.seed),sampler_name:config.sampler.trim(),scheduler:config.scheduler.trim(),cfg_scale:Number(ctx.cfg??st.cfg)}
 }
 async function imageBytes(src){
  if(!src)throw Error('Choose an img2img source image first.')
@@ -1082,7 +1106,7 @@ async function paintLive(render=false,saved=null,record=false,decoded=false){
  lastPreview=spec.step;gallerySelected=null
  if(record&&id){
   const item={id:uid(),src,spec:copyState(spec),branch:branchName}
-  gallery.unshift(item);gallery=gallery.slice(0,96);gallerySelected=item.id
+  gallery.unshift(item);gallery=gallery.slice(0,96);gallerySelected=item.id;storeGallery()
   addToBrowser(id,stages[0].img2img?'img2img':'txt2img',decoded)
  }
  renderGallery();scheduleWorkspaceSave()
@@ -1102,126 +1126,203 @@ function resetRun(){if(config)$('#liveMessage').hidden=true;
  clearInterval(timer);pauseRequested=false;running=false;paused=false;cursor=0;activeStep=0;activeStage=0;doneEvents=new Set();overrides={};liveCfg=null;latentKey=0;lastNoiseSeed=null;previewSpec=null;paintedPreviewBranch=null;paintedPreviewSpec=null
  clearPassNodes();delete config._live;delete config._reset;delete config._baseImage;delete config._pending
 }
-function referenced(id){
- return checkpoints.some(c=>c.state.config._live?.id===id)||branches.some(c=>c.state.config._live?.id===id)||
- workspaceTabs.some(t=>t.id!==branchID&&t.state.config._live?.id===id)||gallery.some(g=>g.spec.record===id)||viewerSamples.some(x=>x.file===id)||config._baseImage===id
+const RUN_KEY='forge-timeline-active-v1'
+let remoteId=null,remoteOffset=0,remoteReady=false,watchVersion=0,watchTimer=null,remoteSubmitting=false,firstSync=true
+function rememberRun(id){
+ try{if(id)localStorage.setItem(RUN_KEY,id);else if(localStorage.getItem(RUN_KEY)===remoteId)localStorage.removeItem(RUN_KEY)}catch{}
+}
+async function workflowRequest(data){
+ const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),data.action==='start'?60000:12000)
+ try{
+  const r=await fetch('/workflow',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal:controller.signal,cache:'no-store'})
+  const result=await r.json()
+  if(!r.ok)throw Object.assign(Error(result.detail||'Timeline request failed'),{rejected:true})
+  return result
+ }finally{clearTimeout(timeout)}
 }
 async function pauseLive(){
  pauseRequested=true;uiState()
- if(activeJob)try{await apiLive({action:'pause',id:activeJob})}catch(e){if(!/ended/.test(e.message))failLive(e)}
+ if(remoteId&&!remoteSubmitting){
+  try{await workflowRequest({action:'pause',id:remoteId});reconnectTimeline()}
+  catch(e){pauseRequested=false;uiState();failLive(e)}
+ }
 }
-async function segmentLive(){
- const first=plan[cursor],st=stages[first.stage],old=config._live
- const c=settingsAt(first),reset=config._reset
- const start=cursor,base=first.global-1,local=first.local-1
- const points=[reset?.target??old?.position??0]
- let next=start
- while(next<plan.length&&plan[next].type==='step'&&points.length<=300){
-  const e=plan[next]
-  if(next>start&&(/\[[^\]]*\|/.test(masterText(first.stage?'hrpositive':'positive')+masterText(first.stage?'hrnegative':'negative'))))break
-  points.push(e.p);next++
- }
- const route={points,reseed:reset?reset.beforeSeed:config._reseed,afterSeed:reset?config._reseed:undefined,strength:st.strength,reset:!!reset,mode:reset?.mode,seed:reset?.seed??c.seed,resize:config.img2imgResize}
- if(!old&&(first.stage||st.img2img)){
-  if(first.stage)route.sourceId=config._baseImage||null
-  else route.image=await imageBytes(config.img2imgImage?.data)
-  if(first.stage)route.upscaler=st.upscaler||'Latent'
- }
- const pending=config._pending
- const job=pending||await apiLive({action:'run',config:c,parent:old?.id||null,route})
- activeJob=job.id;config._pending={id:job.id};persistSaves()
- if(pauseRequested)await pauseLive()
- let rec
- for(;;){
-  const state=await apiLive(),j=state.job
-  rec=state.records.find(r=>r.id===job.id)
-  if(rec)break
-  if(j.id!==job.id||j.state==='error'){
-   delete config._pending
-   throw Error(j.error||'Generation no longer available. Reset this tab.')
+// Compile pure node effects once. The PC only accepts a declarative job list.
+async function buildWorkflow(){
+ const ops=[],base=takeSnapshot(),ctx={config:copyState(config),overrides:{...overrides},cfg:liveCfg}
+ let position=config._live?.position??0,hasParent=!!config._live
+ const resumed=paused&&plan[cursor]?.type==='hires'?cursor:-1
+ for(let i=cursor;i<plan.length;){
+  const e=plan[i],st=stages[e.stage],c=ctx.config
+  if(e.type==='hires'&&uiSettings.pauseBeforeHires&&i!==resumed){
+   if(ops.length)ops.at(-1).pause=true
+   break
   }
-  activeStep=base+Math.max(0,j.step-local);refreshProgress();uiState()
-  await new Promise(ok=>setTimeout(ok,300))
+  if(e.type!=='step'){
+   const effects=await planEffects(e,ctx,i===cursor?config._live?.sigma:null)
+   const preview=previewBeforeEnabled(e)||effects.preview||['checkpoint','preview','render'].includes(e.type)
+   const pause=e.type==='pause'||!!effects.pause
+   ops.push({type:'event',effects,preview,pause,pin:['checkpoint','render','hires'].includes(e.type),hires:e.type==='hires',render:e.type==='render'})
+   applyEffects(e,ctx,effects)
+   if(e.type==='hires'){position=0;hasParent=false}
+   i++
+   if(pause)break
+   continue
+  }
+  const reset=c._reset,points=[reset?.target??position],start=i
+  const alternating=/\[[^\]]*\|/.test(masterText(e.stage?'hrpositive':'positive')+masterText(e.stage?'hrnegative':'negative'))
+  while(i<plan.length&&plan[i].type==='step'&&points.length<=300&&(!alternating||i===start))points.push(plan[i++].p)
+  const route={points,reseed:reset?reset.beforeSeed:c._reseed,afterSeed:reset?c._reseed:undefined,strength:st.strength,reset:!!reset,mode:reset?.mode,seed:reset?.seed??Number(c.seed),resize:c.img2imgResize}
+  if(!hasParent&&(e.stage||st.img2img)){
+   if(!e.stage)route.image=await imageBytes(c.img2imgImage?.data)
+   route.upscaler=st.upscaler||'Latent'
+  }
+  ops.push({type:'segment',config:settingsAt(e,ctx),route,hires:!hasParent&&!!e.stage,local:e.local-1,global:e.global-1})
+  hasParent=true;position=points.at(-1);delete c._reset;delete c._reseed
  }
- activeJob=null;delete config._pending
- const count=rec.step-local
- if(count<1||count>=points.length)throw Error('Unexpected Forge step count. Reset this tab.')
- cursor=start+count;activeStep=base+count;activeStage=first.stage
- config._live={id:rec.id,sigma:rec.sigma,position:rec.position,width:c.width,height:c.height,digest:rec.digest,format:imageFormat(rec.format)}
+ return {base,ops}
+}
+function applyRecord(rec,count){
+ const e=plan[cursor],st=stages[e.stage]
+ cursor+=count;activeStep=e.global-1+count;activeStage=e.stage
+ config._live={id:rec.id,sigma:rec.sigma,position:rec.position,width:rec.width,height:rec.height,digest:rec.digest,format:imageFormat(rec.format)}
  config.model=rec.model;delete config._reseed;delete config._reset
- st.grid=rec.grid;st.gridKey=gridKey(st)
- latentKey=rec.id
+ st.grid=rec.grid;st.gridKey=gridKey(st);latentKey=rec.id
  if(rec.sigma===0){
   if(lastDigest)$('#compareLive').textContent=lastDigest===rec.digest?'Last two passes match':'Last two passes differ'
-  lastDigest=rec.digest
-  $('#digestLive').textContent=rec.digest
+  lastDigest=rec.digest;$('#digestLive').textContent=rec.digest
  }
- persistSaves()
- if(old&&!referenced(old.id))await apiLive({action:'delete',id:old.id}).catch(()=>{})
 }
-async function liveEvent(e){
- if(previewBeforeEnabled(e)&&config._live)await paintLive()
- if(plugins.has(e.type))await executeExtension(e)
- if(e.type==='checkpoint'&&config._live)await paintLive()
+function captureRemote(render=false,decoded=false){
+ const rec=config._live
+ if(!rec)return
+ const id=rec.id,fmt=imageFormat(decoded?rec.decoded_format:rec.format)
+ previewSpec={step:activeStep,sigma:rec.sigma,width:rec.width,height:rec.height,seed:config.seed,latentKey,lastNoiseSeed,record:id,render,decoded,format:fmt,metadata:currentMetadata(),folder:stages[0].img2img?'img2img':'txt2img',branch:branchName}
+ if(render&&!gallery.some(x=>x.spec.record===id&&!!x.spec.decoded===decoded)){
+  gallery.unshift({id:uid(),src:imagePath(id,decoded,fmt),spec:copyState(previewSpec),branch:branchName})
+  gallery=gallery.slice(0,96);storeGallery();addToBrowser(id,previewSpec.folder,decoded)
+ }
+}
+function applyRemoteEvent(entry){
+ const e=plan[cursor],effects=entry.event
+ if(previewBeforeEnabled(e)||effects.preview)captureRemote()
  cursor++;activeStep=e.global;activeStage=e.stage
  if(e.node)doneEvents.add(e.node.id)
- if(e.type==='prompt')delete overrides[e.node.pkg]
- if(e.type==='change'){
-  if(e.node.setting==='cfg')liveCfg=e.node.value
-  else overrides[e.node.package]=e.node.value==='on'
+ if(e.type==='noise'&&e.target<e.p)applyInjection(e)
+ if(e.type==='hires'){config._baseImage=config._live?.id;delete config._live}
+ const ctx={config,overrides,cfg:liveCfg}
+ applyEffects(e,ctx,effects);overrides=ctx.overrides;liveCfg=ctx.cfg
+ if(e.type==='preview'||e.type==='checkpoint')captureRemote()
+ if(e.type==='checkpoint'&&config._live){
+  const id=remoteId+'-'+cursor
+  if(!checkpoints.some(cp=>cp.id===id)){
+   const cp={id,ownerTabId:branchID,name:e.node.name||'Checkpoint '+activeStep,nodeId:e.node.id,created:Date.now(),state:takeSnapshot()}
+   checkpoints.unshift(cp);generateCheckpointThumbnail(cp)
+  }
  }
- if(e.type==='noise'&&e.target<e.p){
-  applyInjection(e)
-  const explicit=e.node.noiseSeed!=null&&e.node.noiseSeed!==''&&e.node.noiseSeed!=='auto'
-  config._reset={target:e.target,beforeSeed:config._reseed,seed:injectionSeed(e),mode:explicit&&e.node.mode==='shared'?'exact':e.node.mode}
-  delete config._reseed
+ if(e.type==='render'&&config._live){
+  if(entry.decoded)config._live.decoded_format=entry.decoded
+  captureRemote(true,!!entry.decoded)
  }
- if(e.type==='hires'){
-  clearPassNodes();config._baseImage=config._live?.id;delete config._live;liveCfg=stages[e.stage].cfg;overrides={}
+}
+function endRemote(){
+ ++watchVersion;clearTimeout(watchTimer);rememberRun(null)
+ remoteId=null;remoteReady=false;remoteSubmitting=false;remoteOffset=0
+ liveLock=running=pauseRequested=false;paused=cursor<plan.length&&(cursor>0||!!config._live)
+ draw();renderSaves();persistSaves()
+}
+async function syncRemote(){
+ if(remoteSubmitting||document.visibilityState==='hidden')return
+ clearTimeout(watchTimer)
+ const token=++watchVersion
+ let result
+ try{
+  result=await workflowRequest({action:'sync',id:remoteId,since:remoteOffset,restore:!remoteReady,fresh:firstSync&&!savedTabId})
+ }catch(e){
+  if(token!==watchVersion)return
+  if(remoteId||firstSync){
+   watchTimer=setTimeout(syncRemote,1800)
+   failLive(Error('Reconnecting to Timeline…'))
+  }
+  return
  }
- if(e.type==='checkpoint'&&config._live)saveCheckpoint(e.node.name,e.node.id)
- if(e.type==='preview')await paintLive()
- if(e.type==='render'){
-  if(config._live?.sigma===0)await paintLive(true,null,true)
-  else if(config._live)await decodeLive()
+ if(token!==watchVersion)return
+ const fresh=firstSync&&!savedTabId
+ firstSync=false
+ if(result.status==='missing'){
+  if($('#liveMessage').textContent==='Reconnecting to Timeline… ×')$('#liveMessage').hidden=true
+  if(remoteId){
+   activeStep=plan[cursor-1]?.global||0;endRemote()
+   failLive(Error('The PC has no matching run. Check Forge memory before restarting.'))
+   watchTimer=setTimeout(syncRemote,500)
+  }
+  return
  }
- if(e.type==='pause')pauseRequested=true
+ if(!remoteId&&result.status!=='running'&&!fresh)return
+ if(!remoteReady){
+  const b=result.base
+  if(!b)return
+  remoteId=result.id;rememberRun(remoteId)
+  liveLock=false;loadTabState({id:b.branchID,name:b.branchName,state:b})
+  liveLock=running=true;paused=false;remoteReady=true
+  renderTimeline();renderPackages();configUI();renderSaves()
+ }
+ $('#liveMessage').hidden=true
+ const before=previewSpec
+ try{
+  for(const entry of result.log){
+   if(entry.record)applyRecord(entry.record,entry.count)
+   else applyRemoteEvent(entry)
+   remoteOffset++
+  }
+  activeStep=result.step;pauseRequested=result.stop
+  if(result.status!=='running'){
+   if(config._live&&!(previewSpec?.decoded&&previewSpec.record===config._live.id))captureRemote(cursor>=plan.length)
+   endRemote()
+   if(result.error)failLive(Error(result.error))
+  }else{
+   if(result.log.length){renderTimeline();renderSaves();persistSaves()}
+   refreshProgress();uiState()
+   watchTimer=setTimeout(syncRemote,350)
+  }
+  if(previewSpec&&(before!==previewSpec||!running))await repaint(previewSpec.render,previewSpec)
+ }catch(e){
+  if(remoteId){remoteReady=false;remoteOffset=0;watchTimer=setTimeout(syncRemote,2000)}
+  failLive(e)
+ }
 }
 async function run(){
  if(running)return pauseLive()
  if(liveLock)return
+ ++watchVersion;clearTimeout(watchTimer)
  $('#liveMessage').hidden=true
  if(cursor>=plan.length)resetRun()
  if(stages[0].img2img&&!config.img2imgImage&&!config._live&&activeStage===0)return failLive(Error('Choose an img2img source image first.'))
  if(String(config.seed).trim()==='-1'||!String(config.seed).trim())config.seed=String(crypto.getRandomValues(new Uint32Array(1))[0])
- compile()
- // Resuming an already paused pass boundary permits that transition exactly once.
- const resumedHires=paused&&plan[cursor]?.type==='hires'?plan[cursor].id:null
- liveLock=running=true;paused=pauseRequested=false
+ compile();liveLock=running=remoteSubmitting=true;pauseRequested=false
  renderTimeline();renderPackages();configUI();uiState();renderSaves()
  try{
-  const state=await apiLive()
   for(const key of ['positive','hrpositive']){
    const remaining=removeExtensionTags(maskPromptComments(masterText(key)))
    if(/<hrseed:|<seed:/i.test(remaining))throw Error('Use <seed:123:0.5> or <hrseed:123:10> with a seed from 0 to 4294967295.')
   }
-  if(!state.seed_nodes&&plan.some(e=>plugins.has(e.type)))throw Error('Restart Forge to load scheduled noise seeds.')
-  if(config._live&&!state.records.some(r=>r.id===config._live.id))throw Error('Checkpoint expired when Forge restarted. Reset this tab to start again.')
-  while(cursor<plan.length&&!pauseRequested){
-   const e=plan[cursor]
-   if(uiSettings.pauseBeforeHires&&e.type==='hires'&&e.id!==resumedHires){pauseRequested=true;break}
-   if(e.type==='step')await segmentLive()
-   else await liveEvent(e)
-   refreshProgress();uiState()
-  }
-  if(config._live&&!(previewSpec?.decoded&&previewSpec.record===config._live.id))await paintLive(cursor===plan.length,null,cursor===plan.length&&!gallery.some(g=>g.spec.record===config._live.id))
+  const payload=await buildWorkflow()
+  remoteId=uid()+uid()+uid();remoteOffset=0;remoteReady=true;paused=false
+  rememberRun(remoteId);persistSaves()
+  await workflowRequest({action:'start',id:remoteId,...payload})
  }catch(e){
-  activeStep=stateAt().global
-  failLive(e)
- }finally{
-  activeJob=null;liveLock=running=pauseRequested=false;paused=cursor<plan.length&&(cursor>0||!!config._pending)
-  draw();renderSaves();persistSaves()
+  if(!remoteId||e.rejected){endRemote();if(e.rejected)watchTimer=setTimeout(syncRemote,250);failLive(e);return}
+  // Lost acknowledgement: query this exact ID. Never resubmit generation.
  }
+ remoteSubmitting=false;uiState()
+ if(pauseRequested)await pauseLive()
+ await syncRemote()
+}
+function reconnectTimeline(){
+ if(!remoteId&&!remoteSubmitting){
+  try{remoteId=localStorage.getItem(RUN_KEY)}catch{}
+ }
+ if(document.visibilityState!=='hidden'&&!remoteSubmitting&&!decodingNow)syncRemote().catch(failLive)
 }
 function gridKey(st){return [config.scheduler,config.sampler,st.steps].join('/')}
 function recompileFuture(newPromptId=null){
@@ -1836,7 +1937,7 @@ $('#viewerToTxt').onclick=()=>importViewerImage('txt2img');
 $('#viewerToImg').onclick=()=>importViewerImage('img2img');
 let gallerySaveTimer;
 $('#galleryContext3').onclick=()=>pkgDialog();
-$('#galleryContext2').onclick=()=>{gallery=[];gallerySelected=null;renderGallery()};
+$('#galleryContext2').onclick=()=>{gallery=[];gallerySelected=null;storeGallery();renderGallery()};
 $('#gallerySave').onclick=()=>{
  const id=previewSpec?.record||config._live?.id
  if(!id)return failLive(Error('Generate a preview before saving.'))
@@ -1997,8 +2098,15 @@ function reconcileImages(records){
   const id=viewerSamples[i].file
   if(id.length===32&&!ids.has(id))viewerSamples.splice(i,1)
  }
- gallery=gallery.filter(item=>ids.has(item.spec.record))
+ gallery=gallery.filter(item=>ids.has(item.spec.record));storeGallery()
  renderGallery()
  try{localStorage.setItem('timeline-browser-v2',JSON.stringify(viewerSamples.filter(x=>x.file.length===32)))}catch{}
 }
 apiLive().then(s=>{if(!running)reconcileImages(s.records)}).catch(failLive)
+
+try{remoteId=localStorage.getItem(RUN_KEY)}catch{}
+if(remoteId){liveLock=running=true;uiState()}
+window.addEventListener('pageshow',reconnectTimeline)
+window.addEventListener('online',reconnectTimeline)
+document.addEventListener('visibilitychange',reconnectTimeline)
+reconnectTimeline()

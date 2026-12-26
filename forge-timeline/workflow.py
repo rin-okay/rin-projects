@@ -1,0 +1,179 @@
+"""PC-owned Timeline execution. The browser submits data, never executable code."""
+import json
+import re
+import threading
+import time
+from urllib import request, error
+
+
+class Workflow:
+    def __init__(self, bridge):
+        self.bridge = bridge
+        self.lock = threading.RLock()
+        self.current = None
+        self.seen = set()
+
+    def command(self, data):
+        with self.lock:
+            action = data.get('action')
+            run = self.current
+            key = data.get('id')
+            if action == 'start':
+                if not isinstance(key, str) or not re.fullmatch('[a-zA-Z0-9_-]{12,80}',key):
+                    raise ValueError('Invalid run ID')
+                if run and run['id'] == key:
+                    return dict(id=key)
+                if key in self.seen:
+                    raise ValueError('Run already submitted')
+                if run and run['status'] == 'running':
+                    raise ValueError('A Timeline run is already active')
+                ops = data.get('ops')
+                base = data.get('base')
+                if not isinstance(ops,list) or len(ops)>10000 or not isinstance(base,dict):
+                    raise ValueError('Invalid timeline plan')
+                if any(not isinstance(op,dict) or op.get('type') not in ('segment','event') for op in ops):
+                    raise ValueError('Invalid timeline operation')
+                if not isinstance(base.get('config'),dict) or type(base.get('activeStep'))!=int:
+                    raise ValueError('Invalid starting state')
+                self.seen.add(key)
+                self.current = run = dict(id=key, status='running', base=base, log=[],
+                    step=base['activeStep'], stop=False, wake=threading.Event(), error=None)
+                threading.Thread(target=self.execute,args=(run,ops),daemon=True).start()
+                return dict(id=key)
+            if action not in ('pause','sync'):
+                raise ValueError('Unknown timeline command')
+            if not run or (key and key != run['id']):
+                return dict(status='missing')
+            if action=='pause':
+                if key != run['id']:
+                    raise ValueError('Missing run ID')
+                if run['status']=='running':
+                    run['stop']=True
+                    run['wake'].set()
+                return dict(id=key)
+            start = data.get('since',0)
+            if type(start)!=int or not 0<=start<=len(run['log']):
+                raise ValueError('Invalid timeline revision')
+            result = {k:run[k] for k in ('id','status','step','stop','error')}
+            if not key and run['status']!='running' and not data.get('fresh'):
+                return dict(status='missing')
+            result.update(log=run['log'][start:], revision=len(run['log']))
+            if data.get('restore'):
+                result['base']=run['base']
+            return result
+
+    def execute(self, run, ops):
+        try:
+            state=self.bridge()
+            if state.get('protocol')!=2:
+                raise ValueError('Restart Forge to load the Timeline bridge.')
+            if not state.get('seed_nodes') and any(op.get('effects',{}).get('reseed') is not None for op in ops):
+                raise ValueError('Restart Forge to load scheduled noise seeds.')
+            cfg=run['base']['config']
+            parent=(cfg.get('_live') or {}).get('id')
+            source=cfg.get('_baseImage')
+            keep=set()
+            if parent:
+                keep.add(parent)
+            if source:
+                keep.add(source)
+            rec=next((r for r in state['records'] if r['id']==parent),None)
+            if parent and not rec:
+                raise ValueError('Checkpoint expired. Reset this tab.')
+            preview=None
+            def release(uid):
+                if not uid or uid in keep or uid==parent or uid==preview:
+                    return
+                try:
+                    self.bridge(dict(action='delete',id=uid))
+                except (ValueError,OSError):
+                    pass
+            for op in ops:
+                with self.lock:
+                    if run['stop']:
+                        break
+                if op['type']=='event':
+                    entry=dict(event=op.get('effects',{}))
+                    if op.get('preview'):
+                        previous,preview=preview,parent
+                        release(previous)
+                    if op.get('pin') and parent:
+                        keep.add(parent)
+                    if op.get('render') and parent and rec['sigma']!=0:
+                        job=self.bridge(dict(action='decode',id=parent))
+                        while job['state']=='running':
+                            time.sleep(.2)
+                            job=self.bridge()['decode_job']
+                            if job.get('id')!=parent:
+                                raise ValueError('Decode job replaced')
+                        if job['state']!='complete':
+                            raise ValueError(job.get('error','Decode failed'))
+                        entry['decoded']=job.get('format','png')
+                    if op.get('hires'):
+                        source=parent
+                        parent=rec=None
+                    with self.lock:
+                        run['log'].append(entry)
+                    continue
+                route=dict(op['route'])
+                if op.get('hires'):
+                    route['sourceId']=source
+                job=self.bridge(dict(action='run',config=op['config'],route=route,parent=parent))
+                start=op['local']
+                sent=False
+                while True:
+                    with self.lock:
+                        stop=run['stop']
+                    if stop and not sent:
+                        try:
+                            self.bridge(dict(action='pause',id=job['id']))
+                        except ValueError as exc:
+                            if 'ended' not in str(exc):
+                                raise
+                        sent=True
+                    state=self.bridge()
+                    rec=next((r for r in state['records'] if r['id']==job['id']),None)
+                    if rec:
+                        break
+                    progress=state['job']
+                    if progress.get('id')!=job['id'] or progress['state']=='error':
+                        raise ValueError(progress.get('error','Forge job disappeared'))
+                    with self.lock:
+                        run['step']=op['global']+max(0,progress['step']-start)
+                    if sent:
+                        time.sleep(.15)
+                    else:
+                        run['wake'].wait(.2)
+                count=rec['step']-start
+                if not 0<count<len(route['points']):
+                    raise ValueError('Unexpected segment length')
+                old,parent=parent,rec['id']
+                fields=('id','position','step','sigma','width','height','digest','format','model','grid')
+                with self.lock:
+                    run['log'].append(dict(record={k:rec[k] for k in fields if k in rec},count=count))
+                    run['step']=op['global']+count
+                    if count<len(route['points'])-1:
+                        run['stop']=True
+                release(old)
+            if parent:
+                previous,preview=preview,parent
+                release(previous)
+            with self.lock:
+                run['status']='paused' if run['stop'] or len(run['log'])<len(ops) or (ops and ops[-1].get('pause')) else 'complete'
+        except Exception as exc:
+            with self.lock:
+                run.update(status='error',error=str(exc) or type(exc).__name__,
+                           step=run['base']['activeStep']+sum(e.get('count',0) for e in run['log']))
+
+
+def connect(server):
+    def bridge(data=None):
+        url=server.target+('/command' if data else '/state')
+        req=request.Request(url,json.dumps(data).encode() if data else None,
+            headers={'Content-Type':'application/json','X-Timeline-Key':server.key})
+        try:
+            with request.urlopen(req,timeout=30) as response:
+                return json.load(response)
+        except error.HTTPError as exc:
+            raise ValueError(json.load(exc).get('detail','Forge request failed')) from exc
+    return Workflow(bridge)

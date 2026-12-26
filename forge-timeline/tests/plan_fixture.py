@@ -1,0 +1,36 @@
+"""Execute a JS-generated manifest through the real PC worker with a fake sampler."""
+import sys,json,time
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from workflow import Workflow
+data=json.load(sys.stdin)
+records=data['records']
+jobs=data['jobs']
+def bridge(d=None):
+    if d is None:
+        return dict(records=records,protocol=2,seed_nodes=True)
+    if d['action']=='delete':
+        records[:]=[r for r in records if r['id']!=d['id']]
+        return {}
+    if d['action']=='decode':
+        return dict(id=d['id'],state='complete',format='jpeg')
+    route=d['route']
+    parent=next((r for r in records if r['id']==d['parent']),None)
+    if d['parent']:
+        assert parent
+    points=route['points']
+    assert all(a<b for a,b in zip(points,points[1:]))
+    if parent and not route['reset']:
+        assert parent['position']==points[0]
+    uid='r'+str(len(jobs))
+    jobs.append(d)
+    c=d['config']
+    records.append(dict(id=uid,step=(parent['step'] if parent else 0)+len(points)-1,
+        sigma=c['steps']-points[-1],position=points[-1],grid=list(range(c['steps'],-1,-1)),
+        model='test',format='webp',width=c['width'],height=c['height']))
+    return dict(id=uid)
+worker=Workflow(bridge)
+worker.command(data['request'])
+while worker.current['status']=='running':
+    time.sleep(.001)
+print(json.dumps(dict(state=worker.command(dict(action='sync',restore=True,id=data['request']['id'])),jobs=jobs,records=records)))

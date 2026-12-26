@@ -22,20 +22,22 @@ Steps: 34, Sampler: Euler a, Schedule type: Automatic, CFG scale: 6, Seed: 26771
 const script=fs.readFileSync('app.js','utf8')
 vm.runInThisContext(script,{filename:'app.js'})
 global.testSample=sample;
+global.simulatePlan=data=>JSON.parse(require('child_process').execFileSync(process.env.PYTHON||'python',['tests/plan_fixture.py'],{input:JSON.stringify(data),encoding:'utf8'}));
 vm.runInThisContext(`
 let records=[],jobs=[],job={}
 apiLive=async d=>{
  if(!d)return {records,job,seed_nodes:true,latent_decode:true}
  if(d.action==='decode'){records.find(r=>r.id===d.id).decoded=true;return {state:'complete',id:d.id,format:'jpeg'}}
- if(d.action==='delete'){records=records.filter(r=>r.id!==d.id);return {}}
- let parent=records.find(r=>r.id===d.parent)
- if(d.parent&&!parent)throw Error('missing parent')
- let x=d.route.points
- if(!x.every((v,i)=>i===0||x[i-1]<v))throw Error('bad points '+x)
- if(parent&&!d.route.reset&&parent.position!==x[0])throw Error('positions mismatch')
- job={id:'r'+jobs.length};jobs.push(d)
- records.push({id:job.id,step:(parent?.step||0)+x.length-1,sigma:d.config.steps-x.at(-1),position:x.at(-1),grid:Array.from({length:d.config.steps+1},(_,i)=>d.config.steps-i),model:'test',format:'webp'})
- return job
+ throw Error('Unexpected browser-side job '+d.action)
+}
+let simulation
+workflowRequest=async request=>{
+ if(request.action==='start'){
+  simulation=simulatePlan({request,jobs,records})
+  jobs=simulation.jobs;records=simulation.records
+  return {id:request.id}
+ }
+ return simulation.state
 }
 imageBytes=async(src)=> {if(!src)throw Error('Choose an img2img source image first.');return 'xxx'}
 failLive=e=>{throw e}
@@ -144,5 +146,24 @@ function testWorkflow(text=testSample){
  if(paused||cursor!==plan.length||!jobs.slice(jobStart).some(j=>j.route.sourceId===base))throw Error('Resume must enter hires')
  $('#pauseBeforeHiresOption').onchange({target:{checked:false}})
  console.log('Preview toggle and automatic hiresfix pause passed')
+ resetRun();testWorkflow()
+ document.visibilityState='hidden'
+ await run()
+ const offlineId=remoteId,jobCount=jobs.length
+ if(!offlineId||simulation.state.status!=='paused'||cursor!==0)throw Error('Disconnected run')
+ document.visibilityState='visible'
+ remoteReady=false;remoteOffset=0
+ await syncRemote()
+ if(!paused||activeStep!==12||!config._live||jobs.length!==jobCount)throw Error('Reload at pause')
+ const checkpointCount=checkpoints.length
+ remoteId=offlineId;remoteReady=false;remoteOffset=0
+ await syncRemote()
+ if(checkpoints.length!==checkpointCount)throw Error('Duplicated checkpoint')
+ document.visibilityState='hidden';await run()
+ remoteReady=false;remoteOffset=0
+ const completedJobs=jobs.length
+ document.visibilityState='visible';await syncRemote()
+ if(activeStep!==total||running||paused||jobs.length!==completedJobs||!gallery.some(g=>g.spec.record===config._live.id))throw Error('Reload after completed hires')
+ console.log('Disconnected run, reload, idempotent checkpoints and gallery recovery passed')
 })().catch(e=>{console.error(e);process.exitCode=1})
 `)

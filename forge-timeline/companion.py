@@ -1,5 +1,6 @@
 """Run alongside Forge with Python 3.10+. No pip packages required."""
 import argparse
+import workflow
 import json
 import hashlib
 import re
@@ -79,13 +80,19 @@ class Handler(BaseHTTPRequestHandler):
             name,mime={'/':('index.html','text/html; charset=utf-8'),'/app.js':('app.js','text/javascript'),'/timeline.css':('timeline.css','text/css')}[self.path]
             return self.reply(200,(ROOT/name).read_bytes(),mime)
         body=None
-        if self.command=='POST' and self.path=='/command':
+        if self.command=='POST' and self.path in ('/command','/workflow'):
             if self.headers.get_content_type()!='application/json':
                 return self.reply(415,b'{"detail":"Expected application/json"}')
             size=self.headers.get('Content-Length','')
-            if not re.fullmatch('[0-9]{1,8}',size) or not 0<int(size)<=12582912:
+            if not re.fullmatch('[0-9]{1,8}',size) or not 0<int(size)<=(33554432 if self.path=='/workflow' else 12582912):
                 return self.reply(400,b'{"detail":"Invalid command size"}')
             body=self.rfile.read(int(size))
+            if self.path=='/workflow':
+                try:
+                    result=self.server.workflow.command(json.loads(body))
+                    return self.reply(200,json.dumps(result).encode())
+                except (ValueError,TypeError,KeyError,AttributeError) as exc:
+                    return self.reply(409,json.dumps(dict(detail=str(exc))).encode())
         elif self.command not in ('GET','HEAD') or not re.fullmatch(r'/(state|[0-9a-f]{32}(?:-latent)?(?:-display|-photos)?(?:\.(?:png|jpg|jpeg|webp|avif|jxl|heif))?)',self.path):
             return self.reply(404,b'{}')
         backend_path=re.sub(r'\.(png|jpg|jpeg|webp|avif|jxl|heif)$','',self.path)
@@ -131,6 +138,7 @@ def main():
         server.key=key.read_text().strip()
         # For LAN access bind the PC's actual private IPv4 address rather
         # than all interfaces. Controller already supplies this address.
+        server.workflow=workflow.connect(server)
         actual_port=server.server_port
         server.allowed_hosts={f'{args.host}:{actual_port}'}
         if args.host in ('localhost','127.0.0.1'):

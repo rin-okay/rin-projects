@@ -170,10 +170,36 @@ function testWorkflow(text=testSample){
  const controlMarkers=plan.filter(e=>e.type==='control')
  if(controlMarkers.map(e=>e.node.action+':'+e.p).join()!=='on:3,off:14'||!rows.some(e=>e.type==='control'&&e.kind==='event'))throw Error('Missing inline ControlNet nodes')
  if(compactNode(controlMarkers[0],6).badge!=='add'||compactNode(controlMarkers[1],6).badge!=='remove')throw Error('Incorrect ControlNet node badges')
+ const beforeRange=await buildWorkflow()
+ const lumRange='<lumrange:from=5:to=15:gain=0.6:shape=left:mode=tonal:lum=0.4:strength=1>'
+ setMaster('positive',masterText('positive')+' '+lumRange)
+ assert.deepEqual(plan.filter(e=>e.type==='luminance').map(e=>[e.local,e.node.range,e.node.end]),[[0,false,0],[5,true,15]])
  const conditioned=await buildWorkflow(),controlSegments=conditioned.ops.filter(o=>o.type==='segment')
+ assert(controlSegments.every(o=>JSON.stringify(o.route.lumRanges)===JSON.stringify([lumRange])))
+ assert(controlSegments.every(o=>!o.config.prompt.includes('lumrange')))
+ assert(controlSegments.every(o=>o.recipe.prompt.includes(lumRange)))
+ assert.equal(controlSegments.filter(o=>o.route.lumex).length,1)
+ assert.equal(conditioned.ops.filter(o=>o.type==='event'&&o.preview).length,beforeRange.ops.filter(o=>o.type==='event'&&o.preview).length)
+
  if(controlSegments.filter(o=>o.route.lumex).length!==1||controlSegments.some(o=>o.config.prompt.includes('lumex')||o.route.control.model!=='line'))throw Error('Conditioning plan')
  const cnInfo=currentMetadata()
  importMeta(cnInfo)
+ assert.equal(stages[0].nodes.filter(n=>n.type==='luminance').length,2)
+ assert(currentMetadata().includes(lumRange))
+ const hrRange='<hr1lumrange:from=2:to=12:gain=0.4:shape=spotlight:mode=tonal:lum=0.5>'
+ const scopeInfo=currentMetadata()
+ importMeta(scopeInfo.replace('\\nNegative prompt:', ' '+hrRange+' <hr1fix:1.5:0.25:24:5>\\nNegative prompt:'))
+ // Imported numbered range belongs to the hires pass only.
+ assert(stages[1].nodes.some(n=>n.type==='luminance'&&n.range))
+ assert(!currentMetadata(0).includes(hrRange))
+ const lumPasses=(await buildWorkflow()).ops.filter(o=>o.type==='segment')
+ assert(lumPasses.filter(o=>o.hires).every(o=>o.route.lumRanges?.[0]===hrRange.replace('hr1lumrange','lumrange')))
+ const standalone=compileStandalone({base:{prompt:' ',negative_prompt:'',steps:21,width:736,height:432,cfg_scale:6.5,seed:123,sampler_name:'Euler a',scheduler:'Automatic'},prompt:'tree <lumex:0.3> '+lumRange+' '+hrRange+' <hr1fix:1.5:0.25:24:5>',negative:''})
+ assert.equal(standalone[0][1][0].route.lumex,'<lumex:0.3>')
+ assert.deepEqual(standalone[0][1][0].route.lumRanges,[lumRange])
+ assert.deepEqual(standalone[1][1][0].route.lumRanges,[hrRange.replace('hr1lumrange','lumrange')])
+ assert(!standalone[1][1][0].config.prompt.includes('lumrange'))
+ importMeta(scopeInfo)
  if(controlPositions(stages[0]).join()!=='3,14'||!lumexTag(masterText('positive'))||!controlEvents(stages[0]).some(n=>n.action==='off'))throw Error('ControlNet metadata')
  // Verify standard Neo infotext without a Timeline supplement.
  const nativeBase='tree\\nNegative prompt: fog\\nSteps: 21, Sampler: Euler a, CFG scale: 6.5, Seed: 123, Size: 736x432'

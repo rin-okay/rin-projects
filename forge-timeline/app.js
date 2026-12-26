@@ -29,9 +29,9 @@ function withoutHiresTags(text){
 }
 function canonicalHiresTag(st,index){return '<hr'+index+'fix:'+ [st.scale,st.strength,st.steps,st.cfg].join(':')+':upscaler='+encodeURIComponent(st.upscaler||'Latent')+(st.seed==null?'':':seed='+st.seed)+'>'}
 function portablePrompt(text,through=stages.length-1){
- const clean=withoutHiresTags(text).replace(/<hr(\d+)(?:reset|rewind|cfg|seed)\s*:[^<>]*>/gi,(tag,n)=>Number(n)>through?'':tag)
+ const clean=withoutHiresTags(text).replace(/<hr(\d+)(?:reset|rewind|cfg|seed|lumrange)\s*:[^<>]*>/gi,(tag,n)=>Number(n)>through?'':tag)
  // The legacy unnumbered hires instructions belong to pass one.
- const scoped=through===0?clean.replace(/<hr(?:reset|rewind|cfg|seed)\s*:[^<>]*>/gi,''):clean
+ const scoped=through===0?clean.replace(/<hr(?:reset|rewind|cfg|seed|lumrange)\s*:[^<>]*>/gi,''):clean
  const tags=stages.slice(1,through+1).map((st,i)=>canonicalHiresTag(st,i+1))
  return scoped.trimEnd()+(tags.length?'\n'+tags.join(' '):'')
 }
@@ -101,7 +101,41 @@ function extensionNodes(si,st,old,used){
   return {id:prev?.id||uid(),type:t.type,clock:'scheduler',at:posOf(t.trigger,st.steps),value:t.value,tag:t.text,tagKey:t.key,tagStart:t.start}
  })
 }
+function luminanceTags(text,key='positive'){
+ const tags=[...maskPromptComments(text).matchAll(/<(lumex|(?:hr\d*)?lumrange):([^<>]+)>/gi)].map(m=>{
+  const range=m[1].toLowerCase().endsWith('lumrange'),parts=Object.fromEntries(m[2].split(':').map(t=>t.split('=')).filter(t=>t.length===2))
+  const at=range?Number(parts.from):0,end=range?Number(parts.to):0
+  return {type:'luminance',range,pass:tagPass(m[1]),at,end,key,text:m[0],start:m.index,endIndex:m.index+m[0].length,parts}
+ })
+ const lastInitial=tags.filter(t=>!t.range).at(-1)
+ return tags.filter(t=>t.range||t===lastInitial)
+}
+function passLuminanceTags(si){
+ const tags=luminanceTags(masterText('positive')).filter(t=>t.pass===si)
+ if(si&&config.master.hrpositive!=null){
+  const remaining=tags.map(t=>t.text)
+  for(const t of luminanceTags(masterText('hrpositive'),'hrpositive').filter(t=>t.pass===si)){
+   const i=remaining.indexOf(t.text);if(i>=0)remaining.splice(i,1);else tags.push(t)
+  }
+ }
+ return tags
+}
+function luminanceNodes(si,old,used){
+ return passLuminanceTags(si).filter(t=>!t.range||Number.isInteger(t.at)&&Number.isInteger(t.end)&&t.at>=0&&t.at<t.end&&t.end<=2500).map(t=>{
+  const prev=old.find(n=>!used.has(n.id)&&n.tag===t.text&&n.tagKey===t.key)
+  if(prev)used.add(prev.id)
+  return {id:prev?.id||uid(),type:'luminance',clock:'executed',at:t.at,end:t.end,range:t.range,tag:t.text,tagKey:t.key,tagStart:t.start}
+ })
+}
+function stripLuminanceRanges(text){
+ for(const m of [...maskPromptComments(text).matchAll(/<(?:hr\d*)?lumrange:[^<>]+>/gi)].reverse())text=text.slice(0,m.index)+text.slice(m.index+m[0].length)
+ return text
+}
 function locateTag(source,n){
+ if(n.type==='luminance'){
+  const t=luminanceTags(source,n.tagKey).find(t=>t.start===n.tagStart&&t.text===n.tag)||luminanceTags(source,n.tagKey).find(t=>t.text===n.tag)
+  return t?{...t,end:t.endIndex}:null
+ }
  return plugins.has(n.type)?extensionTags(source).find(t=>t.start===n.tagStart&&t.text===n.tag):resetSource(source).find(t=>t.text===n.tag)
 }
 async function planEffects(e,ctx,currentSigma){
@@ -512,7 +546,7 @@ function syncTagNodes(){
   let old=st.nodes.filter(n=>n.tag),used=new Set();let tags=passResetTags(si);
   let nodes=tags.map(t=>{let found=old.find(n=>!used.has(n.id)&&n.tag===t.text&&(!n.tagKey||n.tagKey===t.key))||old.find(n=>!used.has(n.id)&&n.at===posOf(t.trigger,st.steps)&&n.target===t.target);
     if(found)used.add(found.id);return {...found,id:found?.id||uid(),type:'noise',clock:'scheduler',at:posOf(t.trigger,st.steps),target:t.target,mode:t.mode,recovery:t.recovery||found?.recovery||'auto',added:t.added??found?.added??0,noiseSeed:t.noiseSeed??found?.noiseSeed,tag:t.text,tagKey:t.key};});
-  st.nodes=[...st.nodes.filter(n=>!n.tag),...nodes,...extensionNodes(si,st,old,used)];
+  st.nodes=[...st.nodes.filter(n=>!n.tag),...nodes,...extensionNodes(si,st,old,used),...luminanceNodes(si,old,used)];
  }
 }
 function setMaster(key,value){config.master[key]=isHiresKey(key)&&!value.trim()?null:value;rebuildPackages();syncTagNodes();recompileFuture()}
@@ -713,7 +747,7 @@ function restoreTimelineCheckpoint(e){
  restoreSnapshot(cp,false,true);return true
 }
 function editAllowed(e){return !running&&(!activeStep&&!paused||e.global>=activeStep&&!doneEvents.has(e.node?.id)&&(e.type!=='hires'||activeStage<e.stage))}
-function describe(e){let n=e.node||{},p=packages.find(x=>x.id===n.pkg);switch(e.type){case'control':return [n.action==='on'?'Add ControlNet':'Remove ControlNet','ControlNet'];case'preview':return ['Preview','Update image preview'];case'checkpoint':return ['Checkpoint',n.name||'Save latent state'];case'pause':return ['Pause','Inspect and edit future nodes'];case'change':return ['Change settings',n.setting==='cfg'?'CFG → '+n.value:(packages.find(p=>p.id===n.package)?.name||'Package')+' → '+(n.value==='on'?'on':'off')];case'prompt':return ['Prompt '+(n.action==='off'?'off':n.action==='on'?'on':'switch'),(p?.name||'')+(p?.negative?' (negative)':'')];case'noise':return [e.target>e.p?'Noise skip':'Noise injection','σ '+e.from.toFixed(2)+' → '+e.to.toFixed(2)+' · '+(e.target>e.p?'skip '+(e.target-e.p):'+'+e.added+' steps')+' · '+n.mode+' · seed '+(n.noiseSeed==null||n.noiseSeed===''?'auto':n.noiseSeed)];case'render':return ['Render','Decode current latent'];case'img2img':return ['Img2img',Math.round(stages[e.stage].strength*100)+'% denoise · σ 0 → '+e.to.toFixed(2)];case'hires':return ['Hiresfix',e.width+' × '+e.height+' · '+Math.round(stages[e.stage].strength*100)+'% denoise'];default:return[e.type,'']}}
+function describe(e){let n=e.node||{},p=packages.find(x=>x.id===n.pkg);switch(e.type){case'luminance':return ['Luminance',n.range?'Executed steps '+n.at+'–'+n.end:'Initial noise'];case'control':return [n.action==='on'?'Add ControlNet':'Remove ControlNet','ControlNet'];case'preview':return ['Preview','Update image preview'];case'checkpoint':return ['Checkpoint',n.name||'Save latent state'];case'pause':return ['Pause','Inspect and edit future nodes'];case'change':return ['Change settings',n.setting==='cfg'?'CFG → '+n.value:(packages.find(p=>p.id===n.package)?.name||'Package')+' → '+(n.value==='on'?'on':'off')];case'prompt':return ['Prompt '+(n.action==='off'?'off':n.action==='on'?'on':'switch'),(p?.name||'')+(p?.negative?' (negative)':'')];case'noise':return [e.target>e.p?'Noise skip':'Noise injection','σ '+e.from.toFixed(2)+' → '+e.to.toFixed(2)+' · '+(e.target>e.p?'skip '+(e.target-e.p):'+'+e.added+' steps')+' · '+n.mode+' · seed '+(n.noiseSeed==null||n.noiseSeed===''?'auto':n.noiseSeed)];case'render':return ['Render','Decode current latent'];case'img2img':return ['Img2img',Math.round(stages[e.stage].strength*100)+'% denoise · σ 0 → '+e.to.toFixed(2)];case'hires':return ['Hiresfix',e.width+' × '+e.height+' · '+Math.round(stages[e.stage].strength*100)+'% denoise'];default:return[e.type,'']}}
 // Compress the denoise transitions into the adjacent event plot, not a separate row.
 function graph(e,leading=[]){
  let max=14.614,x=v=>4+90*Math.log1p(Math.max(0,v)*8)/Math.log1p(max*8);
@@ -736,9 +770,10 @@ function precedingRanges(source){
  }
  return result;
 }
-function nodeLevel(e){if(plugins.has(e.type))return 1;return e.type==='prompt'||e.type==='control'||(e.type==='change'&&e.node?.setting==='package')?2:['noise','hires','img2img'].includes(e.type)?1:0}
+function nodeLevel(e){if(e.type==='luminance')return 1;if(plugins.has(e.type))return 1;return e.type==='prompt'||e.type==='control'||(e.type==='change'&&e.node?.setting==='package')?2:['noise','hires','img2img'].includes(e.type)?1:0}
 function compactNode(e,previousCfg){
  const plug=plugins.get(e.type)
+ if(e.type==='luminance')return {main:e.node.range?'Luminance · '+e.node.at+'–'+e.node.end:'Lumex · initial noise',label:e.node.range?'Luminance steering (executed steps)':'Initial luminance noise',badge:'lum',color:'#efbd75'}
  if(plug)return {main:plug.label?.(e.node.value)??String(e.node.value),label:plug.title,badge:plug.badge||e.type,color:plug.color}
  let [title,detail]=describe(e),n=e.node||{},color=colors[e.type]||'#aa98a8',badge=title,main=detail,badgeColor=null,scheduleColor=null,qualifier='';
  switch(e.type){
@@ -1008,6 +1043,9 @@ function renderPackages(){
   if(n)return nodeDialog(n,si)
   tagTextDialog(t,plugins.get(t.type).title,v=>extensionTags(v)[0]?.text===v?null:'Invalid node tag')
  })
+ const lums=isNegativeKey(key)?[]:luminanceTags(value,sourceKey)
+ $('#cfgButtons').insertAdjacentHTML('beforeend',lums.map((t,i)=>'<button class="cfgchip" style="color:#efbd75;border-color:#efbd75" data-lum-node="'+i+'" title="'+esc(t.text)+'" '+disabled+'>'+esc(t.range?'Lum '+t.at+'–'+t.end:'Lumex initial')+'</button>').join(''))
+ document.querySelectorAll('[data-lum-node]').forEach(b=>b.onclick=()=>{const t=lums[Number(b.dataset.lumNode)],n=stages[t.pass]?.nodes.find(n=>n.type==='luminance'&&n.tag===t.text);if(n)nodeDialog(n,t.pass)})
  document.querySelectorAll('[data-cfg-tag]').forEach(b=>b.onclick=()=>cfgTagDialog(cfgs[Number(b.dataset.cfgTag)],Number(b.dataset.cfgPart)));
 }
 function changePromptMode(which){
@@ -1782,7 +1820,7 @@ function settingsAt(e,ctx={overrides,cfg:liveCfg}){
  // Keep that order on the base pass unless a manual override needs resolving.
  const prompt=k=>si||Object.keys(ctx.overrides).length?resolveText(key+k,st,e.local-1,ctx.overrides):
    removeExtensionTags(maskPromptComments(masterText(k))).replace(/<(?:(?:hr\d*)?(?:reset|rewind|cfg)|hr\d*fix)\s*:[^>]*>/gi,'').trim()
- return {prompt:stripLumex(prompt('positive')).trim()||' ',negative_prompt:prompt('negative'),
+ return {prompt:stripLuminanceRanges(stripLumex(prompt('positive'))).trim()||' ',negative_prompt:prompt('negative'),
  steps:st.steps,width:e.width,height:e.height,seed:Number(st.seed??config.seed),sampler_name:config.sampler.trim(),scheduler:config.scheduler.trim(),cfg_scale:Number(ctx.cfg??st.cfg)}
 }
 function readImageFile(file){
@@ -1969,6 +2007,11 @@ async function buildWorkflow(forceHires=false){
   if(st.control?.enabled){
    if(!st.control.key)throw Error('Attach the original ControlNet reference for '+st.label+' in Panels. Native image metadata contains settings, not the reference image.')
    route.control=copyState(st.control)
+  }
+  {
+   const ranges=passLuminanceTags(e.stage).filter(t=>t.range)
+   if(ranges.some(t=>!Number.isInteger(t.at)||!Number.isInteger(t.end)||t.at<0||t.at>=t.end||t.end>counts[e.stage]))throw Error('Luminance range must fit its executed pass.')
+   if(ranges.length)route.lumRanges=ranges.map(t=>t.text.replace(/^<(?:hr\d*)?lumrange:/i,'<lumrange:'))
   }
   if(!e.stage&&!hasParent&&!st.img2img){
    const tag=lumexTag(masterText('positive'))
@@ -2227,25 +2270,69 @@ function dialog(html,{confirmation=false}={}){
  $('#modalLayer').classList.toggle('confirm-lightbox',confirmation);
  $('#dialog').showModal();
 }
-function nodeDialog(old,si=activeStage,at,anchor=null){if(running)return;let n=old?{...old}:{id:uid(),type:'pause',clock:anchor?'executed':'scheduler',at:at??Math.max(0,Math.round(stateAt().p||0)),target:'0.2',recovery:'auto',mode:'matched',added:6,setting:'cfg',value:3};dialog('<div class="sectionhead"><h2>'+(old?'Edit node':'Add node')+'</h2><button id="cancel" class="ghost">Close</button></div><div class="fields"><label>Pass<select id="nPass">'+stages.map((s,i)=>'<option value="'+i+'" '+(i===si?'selected':'')+'>'+esc(s.label)+'</option>')+'</select></label><label>Type<select id="nType">'+['preview','pause','change','noise','checkpoint','render',...(!old?['control-add','control-remove']:[]),...plugins.keys()].map(t=>'<option value="'+t+'" '+(n.type===t?'selected':'')+'>'+esc(plugins.get(t)?.title||({'control-add':'Add ControlNet','control-remove':'Remove ControlNet'}[t])||t)+'</option>')+'</select></label><label>Position basis<select id="nClock"><option value="scheduler">Scheduler position</option><option value="executed">Executed pass step</option></select></label><label>Position<input id="nAt" type="number" min="0" value="'+n.at+'"></label></div><div id="extra"></div><div id="nError" class="notice"></div><div class="actions">'+(old?'<button id="remove" class="danger">Delete</button>':'')+'<button id="save" class="primary">Save node</button></div>');$('#nClock').value=n.clock||'scheduler';
+function luminanceEditor(n,position,pass){
+ const p=n?.tag?luminanceTags(n.tag)[0]?.parts||{}:{},legacy=n?.tag&&!n.range&&p.mode!=='tonal'
+ const numeric=n?.tag?.match(/^<lumex:([-+.\d]+)(?::|>)/i)?.[1]
+ const [grid,amount,contrast,interp]=(p.splotch||'8,0.25,2,bilinear').split(',')
+ const length=plan.filter(e=>e.type==='step'&&e.stage===pass).length||stages[pass].steps, canInitial=pass===0&&!stages[pass].img2img
+ const fields=[['nLum','Lum',p.lum??numeric??.3,-1,1,.01],['nLumStrength','Lum strength',p.strength??1,0,3,.05],['nLumGrid','Splotch scale',grid,2,128,1],['nLumAmount','Reference range',amount,0,5,.05],['nLumContrast','Pattern hardness',contrast,.05,20,.05],['nLumDenoise','Tonal attenuation',p.denoise??.85,0,1,.01],['nLumLegacy','Legacy normalized influence',p.splotch_strength??(1-Number(p.denoise??.85))*.3,0,1,.005],['nLumGain','Range gain',p.gain??.6,0,1,.05]]
+ const field=id=>nativeSlider(...fields.find(f=>f[0]===id))
+ $('#extra').innerHTML='<label>Application<select id="nLumApplication"><option value="initial" '+(!canInitial?'disabled':'')+'>Initial noise (Lumex)</option><option value="range">Executed step range</option></select></label><div class="fields" id="nLumRange"><label>End step (exclusive)<input id="nLumEnd" type="number" min="1" max="'+length+'" value="'+(n?.range?n.end:Math.max(position+1,Math.round(length*.75)))+'"></label><label>Lighting shape<select id="nLumShape">'+panelOptions(['flat','left','right','top','bottom','spotlight','silhouette'],p.shape||'flat')+'</select></label></div>'+field('nLumGain')+'<label id="nLumModeLabel">Injection mode<select id="nLumMode"><option>tonal</option><option>legacy</option></select></label>'+field('nLum')+field('nLumStrength')+'<label class="native-check"><input type="checkbox" id="nLumPattern" '+(p.splotch?'checked':'')+'>Add splotches</label><div id="nLumPatternFields">'+field('nLumGrid')+field('nLumAmount')+field('nLumContrast')+'<label>Interpolation<select id="nLumInterp">'+panelOptions(['nearest','bilinear','bicubic'],interp)+'</select></label>'+field('nLumDenoise')+field('nLumLegacy')+'</div><p id="nLumHelp" class="info"></p>'
+ $('#nLumApplication').value=!canInitial||n?.range||position>0?'range':'initial';$('#nLumMode').value=legacy?'legacy':'tonal'
+ function update(){
+  const range=$('#nLumApplication').value==='range'
+  $('#nLumRange').hidden=!range;$('#nLumGain').parentNode.hidden=!range;$('#nLumModeLabel').hidden=range;$('#nAt').disabled=!range
+  if(!range)$('#nAt').value=0
+  const tonal=range||$('#nLumMode').value==='tonal'
+  $('#nLumPatternFields').hidden=!$('#nLumPattern').checked;$('#nLumDenoise').parentNode.hidden=!tonal;$('#nLumLegacy').parentNode.hidden=tonal
+  $('#nLumHelp').textContent=range?'Steers the denoised prediction after CFG, with smooth fade-in/out. Executed steps within this pass; no extra Forge jobs.':'Modifies only the starting txt2img noise. Uses the original Lumex tag.'
+ }
+ for(const [id] of fields)bindNativeSlider($('#extra'),id,()=>{},true)
+ for(const id of ['nLumApplication','nLumMode','nLumPattern'])$('#'+id).onchange=update
+ update()
+}
+function luminanceTagFromEditor(position,length,pass){
+ const range=$('#nLumApplication').value==='range',mode=range?'tonal':$('#nLumMode').value
+ const val=id=>{const field=$('#'+id+'Num');if(!field.value.trim()||!field.checkValidity()||!Number.isFinite(Number(field.value)))throw Error('Invalid luminance value');return Number(field.value)}
+ let parts=['mode='+mode,'lum='+val('nLum'),'strength='+val('nLumStrength')]
+ if($('#nLumPattern').checked){const grid=val('nLumGrid');if(!Number.isInteger(grid))throw Error('Splotch scale must be an integer');parts.push('splotch='+[grid,val('nLumAmount'),val('nLumContrast'),$('#nLumInterp').value].join(','),mode==='legacy'?'splotch_strength='+val('nLumLegacy'):'denoise='+val('nLumDenoise'))}
+ if(range){const end=Number($('#nLumEnd').value);if(!Number.isInteger(end)||position>=end||end>length)throw Error('End must follow start and fit the executed pass');return '<'+passPrefix(pass)+'lumrange:'+['from='+position,'to='+end,'gain='+val('nLumGain'),'shape='+$('#nLumShape').value,...parts].join(':')+'>'}
+ return '<lumex:'+parts.join(':')+'>'
+}
+function nodeDialog(old,si=activeStage,at,anchor=null){if(running)return;let n=old?{...old}:{id:uid(),type:'pause',clock:anchor?'executed':'scheduler',at:at??Math.max(0,Math.round(stateAt().p||0)),target:'0.2',recovery:'auto',mode:'matched',added:6,setting:'cfg',value:3};dialog('<div class="sectionhead"><h2>'+(old?'Edit node':'Add node')+'</h2><button id="cancel" class="ghost">Close</button></div><div class="fields"><label>Pass<select id="nPass">'+stages.map((s,i)=>'<option value="'+i+'" '+(i===si?'selected':'')+'>'+esc(s.label)+'</option>')+'</select></label><label>Type<select id="nType">'+['preview','pause','change','noise','luminance','checkpoint','render',...(!old?['control-add','control-remove']:[]),...plugins.keys()].map(t=>'<option value="'+t+'" '+(n.type===t?'selected':'')+'>'+esc(plugins.get(t)?.title||({'control-add':'Add ControlNet','control-remove':'Remove ControlNet',luminance:'Luminance / noise manipulation'}[t])||t)+'</option>')+'</select></label><label>Position basis<select id="nClock"><option value="scheduler">Scheduler position</option><option value="executed">Executed pass step</option></select></label><label>Position<input id="nAt" type="number" min="0" value="'+n.at+'"></label></div><div id="extra"></div><div id="nError" class="notice"></div><div class="actions">'+(old?'<button id="remove" class="danger">Delete</button>':'')+'<button id="save" class="primary">Save node</button></div>');$('#nClock').value=n.clock||'scheduler';
 let priorClock=$('#nClock').value;
 function changeClock(next){let field=$('#nAt');if(anchor&&Number(field.value)===anchor[priorClock])field.value=anchor[next];$('#nClock').value=next;priorClock=next}
 $('#nClock').onchange=()=>changeClock($('#nClock').value);
-function extra(){let type=$('#nType').value;const plug=plugins.get(type);$('#nClock').disabled=type==='noise'||!!plug||type.startsWith('control-');
+function extra(){let type=$('#nType').value;const plug=plugins.get(type);$('#nClock').disabled=type==='noise'||type==='luminance'||!!plug||type.startsWith('control-');
+$('#nAt').disabled=false;
+if(type==='luminance'){changeClock('executed');luminanceEditor(old?.type==='luminance'?old:null,Number($('#nAt').value),Number($('#nPass').value));return}
 if(plug){
  changeClock('scheduler')
  $('#extra').innerHTML='<label class="label">'+esc(plug.field||plug.title)+'</label><div class="row"><input id="nodeValue" style="flex:1" type="number" inputmode="numeric" value="'+esc(old?.type===type?old.value:plug.defaultValue??0)+'">'+(type==='seed'?'<button id="randomNodeSeed">Randomize</button>':'')+'</div>'
  if(type==='seed')$('#randomNodeSeed').onclick=()=>$('#nodeValue').value=crypto.getRandomValues(new Uint32Array(1))[0]
  return
 }if(type==='noise')changeClock('scheduler');$('#extra').innerHTML=type==='noise'?'<div class="fields" style="margin-top:12px"><label>Reset target<input id="nTarget" value="'+esc(n.target??'0.2')+'"></label><label>Noise mode<select id="nMode"><option>matched</option><option>exact</option><option>shared</option></select></label><label>Added steps<select id="nRecovery"><option value="auto">Original trajectory</option><option value="custom">Custom step count</option></select></label><label>Custom step count<input type="number" min="1" max="300" id="nAdded" value="'+(n.added||6)+'"></label><label class="wide">Noise injection seed (blank = automatic)<div class="row"><input style="flex:1" id="nSeed" inputmode="numeric" placeholder="Automatic" value="'+esc(n.noiseSeed??'')+'"><button id="randomNoiseSeed" type="button">Randomize</button></div></label></div><p class="info">Decimal target is a scheduler fraction. Integer is a position. abs0.8 is full-grid denoise strength (approximate here); 50% moves toward starting sigma.</p>':type==='checkpoint'?'<label class="label">Checkpoint name</label><input id="nCheckpointName" value="'+esc(n.name||'Checkpoint')+'"><p class="info">Automatically saves state when reached, without pausing.</p>':type==='change'?'<div class="fields" style="margin-top:12px"><label>Setting<select id="nSetting"><option value="cfg">CFG scale</option><option value="package">Prompt package</option></select></label><label id="changeValue">Value<input id="nValue" type="number" step=".1" value="'+esc(n.setting==='cfg'?n.value:3)+'"></label><label id="pkgSelect" class="wide hide">Package<select id="nPackage">'+packages.map(p=>'<option value="'+p.id+'">'+esc(p.name)+'</option>')+'</select></label></div>':'';if(type==='noise'){$('#nMode').value=n.mode||'matched';$('#nRecovery').value=n.recovery||'auto';let toggle=()=>$('#nAdded').disabled=$('#nRecovery').value==='auto';$('#nRecovery').onchange=toggle;$('#randomNoiseSeed').onclick=()=>{$('#nSeed').value=String(Math.floor(Math.random()*4294967296))};toggle()}if(type==='change'){let set=$('#nSetting');set.value=n.setting||'cfg';let toggle=()=>{let pkg=set.value==='package';$('#pkgSelect').classList.toggle('hide',!pkg);$('#changeValue').innerHTML=pkg?'State<select id="nValue"><option value="on">On</option><option value="off">Off</option></select>':'CFG scale<input id="nValue" type="number" step=".1" value="'+esc(n.setting==='cfg'?n.value:3)+'">';if(pkg){$('#nPackage').value=n.package||packages[0]?.id;$('#nValue').value=n.value==='off'?'off':'on'}};set.onchange=toggle;toggle()}}
-$('#nType').onchange=()=>{if($('#nType').value.startsWith('control-')){$('#nClock').value='scheduler';if(anchor)$('#nAt').value=anchor.scheduler}extra()};extra();$('#save').onclick=()=>{let s=Number($('#nPass').value),st=stages[s],type=$('#nType').value,clock=$('#nClock').value,position=Number($('#nAt').value),err=$('#nError');let relative=anchor?.relative&&s===si&&position===anchor[clock]?anchor.relative:null;if(!Number.isInteger(position)||position<0||(clock==='scheduler'&&position>st.steps)){err.textContent='Enter a valid position in this pass.';return}if(paused||activeStep){let state=stateAt(),bound=clock==='executed'?state.local:state.p;if(s<activeStage||s===activeStage&&position<bound){err.textContent='Choose a future position.';return}}
+$('#nPass').onchange=()=>{if($('#nType').value==='luminance')extra()};$('#nType').onchange=()=>{if($('#nType').value.startsWith('control-')){$('#nClock').value='scheduler';if(anchor)$('#nAt').value=anchor.scheduler}extra()};extra();$('#save').onclick=()=>{let s=Number($('#nPass').value),st=stages[s],type=$('#nType').value,clock=$('#nClock').value,position=Number($('#nAt').value),err=$('#nError');let relative=anchor?.relative&&s===si&&position===anchor[clock]?anchor.relative:null;if(!Number.isInteger(position)||position<0||(clock==='scheduler'&&position>st.steps)){err.textContent='Enter a valid position in this pass.';return}if(paused||activeStep){let state=stateAt(),bound=clock==='executed'?state.local:state.p;if(s<activeStage||s===activeStage&&position<bound){err.textContent='Choose a future position.';return}}
 if(type==='control-add'||type==='control-remove'){
  if(clock!=='scheduler'){err.textContent='ControlNet nodes use scheduler positions.';return}
  try{setControlNode(st,type==='control-add'?'on':'off',position)}catch(error){err.textContent=error.message;return}
  $('#dialog').close();recompileFuture();scheduleWorkspaceSave();return
 }
 Object.assign(n,{type,clock,at:position});if(type==='noise'){n.target=$('#nTarget').value.trim();if(!/^(?:abs)?\d*\.?\d+%?$/i.test(n.target)){err.textContent='Invalid reset target.';return}n.mode=$('#nMode').value;n.recovery=$('#nRecovery').value;n.added=clamp(Number($('#nAdded').value),1,300);let seed=$('#nSeed').value.trim();if(seed!==''&&(!/^\d+$/.test(seed)||Number(seed)>4294967295)){err.textContent='Seed must be an integer from 0 to 4294967295, or blank.';return}n.noiseSeed=seed}if(type==='checkpoint'){n.name=$('#nCheckpointName').value.trim()||'Checkpoint'}if(type==='change'){n.setting=$('#nSetting').value;n.value=n.setting==='cfg'?Number($('#nValue').value):$('#nValue').value;n.package=$('#nPackage').value}let rollback=relative?copyState({config,stages,packages}):null;let prevTag=old?.tag,sourceKey=old?.tagKey||'positive',source=masterText(sourceKey);
-if(plugins.has(type)){
+if(type==='luminance'){
+ if($('#nLumApplication').value==='initial'&&(s!==0||st.img2img||position!==0)){err.textContent='Initial luminance requires step zero of a fresh txt2img pass.';return}
+ const length=plan.filter(e=>e.type==='step'&&e.stage===s).length
+ let tag;try{tag=luminanceTagFromEditor(position,length,s)}catch(error){err.textContent=error.message;return}
+ const match=old?.tag&&locateTag(source,old),dest='positive'
+ let text=masterText(dest)
+ if(match&&sourceKey===dest)text=text.slice(0,match.start)+text.slice(match.end)
+ else if(match)config.master[sourceKey]=source.slice(0,match.start)+source.slice(match.end)
+ if(tag.startsWith('<lumex:'))text=stripLumex(text)
+ config.master[dest]=text.trimEnd()+'\n'+tag
+ const range=$('#nLumApplication').value==='range'
+ Object.assign(n,{tag,tagKey:dest,at:position,range,end:range?Number($('#nLumEnd').value):0})
+}
+else if(plugins.has(type)){
  const plug=plugins.get(type),field=$('#nodeValue'),value=Number(field.value)
  if(!field.value.trim()||!Number.isSafeInteger(value)||value<plug.min||value>plug.max){
   err.textContent='Enter an integer from '+plug.min+' to '+plug.max;return

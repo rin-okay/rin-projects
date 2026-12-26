@@ -154,6 +154,16 @@ ControlNet uses the regular timeline add and remove nodes at its guidance bounda
 
 Panels → Lumex uses the installed Forge Lum Experiment extension’s lumex_core, with its native slider ranges, injection mode, splotch settings and reference/influence preview. Apply writes its tag into the positive prompt. You can also enter a tag such as `<lumex:mode=tonal:lum=0.2:strength=1>` directly. Only a fresh txt2img pass changes initial noise. Existing latents, resets, img2img and hires passes skip the transform.
 
+Timeline → Add node → **Luminance / noise manipulation** exposes the same initial Lumex controls at step zero and a second **Executed step range** mode. Existing positive-prompt Lumex tags appear as initial nodes. An interval uses an exclusive end and a smooth quarter-length rise/fall, with adjustable gain, global or directional tint, and the same seeded splotch controls. Example:
+
+```text
+<lumex:mode=tonal:lum=-0.2:strength=1>
+<lumrange:from=6:to=23:gain=0.6:shape=left:mode=tonal:lum=0.5:strength=1>
+```
+
+Intervals follow the **executed step clock within each pass** (including sigma reset steps), not the scheduler position. The range adds VAE-calibrated offsets to the post-CFG denoised estimate; it does not replace the latent, draw fresh noise or alter the RNG. It is evaluated in the PC-owned sampler, with no mandatory decode/request boundary. A paused run prepares the same deterministic map and continues at its restored executed step. Both tags are retained in prompt metadata. Install/update Forge Lum Experiment alongside Timeline to replay the range in native Forge txt2img. Ranges also work on img2img and Hiresfix passes; Timeline uses numbered tags such as `<hr2lumrange:from=3:to=15:gain=0.6:mode=tonal:lum=0.4>`. Update the standalone Multi-Hiresfix extension to replay numbered passes in native Forge. Initial noise injection remains limited to fresh base txt2img. Exact GPU equivalence is not yet verified.
+
+
 Timeline imports native Neo `ControlNet 0`, `ControlNet 1`, etc. infotext, including the native Hr Option (Both, Low res only, High res only) and optional ControlNet Seed Tools fields. Native imports use native percentage timing, not rounded exact scheduler steps. A native Both unit is copied to the base and first hires pass; attaching the missing reference to either also attaches it to the other if still empty. Native image metadata does not include reference pixels: reattach the original reference before generating. Timeline currently supports one unit per pass; imports with overlapping units report an error instead of silently discarding conditioning.
 
 Timeline writes the native numbered ControlNet fields and Seed Tools fields into exported image metadata, based on the full base/first-hires recipe rather than the last Forge segment. Different units on base and hires are exported as Low res only and High res only. A supplemental `Timeline ControlNet` field retains exact scheduler windows, reference hashes and additional hires-pass settings without triggering Neo's native ControlNet field parser. Legacy `ControlNet Timeline` metadata remains importable. On a different PC, reattach the same image or copy the reference directory. Native Forge alone cannot reconstruct exact scheduler timing or repeated hires overrides; the standalone Multi-Hiresfix extension does not replay these integrations.

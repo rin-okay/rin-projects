@@ -23,7 +23,7 @@ SPLOTCH_SEED_XOR = 0x4C554D4558504C54  # "LUMEXPLT"
 MAX_TORCH_SEED = (1 << 63) - 1
 ENCODE_LOCK = threading.RLock()
 VAE_CALIBRATION_SEED = 1729
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 
 
 class LumexConfigError(ValueError):
@@ -522,3 +522,4 @@ def apply_lumex(
         out = out + residual
 
     return out
+

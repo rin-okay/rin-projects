@@ -1,6 +1,6 @@
-# Forge Lum Experiment 1.6.0 — experimental
+# Forge Lum Experiment 1.7.0 — experimental
 
-Lumex modifies the **starting noise of base txt2img generation**. It does not apply a final image filter, change Forge's denoising strength, or run on img2img/Hires Fix. The accordion edits `<lumex:...>` prompt tags; changing its sliders alone does not enable normal generation.
+The original Lumex tag modifies the **starting noise of base txt2img generation**. The original tag does not apply a final image filter, change Forge's denoising strength, or run on img2img/Hires Fix. The new range tag is described below. The accordion edits `<lumex:...>` prompt tags; changing its sliders alone does not enable normal generation.
 
 The original Splotcher generated a grayscale pattern, encoded it with the VAE, and normalized its residual to a fixed RMS. Its preview ignored influence and luminance strength. That meant a pale reference could produce a substantial effect, while making a reference more contrasty often changed its shape more than its strength.
 
@@ -80,3 +80,11 @@ After installing and restarting Forge, run:
 ```
 
 This explicitly runs **eight actual renders**: baseline/effect pairs at attenuations 1, 0.85, 0.5 and 0. It downloads the returned images to the report directory and checks that the zero-effect pair is pixel-identical. Requires the Gradio client already included in Forge. Use `--seed`, `--prompt`, `--width`, `--height`, `--steps`, `--range` and `--attenuations` to choose another bounded sweep. Metrics measure pixel change, not aesthetic quality.
+
+
+
+## Luminance ranges (Timeline and native txt2img)
+
+In addition to the original initial-noise tag, `<lumrange:from=6:to=23:gain=0.6:shape=left:mode=tonal:lum=0.5:strength=1>` steers the predicted clean latent after CFG during the selected executed steps of txt2img or img2img. `from` is inclusive and `to` exclusive (zero-based); gain is 0–1, and the outer quarters of the interval fade in/out smoothly. Shape can be flat, left, right, top, bottom, spotlight or silhouette. Positive Lum favors the named light direction, negative reverses it; the existing tonal splotch parameters also work. Ranges combine additively and do not modify the starting noise or the sampler RNG.
+
+The Timeline node editor writes these tags automatically. Native Forge uses the same shared range implementation, with the sampler's executed-step clock. No extra diffusion calls are made; VAE anchors are prepared once per active job. For numbered Hiresfix replay, update the Multi-Hiresfix extension; it uses the same range helper on each pass (e.g. `<hr2lumrange:from=3:to=15:gain=0.6:mode=tonal:lum=0.4>`). Initial-noise tags remain base txt2img only. GPU parity is not yet verified.

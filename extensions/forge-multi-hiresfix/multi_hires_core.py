@@ -3,7 +3,7 @@ import math
 import re
 from urllib.parse import quote, unquote
 
-TAG = re.compile(r'<(?P<name>(?:hr\d*fix|(?:hr\d*)?(?:reset|rewind|seed|cfg)))\s*:\s*(?P<body>[^<>]*)>', re.I)
+TAG = re.compile(r'<(?P<name>(?:hr\d*fix|(?:hr\d*)?(?:reset|rewind|seed|cfg|lumrange)|lumex))\s*:\s*(?P<body>[^<>]*)>', re.I)
 FIX = re.compile(r'hr(\d*)fix$', re.I)
 COMMENTS = re.compile(r'\\.|/\*[\s\S]*?(?:\*/|$)|//[^\r\n]*|#[^\r\n]*')
 MAX_PASSES = 32
@@ -224,6 +224,15 @@ def compile_pass(base,st,si,prompt,negative,hrprompt,hrnegative):
     nodes,cfg=pass_events(prompt,hrprompt,si,st,base['scheduler'])
     events=steps_and_events(st,nodes)
     total=sum(e['kind']=='step' for e in events)
+    ranges=[raw for index,kind,_,raw in tags(prompt) if index==si and kind=='lumrange']
+    if si and hrprompt:
+        remaining=list(ranges)
+        for index,kind,_,raw in tags(hrprompt):
+            if index!=si or kind!='lumrange':continue
+            if raw in remaining:remaining.remove(raw)
+            else:ranges.append(raw)
+    ranges=[re.sub(r'^<(?:hr\d*)?lumrange:', '<lumrange:', raw, flags=re.I) for raw in ranges]
+    initial=next((raw for index,kind,_,raw in reversed(list(tags(prompt))) if index==0 and kind=='lumex'),None) if si==0 else None
     changes=cfg_events(cfg,total)
     # Timeline requires schedules to fit both original and expanded steps.
     if cfg:cfg_events(cfg,st['steps'])
@@ -249,6 +258,8 @@ def compile_pass(base,st,si,prompt,negative,hrprompt,hrnegative):
         else:
             finish()
             r=dict(points=[reset['target'] if reset else e['a'],e['b']],strength=st['strength'],total=total,seed=c['seed'],autoSeed=bool(reset),reset=bool(reset),upscaler=st.get('upscaler','Latent'))
+            if ranges:r['lumRanges']=ranges
+            if initial and local==0:r['lumex']=initial
             if reset:
                 r.update(mode='exact' if reset['seed'] is not None and reset['mode']=='shared' else reset['mode'],
                          reseed=reset['before'],afterSeed=reseed,autoSeed=reset['seed'] is None)

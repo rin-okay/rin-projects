@@ -69,3 +69,7 @@ and settings differences can affect deterministic results.
 On a Forge PC, verify by generating a Timeline recipe, importing its exact
 metadata in txt2img, generating with this extension and comparing decoded
 pixels (not file bytes). Test that a normal untagged generation is unaffected.
+
+
+### Lumex replay
+With the updated Forge Lum Experiment extension installed, the wrapper applies the original `<lumex:...>` tag to fresh base noise and `<lumrange:...>` / `<hr2lumrange:...>` ranges to the respective pass using the shared post-CFG luminance helper. Range timing uses executed steps within the pass. GPU equivalence has not yet been tested.

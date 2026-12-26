@@ -31,6 +31,23 @@ from lumex_core import (
 
 LOGGER = logging.getLogger("forge-lum-experiment")
 NAMESPACE = "lumex"
+from lumex_range import parse_range, prepare_ranges, make_post_cfg
+
+
+class _LumRangeExtraNetwork(extra_networks.ExtraNetwork):
+    def activate(self, p, params_list):
+        p._lumex_ranges=[]
+        for params in params_list:
+            try:
+                p._lumex_ranges.append(parse_range(":".join(getattr(params,"items",[]) or [])))
+            except (ValueError,KeyError) as exc:
+                LOGGER.warning("Lum Experiment: rejected luminance range: %s", exc)
+    def deactivate(self,p):
+        p._lumex_ranges=[]
+
+
+_LUMRANGE_EXTRA_NETWORK = _LumRangeExtraNetwork("lumrange")
+
 
 
 class _LumexExtraNetwork(extra_networks.ExtraNetwork):
@@ -62,6 +79,8 @@ def _case_variants(word: str):
 
 
 def _ensure_extra_network_registered() -> None:
+    if extra_networks.extra_network_registry.get(_LUMRANGE_EXTRA_NETWORK.name) is not _LUMRANGE_EXTRA_NETWORK:
+        extra_networks.register_extra_network(_LUMRANGE_EXTRA_NETWORK)
     existing = extra_networks.extra_network_registry.get(_LUMEX_EXTRA_NETWORK.name)
     if existing is not _LUMEX_EXTRA_NETWORK:
         if existing is not None:
@@ -203,7 +222,7 @@ class Script(scripts.Script):
 
     def show(self, is_img2img):
         if is_img2img:
-            return False
+            return scripts.AlwaysVisible
         self.on_after_component(lambda x: setattr(self, "_prompt_component", x.component), elem_id="txt2img_prompt")
         self.on_after_component(lambda x: setattr(self, "_negative_component", x.component), elem_id="txt2img_neg_prompt")
         self.on_after_component(lambda x: setattr(self, "_seed_component", x.component), elem_id="txt2img_seed")
@@ -378,14 +397,12 @@ class Script(scripts.Script):
     def process(self, p, *args):
         _ensure_extra_network_registered()
         p._lumex_config = None
+        p._lumex_ranges = []
         p._lumex_applied = False
 
     def process_before_every_sampling(self, p, *args, **kwargs):
         if getattr(p, "is_hr_pass", False):
             return
-        if getattr(p, "init_images", None):
-            return
-
         noise = kwargs.get("noise")
         if noise is None:
             return
@@ -393,6 +410,25 @@ class Script(scripts.Script):
             LOGGER.warning("Lum Experiment: only 4D image latents are supported; got %s.", getattr(noise, "shape", None))
             return
 
+        ranges = getattr(p, "_lumex_ranges", [])
+        if ranges:
+            try:
+                seeds=list(getattr(p,"seeds",None) or getattr(p,"all_seeds",None) or [p.seed])
+                if len(seeds)<noise.shape[0]:raise ValueError("Missing resolved seed for range")
+                # The sampler has not necessarily been created yet. Read its clock when called.
+                prepared=prepare_ranges(p.sd_model,ranges,seeds[:noise.shape[0]],p.width,p.height,noise.shape[-2:])
+                def current_step():
+                    return int(getattr(getattr(getattr(p,"sampler",None),"model_wrap_cfg",None),"step",0))
+                unet=p.sd_model.forge_objects.unet.clone()
+                unet.set_model_sampler_post_cfg_function(make_post_cfg(prepared,current_step))
+                p.sd_model.forge_objects.unet=unet
+                p.extra_generation_params["Lumex range count"]=len(ranges)
+            except Exception as exc:
+                p.extra_generation_params["Lumex range error"]=str(exc)
+                LOGGER.exception("Lum Experiment: range steering failed: %s",exc)
+
+        if getattr(p, "init_images", None):
+            return
         config = getattr(p, "_lumex_config", None)
         if config is None or config.is_noop:
             return
@@ -420,3 +456,4 @@ class Script(scripts.Script):
         except Exception as exc:
             p.extra_generation_params["Lumex error"] = str(exc)
             LOGGER.exception("Lum Experiment: reference-latent transform failed; using Forge's original noise: %s", exc)
+

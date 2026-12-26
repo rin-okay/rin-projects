@@ -172,7 +172,21 @@ def route_options(d, c, parent):
     if upcoming is not None and (not isinstance(upcoming,dict) or
             type(upcoming.get('target')) not in (int,float) or not -100000<=upcoming['target']<=c['steps']):
         raise ValueError('Invalid next reset')
-    return dict(control=route.get('control'),lumex=route.get('lumex'),panels=route.get('panels'),total=total,recipe=recipe,autoSeed=bool(route.get('autoSeed')),nextReset=upcoming,reseed=reseed,afterSeed=after,points=points,strength=strength,seed=seed,image=image,mode=route.get('mode','exact'),
+    ranges=route.get('lumRanges',[])
+    if not isinstance(ranges,list) or len(ranges)>32 or any(not isinstance(t,str) or len(t)>1024 or not re.fullmatch(r'<lumrange:[^<>]+>',t,re.I) for t in ranges):
+        raise ValueError('Invalid luminance ranges')
+    if ranges:
+        try:
+            from lumex_range import parse_range
+        except ImportError as exc:
+            raise ValueError('Update Forge Lum Experiment for luminance ranges') from exc
+        for tag in ranges:
+            try:
+                spec=parse_range(tag[10:-1])
+                if spec.end>total:raise ValueError('Luminance range exceeds executed pass')
+            except (KeyError,ValueError) as exc:
+                raise ValueError('Invalid luminance range: '+str(exc)) from exc
+    return dict(control=route.get('control'),lumex=route.get('lumex'),lumRanges=ranges,panels=route.get('panels'),total=total,recipe=recipe,autoSeed=bool(route.get('autoSeed')),nextReset=upcoming,reseed=reseed,afterSeed=after,points=points,strength=strength,seed=seed,image=image,mode=route.get('mode','exact'),
                 reset=bool(route.get('reset')),resize=route.get('resize','crop'),upscaler=route.get('upscaler',''))
 
 
@@ -187,7 +201,7 @@ def continuations(raw, route, c, start):
         cfg=config(dict(c,cfg_scale=item.get('cfg')))['cfg_scale']
         parent=dict(step=start,position=route['points'][-1],strength=route['strength'])
         part=route_options(item,c,parent)
-        if part['total']!=route['total'] or 'sourceId' in item['route']:
+        if part['total']!=route['total'] or part.get('lumRanges')!=route.get('lumRanges') or 'sourceId' in item['route']:
             raise ValueError('Pass changed during grouped sampling')
         parts.append((part,cfg))
         route=part
@@ -661,6 +675,18 @@ def initial_lumex(p,noise,route,parent):
     return apply_lumex(noise,p.sd_model,config,[p.seed],p.width,p.height)
 
 
+def range_hook(p,route,initial,start,stop,get_step):
+    tags=(route or {}).get('lumRanges') or []
+    if not tags:return None
+    from lumex_range import parse_range,prepare_ranges,make_post_cfg
+    ranges=[parse_range(tag[10:-1]) for tag in tags]
+    relevant=[r for r in ranges if r.start<stop and r.end>start and r.gain and not r.config.is_noop]
+    if not relevant:return None
+    prepared=prepare_ranges(p.sd_model,relevant,[p.seed],p.width,p.height,initial.shape[-2:])
+    p.extra_generation_params['Lumex range tags']=' '.join(tags)
+    return make_post_cfg(prepared,get_step)
+
+
 def lumex_preview(data):
     from PIL import Image
     import numpy as np
@@ -1105,6 +1131,14 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
                 devices.torch_gc()
             mark("source")
             gate=residency=last_use=None
+            executed=[start]
+            lum_original=None
+            lum_hook=range_hook(self,route,initial,start,stop,lambda:executed[0])
+            if lum_hook is not None:
+                lum_original=sd.forge_objects.unet
+                lum_unet=lum_original.clone()
+                lum_unet.set_model_sampler_post_cfg_function(lum_hook)
+                sd.forge_objects.unet=lum_unet
             if getattr(self,'timeline_control',None):
                 original_unet=sd.forge_objects.unet
                 original_control=getattr(original_unet,'controlnet_linked_list',None)
@@ -1189,6 +1223,7 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
                         nonlocal step_count
                         if gate is not None and (not residency or not residency.released):
                             gate_control(gate,window,points[step_count])
+                        executed[0]=offset+step_count
                         m.step=offset+step_count
                         step_count+=1
                         updated=native(m,*args,**kwargs)
@@ -1233,6 +1268,7 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
                         residency.release(native_cleaned=completed)
                     finally:
                         if sd.forge_objects.unet is patched:sd.forge_objects.unet=original_unet
+                if lum_original is not None:sd.forge_objects.unet=lum_original
                 mark("sampling")
 
     with (nullcontext() if forge_job else queue_lock):

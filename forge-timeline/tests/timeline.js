@@ -217,12 +217,15 @@ function testWorkflow(text=testSample){
   {dataset:{hires:'cfg'},type:'range',value:'4',min:'0',max:'30'},
   {dataset:{hires:'strength'},type:'number',value:'0.2'},
   {dataset:{hires:'scale'},type:'number',value:'1.2'},
-  {dataset:{hires:'upscaler'},type:'text',value:'Latent (nearest-exact)'}]
+  {dataset:{hires:'upscaler'},type:'select-one',value:'Latent (nearest-exact)'}]
  inputFields.forEach(el=>el.closest=()=>null)
  const oldFields=$('#hiresFields').querySelectorAll
  $('#hiresFields').querySelectorAll=()=>inputFields
  renderHiresSettings()
+ updateUpscalers([...defaultUpscalers,'4x-UltraSharp'])
+ renderHiresSettings()
  const formMarkup=$('#hiresFields').innerHTML
+ if(!formMarkup.includes('<select data-hires="upscaler"')||!formMarkup.includes('4x-UltraSharp')||!upscalerOptions('Imported custom').includes('value="Imported custom" selected'))throw Error('Forge upscaler dropdown or imported choice')
  if($('#hiresSettingsTitle').textContent!=='Next Hiresfix'||formMarkup.includes(' disabled'))throw Error('Next hires fields must be unlocked')
  inputFields.forEach(el=>el.onchange())
  if($('#hiresFields').innerHTML!==formMarkup||draft.steps!==7||draft.cfg!==4||draft.strength!==.2||draft.scale!==1.2||draft.upscaler!=='Latent (nearest-exact)')throw Error('Next hires edits lost or form rebuilt')
@@ -248,6 +251,29 @@ function testWorkflow(text=testSample){
  gallery=JSON.parse(JSON.stringify(gallery))
  if(!await restoreGalleryImage(baseImage.id)||branchID!==historyTab||stages.length!==1||activeStage!==0||config._live.id!==completed||previewSpec.record!==completed||gallerySelected!==baseImage.id||gallery.length!==historyCount||tabCheckpoints().length!==manualCount||cursor!==plan.length)throw Error('Restore base gallery')
  if(!await restoreGalleryImage(finalImage.id)||activeStage!==3||config._live.id!==finalImage.spec.record||stages.length!==4)throw Error('Restore forward gallery history')
+ // In the gallery viewer every navigation path restores the selected history,
+ // without dismissing the viewer or mutating the gallery. A late response must
+ // not override a more recent selection.
+ let ratio
+ $('#lightboxStage').style.setProperty=(key,value)=>{if(key==='--lightbox-ratio')ratio=value}
+ openGalleryImage(finalImage.id)
+ if($('#lightboxBottom').hidden!==true||$('#viewerRemoveGallery').hidden||Math.abs(ratio-Math.max(.3,Math.min(4,finalImage.spec.width/finalImage.spec.height))/1.7)>1e-9)throw Error('Compact taller gallery viewer')
+ const finalIndex=lightboxIndex,baseIndex=lightboxGallery.findIndex(g=>g.id===baseImage.id)
+ if(!await moveLightbox(baseIndex-finalIndex)||$('#browserDetail').hidden||config._live.id!==completed||gallerySelected!==baseImage.id||previewSpec.record!==completed||$('#dockImage').src!==baseImage.src)throw Error('Viewer backward restoration')
+ if(!await moveLightbox(finalIndex-baseIndex)||$('#browserDetail').hidden||config._live.id!==finalImage.spec.record||gallerySelected!==finalImage.id||$('#dockImage').src!==finalImage.src)throw Error('Viewer forward restoration')
+ const originalApiLive=apiLive,pendingViewer=[]
+ apiLive=()=>new Promise(resolve=>pendingViewer.push(resolve))
+ const previousMove=moveLightbox(baseIndex-finalIndex),latestMove=moveLightbox(finalIndex-baseIndex)
+ pendingViewer[1]({records});await latestMove
+ pendingViewer[0]({records});await previousMove
+ apiLive=originalApiLive
+ if(config._live.id!==finalImage.spec.record||gallerySelected!==finalImage.id)throw Error('Stale viewer navigation overwrote selection')
+ running=true;await moveLightbox(baseIndex-finalIndex);running=false
+ if(config._live.id!==finalImage.spec.record||gallerySelected!==finalImage.id)throw Error('Viewer must not restore while sampling')
+ await moveLightbox(finalIndex-baseIndex)
+ browserCloseDetail()
+ if($('#browserDetail').hidden!==true||config._live.id!==finalImage.spec.record)throw Error('Viewer selection lost on close')
+ console.log('Viewer navigation restores checkpoints and preview, keeps viewer open, ignores stale requests and preserves active run')
  await restoreGalleryImage(baseImage.id)
  if(!canEditHires()||hiresDraft()===stages[0]||$('#hiresSettingsTitle').textContent!=='Next Hiresfix')throw Error('Base checkpoint next hires editable')
  hiresDraft().strength=.18

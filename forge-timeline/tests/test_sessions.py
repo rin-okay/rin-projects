@@ -12,6 +12,16 @@ C=dict(prompt='glass',negative_prompt='',steps=30,width=864,height=488,cfg_scale
 
 
 class Tests(unittest.TestCase):
+    def test_upscaler_choices(self):
+        shared=SimpleNamespace()
+        self.assertEqual(api['latent_upscale_options'](shared,'Latent (nearest-exact)'),dict(mode='nearest-exact',antialias=False))
+        self.assertEqual(api['latent_upscale_options'](shared,'Latent (bicubic antialiased)'),dict(mode='bicubic',antialias=True))
+        shared.latent_upscale_modes={'Latent':dict(mode='nearest')}
+        self.assertEqual(api['latent_upscale_options'](shared,'Latent'),dict(mode='nearest'))
+        with self.assertRaises(ValueError):
+            api['latent_upscale_options'](shared,'Latent (unknown)')
+        self.assertIn('Latent',api['Sessions']().status()['upscalers'])
+
     def test_native_recipe(self):
         prompt='[lake:0.3] <lora:off:0> <hypernet:foo:0.2>'
         self.assertEqual(api['config'](dict(C,prompt=prompt))['prompt'],prompt)

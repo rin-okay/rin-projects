@@ -8,14 +8,15 @@ Prompt opens first. Timeline is the second tab, followed by Params, Sliders, Pan
 
 Resume starts with the configured seed or continues the active generation. New rolls a seed, clears the active checkpoint strip and keeps the previous gallery until the first new preview. Reset returns to editable settings for a specific seed. Timeline → Checkpoints & branches keeps up to ten previous checkpoints, newest first. Restoring one opens a separate tab with its saved recipe and sampler state. Duplicate a tab to branch. Keep the same model and additional modules loaded.
 
-At completion, use Panels → Add steps to reintroduce noise and denoise to zero, or Hiresfix in the dock to start the configured hires pass immediately. One-tap Hiresfix appends a pass to any completed image, including a previously upscaled result. After completion, Params shows editable Next Hiresfix settings for the pending or newly appended pass, without altering any completed pass or gallery checkpoint. Render current is available in Panels. The Timeline and its passes are always expanded. The dock gallery puts the newest image at the right. Every new gallery entry
+At completion, use Panels → Add steps to reintroduce noise and denoise to zero, or Hiresfix in the dock to start the configured hires pass immediately. One-tap Hiresfix appends a pass to any completed image, including a previously upscaled result. After completion, Params shows editable Next Hiresfix settings for the pending or newly appended pass, without altering any completed pass or gallery checkpoint. Choose the upscaler from the native dropdown populated by Forge’s registered pixel and latent upscalers. Imported upscaler names are preserved. Render current is available in Panels. The Timeline and its passes are always expanded. The dock gallery puts the newest image at the right. Every new gallery entry
 now stores an immutable generation snapshot at the exact point it was added.
 Tap a thumbnail while idle to restore its seed, prompt, passes, cursor,
 scheduled events and Forge latent/RNG state in the current tab; later images
 remain available for moving forward again or making a different continuation.
-Tap the dock preview to browse full-screen, where Restore checkpoint and
-Remove from gallery are also available. While a run is active, thumbnails are
-browse-only until paused. Existing manual checkpoints remain unchanged and
+Tap the dock preview to browse in a taller, pinch-zoomable viewer. Swiping or
+using the arrows between gallery checkpoints restores the selected history
+while keeping the viewer open; Remove is beside the original format badge.
+During an active run, gallery navigation is browse-only until paused. Existing manual checkpoints remain unchanged and
 independent; gallery removal/clearing does not delete them. New still keeps
 the previous gallery visible until the first preview of the new seed arrives.
 Older gallery entries without a saved snapshot, or images whose Forge latent

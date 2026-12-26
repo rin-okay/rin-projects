@@ -3,7 +3,7 @@
 Standalone extension for normal Forge Neo, with no Timeline companion dependency.
 It uses the same sampling implementation as Forge Timeline, so successive hires
 passes start from the preceding completed latent rather than a lossy gallery image.
-Regular untagged generations are left untouched.
+Regular untagged generations are left untouched. Named latent upscalers use the corresponding Forge interpolation and antialiasing modes.
 
 ## Install
 

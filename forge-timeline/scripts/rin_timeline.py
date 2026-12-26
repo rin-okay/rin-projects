@@ -267,6 +267,38 @@ def restore_noise(rng, parent, route):
     return active
 
 
+# Fallback matches the built-in Forge choices when the registry is unavailable.
+LATENT_UPSCALE_MODES = {
+    'Latent': dict(mode='bilinear', antialias=False),
+    'Latent (antialiased)': dict(mode='bilinear', antialias=True),
+    'Latent (bicubic)': dict(mode='bicubic', antialias=False),
+    'Latent (bicubic antialiased)': dict(mode='bicubic', antialias=True),
+    'Latent (nearest)': dict(mode='nearest', antialias=False),
+    'Latent (nearest-exact)': dict(mode='nearest-exact', antialias=False),
+}
+
+
+def latent_modes(shared):
+    modes = getattr(shared, 'latent_upscale_modes', None)
+    return modes if isinstance(modes, dict) and modes else LATENT_UPSCALE_MODES
+
+
+def latent_upscale_options(shared, name):
+    options = latent_modes(shared).get(name)
+    if options is None:
+        raise ValueError('Missing Forge latent upscaler: ' + name)
+    return dict(options)
+
+
+def available_upscalers():
+    try:
+        from modules import shared
+    except ImportError:
+        return list(LATENT_UPSCALE_MODES)
+    return list(dict.fromkeys([*latent_modes(shared),
+        *(u.name for u in getattr(shared, 'sd_upscalers', []) or [])]))
+
+
 def source_latent(route, c, sd, initial, processing, shared):
     from PIL import Image,ImageOps
     import numpy as np
@@ -334,7 +366,7 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
             if base and base['identity']!=identity:
                 raise ValueError('Restore the base pass model before hires fix')
             if base and route['upscaler'].lower().startswith('latent'):
-                source=torch.nn.functional.interpolate(base['x'].to(initial),size=initial.shape[-2:],mode='bilinear')
+                source=torch.nn.functional.interpolate(base['x'].to(initial),size=initial.shape[-2:],**latent_upscale_options(shared,route['upscaler']))
             elif base or (route and route['image']):
                 source=source_latent(route,c,sd,initial,processing,shared)
             @torch.no_grad()
@@ -501,7 +533,7 @@ class Sessions:
 
     def status(self):
         with self.lock:
-            return dict(protocol=2,grouped=True,retention=True,images=[dict(id=k) for k in self.images],seed_nodes=True,latent_decode=True,decode_job=self.decode_job.copy(),job=self.job.copy(), records=[
+            return dict(protocol=2,grouped=True,retention=True,upscalers=available_upscalers(),images=[dict(id=k) for k in self.images],seed_nodes=True,latent_decode=True,decode_job=self.decode_job.copy(),job=self.job.copy(), records=[
                 {k:v for k,v in r.items() if k not in ('png','decoded_png','image','decoded_image','source_png','display_png','decoded_display_png','infotext','x','schedule','rng','identity','history')}
                 for r in self.records.values()])
 

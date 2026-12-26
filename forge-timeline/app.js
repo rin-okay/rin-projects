@@ -959,6 +959,25 @@ function cfgTagDialog(t,part=0){tagTextDialog(t,'CFG schedule',v=>{let q=cfgSour
   document.querySelectorAll('[data-cfg-value],[data-cfg-end]').forEach(el=>el.onchange=()=>{let vals=[...document.querySelectorAll('[data-cfg-value]')],ends=[...document.querySelectorAll('[data-cfg-end]')];$('#pText').value='<'+q.kind+':'+vals.map((v,i)=>v.value+(ends[i].value.trim()?','+ends[i].value.trim():'')).join(':')+'>'});}
  $('#pText').oninput=render;render();
 }
+const defaultUpscalers=['Latent','Latent (antialiased)','Latent (bicubic)','Latent (bicubic antialiased)','Latent (nearest)','Latent (nearest-exact)']
+let forgeUpscalers=defaultUpscalers
+function upscalerOptions(current){
+ current=current||'Latent'
+ return [...new Set([current,...forgeUpscalers])].map(v=>'<option value="'+esc(v)+'"'+(v===current?' selected':'')+'>'+esc(v)+'</option>').join('')
+}
+function updateUpscalers(names){
+ if(!Array.isArray(names)||!names.length)return
+ const choices=[...new Set(names.filter(n=>typeof n==='string'&&n.trim()))]
+ if(!choices.length||JSON.stringify(choices)===JSON.stringify(forgeUpscalers))return
+ forgeUpscalers=choices
+ // Update only the dropdown's options; never replace the form or stored
+ // choice, including imported recipes whose upscaler is not installed.
+ for(const el of document.querySelectorAll('select[data-hires="upscaler"],select#hUp')){
+  const selected=el.value
+  el.innerHTML=upscalerOptions(selected)
+  el.value=selected
+ }
+}
 function canToggleHires(){return !liveLock&&!running&&activeStage===0}
 function canEditHires(){return !liveLock&&!running&&!decodingNow&&(activeStage===0||config._live?.sigma===0)}
 function canHiresNow(){return !liveLock&&!running&&!decodingNow&&config._live?.sigma===0}
@@ -1105,8 +1124,8 @@ function renderHiresSettings(){
  $('#hiresSettingsTitle').textContent=next?'Next Hiresfix':'Hires fix'
  const updateSummary=()=>{$('#hiresSummary').textContent=(next?'Pass '+passIndex+' · ':'')+st.scale+'× · '+st.steps+' steps'+(!enabled&&!next?' · Off':'')}
  updateSummary()
- let fields=[['scale','Upscale','number','0.1',1,limit],['strength','Denoising strength','number','0.05',.01,1],['steps','Steps','range','1',1,300],['cfg','CFG','range','0.1',0,30],['upscaler','Upscaler','text']];
- $('#hiresFields').innerHTML=fields.map(([k,label,type,step,min,max])=>type==='range'?sliderMarkup('hires',k,label,st[k],min,max,step,locked):'<label '+(k==='upscaler'?'class="wide"':'')+'>'+label+'<input data-hires="'+k+'" type="'+type+'" '+(type==='number'?'step="'+step+'" min="'+min+'" max="'+max+'"':'')+' value="'+esc(st[k]??'Latent')+'" '+(locked?'disabled':'')+'></label>').join('');
+ let fields=[['scale','Upscale','number','0.1',1,limit],['strength','Denoising strength','number','0.05',.01,1],['steps','Steps','range','1',1,300],['cfg','CFG','range','0.1',0,30],['upscaler','Upscaler','select']];
+ $('#hiresFields').innerHTML=fields.map(([k,label,type,step,min,max])=>type==='range'?sliderMarkup('hires',k,label,st[k],min,max,step,locked):type==='select'?'<label class="wide">'+label+'<select data-hires="'+k+'" '+(locked?'disabled':'')+'>'+upscalerOptions(st[k])+'</select></label>':'<label '+(k==='upscaler'?'class="wide"':'')+'>'+label+'<input data-hires="'+k+'" type="'+type+'" '+(type==='number'?'step="'+step+'" min="'+min+'" max="'+max+'"':'')+' value="'+esc(st[k]??'Latent')+'" '+(locked?'disabled':'')+'></label>').join('');
  $('#hiresFields').querySelectorAll('[data-hires]').forEach(el=>{bindSliderReadout(el);el.onchange=()=>{
   if(!canEditHires())return
   let k=el.dataset.hires,old=st.steps,field=fields.find(f=>f[0]===k);
@@ -1138,7 +1157,7 @@ function uiState(){syncImg2imgLocks();syncViewerLocks();let e=stateAt();$('#step
  $('#extendBtn').disabled=running||decodingNow||config._live?.sigma!==0||!finished
  $('#hiresNow').disabled=!canHiresNow()
  $('#seedDisplay').textContent='Seed '+config.seed
- $('#hiresEnabled').disabled=!canToggleHires();$('#hiresFields').querySelectorAll('input').forEach(el=>el.disabled=!canEditHires());$('#renderBtn').disabled=running||decodingNow||!config._live;$('#previewBtn').disabled=running||decodingNow;$('#resetBtn').disabled=running||decodingNow;$('#importBtn').disabled=running;$('#checkpointBtn').disabled=running||!config._live;updateActiveTabLabel();updateDockControls();scheduleWorkspaceSave()}
+ $('#hiresEnabled').disabled=!canToggleHires();$('#hiresFields').querySelectorAll('input,select').forEach(el=>el.disabled=!canEditHires());$('#renderBtn').disabled=running||decodingNow||!config._live;$('#previewBtn').disabled=running||decodingNow;$('#resetBtn').disabled=running||decodingNow;$('#importBtn').disabled=running;$('#checkpointBtn').disabled=running||!config._live;updateActiveTabLabel();updateDockControls();scheduleWorkspaceSave()}
 function draw(){syncHiresTags();compile();renderTimeline();renderPackages();configUI();uiState();renderSaves();if(workspaceReady){syncActiveTab();renderWorkspaceTabs();scheduleWorkspaceSave()}}
 let sourcePreviewCache=new Map(),paintRevision=0,paintedPreviewBranch=null,paintedPreviewSpec=null;
 function previewMatchesSnapshot(snap){return !!snap.config._live&&paintedPreviewSpec?.record===snap.config._live.id&&paintedPreviewBranch===snap.branchID}
@@ -1160,6 +1179,7 @@ async function apiLive(data){
  const v=await r.json().catch(()=>({}))
  if(!r.ok)throw Error(v.detail||'Forge returned '+r.status)
  if(!data&&v.protocol!==2)throw Error('Stop Timeline, restart Forge, then start Timeline to load the new bridge.')
+ if(!data)updateUpscalers(v.upscalers)
  return v
 }
 function resolveText(key,st,local,flags=overrides){
@@ -1615,7 +1635,7 @@ if(relative){let previousPlan=plan,previousRows=rows,previousTotal=total;compile
  ({config,stages,packages}=rollback);compile();err.textContent='This node cannot be placed on that side of the selected event with the current sigma resets. Choose another position or type.';return;
  }plan=previousPlan;rows=previousRows;total=previousTotal;}
 $('#dialog').close();recompileFuture();scheduleWorkspaceSave()};if(old)$('#remove').onclick=()=>{stages[si].nodes=stages[si].nodes.filter(x=>x.id!==n.id);if(old.tag){let key=old.tagKey||'positive',source=masterText(key),m=locateTag(source,old);if(m)config.master[key]=source.slice(0,m.start)+source.slice(m.end);rebuildPackages();syncTagNodes()}$('#dialog').close();recompileFuture()}}
-function hiresDialog(i=-1){if(running)return;let st=i>=0?stages[i]:stage('Hiresfix',24,5,.25,1.5);dialog('<div class="sectionhead"><h2>Hiresfix node</h2><button id="cancel">Close</button></div><div class="fields"><label>Upscale<input id="hScale" type="number" step=".1" min="1" value="'+st.scale+'"></label><label>Denoising strength<input id="hStrength" type="number" step=".05" min="0.01" max="1" value="'+st.strength+'"></label><label>Steps<input id="hSteps" type="number" min="1" value="'+st.steps+'"></label><label>CFG<input id="hCfg" type="number" step=".1" value="'+st.cfg+'"></label><label class="wide">Upscaler<input id="hUp" value="'+esc(st.upscaler||'Latent')+'"></label></div><p class="info">Starts a new pass at the end of the preceding pass. Add any node type to its timeline.</p><div class="actions">'+(i>0&&i>activeStage?'<button id="remove" class="danger">Delete pass</button>':'')+'<button id="save" class="primary">Save pass</button></div>');$('#save').onclick=()=>{st.scale=clamp(number($('#hScale').value,1.5),1,8);st.strength=clamp(number($('#hStrength').value,.25),.01,1);st.steps=clamp(Math.round(number($('#hSteps').value,24)),1,300);st.cfg=number($('#hCfg').value,5);st.upscaler=$('#hUp').value;st.nodes.forEach(n=>n.at=clamp(n.at,0,st.steps));if(i<0)stages.push(st);syncTagNodes();$('#dialog').close();recompileFuture()};if($('#remove'))$('#remove').onclick=()=>{if(i===1&&stages.length===2){$('#dialog').close();setHiresEnabled(false)}else{stages.splice(i,1);$('#dialog').close();recompileFuture()}}}
+function hiresDialog(i=-1){if(running)return;let st=i>=0?stages[i]:stage('Hiresfix',24,5,.25,1.5);dialog('<div class="sectionhead"><h2>Hiresfix node</h2><button id="cancel">Close</button></div><div class="fields"><label>Upscale<input id="hScale" type="number" step=".1" min="1" value="'+st.scale+'"></label><label>Denoising strength<input id="hStrength" type="number" step=".05" min="0.01" max="1" value="'+st.strength+'"></label><label>Steps<input id="hSteps" type="number" min="1" value="'+st.steps+'"></label><label>CFG<input id="hCfg" type="number" step=".1" value="'+st.cfg+'"></label><label class="wide">Upscaler<select id="hUp">'+upscalerOptions(st.upscaler)+'</select></label></div><p class="info">Starts a new pass at the end of the preceding pass. Add any node type to its timeline.</p><div class="actions">'+(i>0&&i>activeStage?'<button id="remove" class="danger">Delete pass</button>':'')+'<button id="save" class="primary">Save pass</button></div>');$('#save').onclick=()=>{st.scale=clamp(number($('#hScale').value,1.5),1,8);st.strength=clamp(number($('#hStrength').value,.25),.01,1);st.steps=clamp(Math.round(number($('#hSteps').value,24)),1,300);st.cfg=number($('#hCfg').value,5);st.upscaler=$('#hUp').value;st.nodes.forEach(n=>n.at=clamp(n.at,0,st.steps));if(i<0)stages.push(st);syncTagNodes();$('#dialog').close();recompileFuture()};if($('#remove'))$('#remove').onclick=()=>{if(i===1&&stages.length===2){$('#dialog').close();setHiresEnabled(false)}else{stages.splice(i,1);$('#dialog').close();recompileFuture()}}}
 function nextPromptPosition(){
  if(running)return null;
  let next=plan.slice(cursor).find(e=>e.type==='step');if(!next)return null;
@@ -2071,19 +2091,17 @@ function browserCloseDetail(){
 function lightboxItems(){return lightboxMode==='browser'?browserItems:lightboxGallery}
 function openLightbox(mode,index){
  let detail=$('#browserDetail');if(detail.hidden)$('#viewerMetaDetails').open=false;
- lightboxMode=mode;lightboxIndex=index;
+ galleryRestoreRevision++;lightboxMode=mode;lightboxIndex=index;
  if(!lightboxItems().length)return;
  detail.hidden=false;paintLightbox();beginPopout(detail,$('#lightboxCard'),browserCloseDetail,$('#browserClose'));
 }
 function paintLightbox(){
  let list=lightboxItems(),item=list[lightboxIndex];if(!item)return;
- let img=$('#viewerImage'),isBrowser=lightboxMode==='browser';let dims=isBrowser?item:item.spec;$('#lightboxStage').style.setProperty('--lightbox-ratio',Math.max(0.3,Math.min(4,(Number(dims.width)||864)/(Number(dims.height)||488))));
+ let img=$('#viewerImage'),isBrowser=lightboxMode==='browser';let dims=isBrowser?item:item.spec;$('#lightboxStage').style.setProperty('--lightbox-ratio',Math.max(0.3,Math.min(4,(Number(dims.width)||864)/(Number(dims.height)||488)))/1.7);
  viewerItem=isBrowser?item:null;
  const galleryEntry=!isBrowser&&!item.transient?gallery.find(g=>g.id===item.id):null
- $('#lightboxBottom').hidden=!isBrowser&&!galleryEntry;$('#viewerGalleryActions').hidden=!galleryEntry;$('#viewerSummary').hidden=!isBrowser&&!galleryEntry;
- $('#viewerRestoreGallery').hidden=!galleryRestorable(galleryEntry);
- $('#viewerRestoreGallery').disabled=liveLock||running||decodingNow;
- $('#viewerRemoveGallery').disabled=liveLock||running||decodingNow;$('#viewerMetaDetails').hidden=!isBrowser;
+ $('#lightboxBottom').hidden=!isBrowser;$('#viewerRemoveGallery').hidden=!galleryEntry;
+ $('#viewerSummary').hidden=!isBrowser;$('#viewerMetaDetails').hidden=!isBrowser;
  lightboxZoom.reset();
  if(isBrowser){
   let f=item.fields;img.alt=item.name;$('#viewerName').textContent=browserName(item);
@@ -2091,9 +2109,7 @@ function paintLightbox(){
   $('#viewerMetadata').textContent=viewerMetadataText(item);
  }else{
   let f=item.spec;img.alt=item.transient?'Current preview at step '+f.step:item.branch+' render at step '+f.step;
-  $('#viewerName').textContent=(item.transient?'Current preview':item.branch)+' · step '+f.step;
-  $('#viewerSummary').textContent=f.width+'×'+f.height+' · σ '+Number(f.sigma||0).toFixed(2)+' · Seed '+f.seed+(galleryEntry&&!galleryRestorable(galleryEntry)?' · Image only':'');
-  $('#viewerMetadata').textContent=(item.transient?'current preview':'render')+'\nStep: '+f.step+'\nSigma: '+Number(f.sigma||0).toFixed(3)+'\nSeed: '+f.seed+'\nSize: '+f.width+'x'+f.height+(f.lastNoiseSeed==null?'':'\nNoise seed: '+f.lastNoiseSeed);
+  $('#viewerName').textContent=(item.transient?'Current preview':item.branch)+' · step '+f.step+(galleryEntry&&!galleryRestorable(galleryEntry)?' · Image only':'');
  }
  $('#viewerPosition').textContent=(lightboxIndex+1).toLocaleString()+' / '+list.length.toLocaleString();
  $('#viewerPrev').disabled=lightboxIndex===0;$('#viewerNext').disabled=lightboxIndex===list.length-1;
@@ -2108,19 +2124,20 @@ function paintLightbox(){
 function selectBrowserItem(item){if(!item)return;let index=browserItems.findIndex(i=>i.id===item.id);if(index>=0)openLightbox('browser',index)}
 function openGalleryImage(id){lightboxGallery=gallery.slice().reverse();let index=lightboxGallery.findIndex(g=>g.id===id);if(index>=0)openLightbox('gallery',index)}
 let galleryRestoreRevision=0
-async function restoreGalleryImage(id){
+async function restoreGalleryImage(id,{keepViewer=false,transient=null}={}){
  const revision=++galleryRestoreRevision
- const item=gallery.find(g=>g.id===id)
+ const item=transient||gallery.find(g=>g.id===id)
+ const exists=()=>transient?lightboxGallery.includes(item):gallery.includes(item)
  if(!item)return false
  if(liveLock||running||decodingNow){failLive(Error('Pause generation before restoring a gallery checkpoint.'));return false}
- if(!galleryRestorable(item)){openGalleryImage(id);return false}
+ if(!galleryRestorable(item)){if(!keepViewer)openGalleryImage(id);return false}
  // Check the actual Forge latent, not just the availability of the image URL.
  const tabId=branchID
  try{
   const {records}=await apiLive()
-  if(revision!==galleryRestoreRevision||liveLock||running||branchID!==tabId||!gallery.includes(item))return false
+  if(revision!==galleryRestoreRevision||liveLock||running||decodingNow||branchID!==tabId||!exists())return false
   if(!records.some(r=>r.id===item.spec.record)){
-   item.latentAvailable=false;storeGallery();renderGallery();openGalleryImage(id)
+   item.latentAvailable=false;if(!transient)storeGallery();renderGallery();if(!keepViewer)openGalleryImage(id);else if(!$('#browserDetail').hidden&&lightboxMode==='gallery')paintLightbox()
    failLive(Error('This image is still viewable, but its Forge checkpoint has expired.'));return false
   }
   const next=copyState(item.state),idBefore=branchID,nameBefore=branchName
@@ -2133,9 +2150,9 @@ async function restoreGalleryImage(id){
   next.previewSpec.branch=nameBefore
   const tab={id:idBefore,name:nameBefore,state:next,checkpointId:null},index=workspaceTabs.findIndex(t=>t.id===idBefore)
   if(index>=0)workspaceTabs[index]=tab;else workspaceTabs.push(tab)
-  if(!$('#browserDetail').hidden)browserCloseDetail()
+  if(!keepViewer&&!$('#browserDetail').hidden)browserCloseDetail()
   loadTabState(tab,{skipPause:true})
-  gallerySelected=item.id;renderGallery()
+  gallerySelected=transient?null:item.id;renderGallery()
   return true
  }catch(e){failLive(e);return false}
 }
@@ -2160,7 +2177,11 @@ function openDockPreview(){
  if(match<0)match=lightboxGallery.findIndex(g=>g.src===src);
  if(match>=0){openLightbox('gallery',match);return}
  let e=stateAt(),spec=copyState(previewSpec||{render:false,step:activeStep,sigma:e.to,width:e.width,height:e.height,seed:config.seed,lastNoiseSeed});
- lightboxGallery.push({id:'current-preview',transient:true,src,branch:branchName,spec});
+ const transient={id:'current-preview',transient:true,src,branch:branchName,spec};
+ if(!running&&!liveLock&&!decodingNow&&spec.record&&config._live?.id===spec.record){
+  transient.state=takeSnapshot();transient.state.previewSpec=copyState(spec)
+ }
+ lightboxGallery.push(transient);
  openLightbox('gallery',lightboxGallery.length-1);
 }
 let dockPressAt=0,dockMenuAt=0
@@ -2173,6 +2194,12 @@ function moveLightbox(delta){
  if($('#browserDetail').hidden)return;
  let index=lightboxIndex+delta;if(index<0||index>=lightboxItems().length){lightboxZoom.reset();return}
  lightboxIndex=index;paintLightbox();
+ if(lightboxMode!=='gallery')return
+ // A swipe or arrow is a checkpoint selection, not merely an image change.
+ // Ignore obsolete asynchronous responses during quick navigation.
+ const item=lightboxGallery[index]
+ if(running||liveLock||decodingNow||!galleryRestorable(item)){galleryRestoreRevision++;return}
+ return restoreGalleryImage(item.id,{keepViewer:true,transient:item.transient?item:null})
 }
 $('#viewerPrev').onclick=()=>moveLightbox(-1);$('#viewerNext').onclick=()=>moveLightbox(1);
 // Both preview surfaces share the same pinch/pan behavior. Touch retains
@@ -2310,7 +2337,7 @@ function viewerMetadataText(item,mode){
  return item.prompt+'\nNegative prompt: '+item.negative+'\n'+Object.entries(f).map(([k,v])=>k+': '+(/[,"\n\\]/.test(String(v))?JSON.stringify(String(v)):v)).join(', ');
 }
 function syncViewerLocks(){
- for(let id of ['viewerToTxt','viewerToImg','viewerRestoreGallery','viewerRemoveGallery'])$('#'+id).disabled=running||liveLock||decodingNow;
+ for(let id of ['viewerToTxt','viewerToImg','viewerRemoveGallery'])$('#'+id).disabled=running||liveLock||decodingNow;
 }
 function renderViewer(){buildBrowserItems();syncViewerLocks();requestAnimationFrame(layoutBrowser)}
 function importViewerImage(mode){
@@ -2323,7 +2350,6 @@ function importViewerImage(mode){
 document.querySelectorAll('[data-viewer-folder]').forEach(b=>b.onclick=()=>{browserScrollByFolder[viewerFolder]=$('#browserScroll').scrollTop;viewerFolder=b.dataset.viewerFolder;browserCloseDetail();buildBrowserItems(true);$('#browserScroll').scrollTop=browserScrollByFolder[viewerFolder]||0;scheduleBrowserWindow()});
 $('#viewerToTxt').onclick=()=>importViewerImage('txt2img');
 $('#viewerToImg').onclick=()=>importViewerImage('img2img');
-$('#viewerRestoreGallery').onclick=()=>restoreGalleryImage(lightboxGallery[lightboxIndex]?.id)
 $('#viewerRemoveGallery').onclick=()=>removeGalleryImage(lightboxGallery[lightboxIndex]?.id)
 let gallerySaveTimer;
 $('#galleryContext3').onclick=()=>pkgDialog();

@@ -29,49 +29,6 @@ def lossless_png(image):
     return buf.getvalue()
 
 
-def photo_compatible_webp(data):
-    """Remove export EXIF/XMP without re-encoding the compressed WebP pixels.
-
-    Gradio's gallery cache normally has no Forge-added generation EXIF.
-    Keep all image/alpha/ICC chunks and the original quality/lossless coding.
-    """
-    if len(data)<12 or data[:4]!=b'RIFF' or data[8:12]!=b'WEBP':
-        raise ValueError('Photos WebP requires a WebP image')
-    if int.from_bytes(data[4:8],'little')+8!=len(data):
-        raise ValueError('Invalid WebP RIFF size')
-    chunks=[]
-    changed=False
-    pos=12
-    while pos<len(data):
-        if pos+8>len(data):
-            raise ValueError('Invalid WebP chunk')
-        kind=data[pos:pos+4]
-        size=int.from_bytes(data[pos+4:pos+8],'little')
-        end=pos+8+size+(size&1)
-        if end>len(data):
-            raise ValueError('Truncated WebP chunk')
-        chunk=data[pos:end]
-        if kind in (b'EXIF',b'XMP '):
-            changed=True
-        elif kind==b'VP8X':
-            if size!=10:
-                raise ValueError('Invalid WebP VP8X header')
-            # EXIF and XMP flags; retain alpha, ICC and animation.
-            flags=chunk[8]&~0x0c
-            changed|=flags!=chunk[8]
-            chunks.append(chunk[:8]+bytes([flags])+chunk[9:])
-        else:
-            chunks.append(chunk)
-        pos=end
-    if not changed:
-        return data
-    # A simple WebP needs no extended header when metadata was its only feature.
-    if len(chunks)==2 and chunks[0][:4]==b'VP8X' and chunks[0][8]==0 and chunks[1][:4] in (b'VP8 ',b'VP8L'):
-        chunks=chunks[1:]
-    body=b'WEBP'+b''.join(chunks)
-    return b'RIFF'+len(body).to_bytes(4,'little')+body
-
-
 def encode_image(image, infotext, timeline, opts, saver):
     """Use Forge's native saving routine without adding files to its gallery."""
     fmt = str(opts.samples_format).lower().lstrip('.')
@@ -490,9 +447,8 @@ def mount(_, app):
         if request.method=='GET':
             if op=='state':
                 return sessions.status()
-            photos=op.endswith('-photos')
             display=op.endswith('-display')
-            key=op.removesuffix('-display').removesuffix('-photos')
+            key=op.removesuffix('-display')
             decoded=key.endswith('-latent')
             key=key.removesuffix('-latent')
             data=None
@@ -500,13 +456,8 @@ def mount(_, app):
                 if key in sessions.records:
                     data,fmt=image_response_data(sessions.records[key],decoded,display)
             if data is not None:
-                if photos:
-                    from starlette.concurrency import run_in_threadpool
-                    if fmt!='webp':
-                        raise HTTPException(404,'Photos copy is only needed for WebP')
-                    data=await run_in_threadpool(photo_compatible_webp,data)
                 return Response(data,media_type=IMAGE_TYPES[fmt],headers={
-                    'Content-Disposition':f'inline; filename="timeline-{key}'+('-latent' if decoded else '')+('-photos' if photos else '-display' if display else '')+'.'+fmt+'"'})
+                    'Content-Disposition':f'inline; filename="timeline-{key}'+('-latent' if decoded else '')+('-display' if display else '')+'.'+fmt+'"'})
         if request.method=='POST' and op=='command':
             try:
                 payload=await request.json()

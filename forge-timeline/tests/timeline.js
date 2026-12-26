@@ -70,8 +70,9 @@ function testWorkflow(text=testSample){
  await run();console.log('pause',activeStep,paused,checkpoints.length)
  if(activeStep!==12||!paused)throw Error('pause')
  const prevId=config._live.id, prevJobs=jobs.length, prevCount=gallery.length
- if(photoPreviewPath(prevId,false,'webp','original',true)!=='/'+prevId+'-photos.webp'||photoPreviewPath(prevId,false,'webp','original',false)!=='original'||photoPreviewPath(prevId,true,'jpeg','jpeg',true)!=='jpeg')throw Error('Photos-specific preview paths')
- if(!$('#dockImage').src.endsWith('.webp'))throw Error('native preview extension')
+ if($('#dockImage').src!=='/'+prevId+'.webp')throw Error('native preview must use original WebP')
+ openDockPreview()
+ if($('#viewerImage').src!=='/'+prevId+'.webp'||$('#viewerOpenPNG').href!=='/'+prevId+'.webp')throw Error('lightbox must use original WebP')
  await manualDecode()
  if(activeStep!==12||!paused||config._live.id!==prevId||jobs.length!==prevJobs||gallery.length!==prevCount+1||!gallery[0].spec.decoded)throw Error('latent decode changed generation '+JSON.stringify({activeStep,paused,id:config._live.id,prevId,jobs:jobs.length,prevJobs,gallery:gallery.length,prevCount,decoded:gallery[0]?.spec.decoded,liveLock,running}))
  if(!gallery[0].src.endsWith('-latent.jpeg')||gallery[0].spec.format!=='jpeg'||!imagePath(prevId,false,'heif').endsWith('-display.png')||!imagePath(prevId,false,'heif',true).endsWith('.heif'))throw Error('image format paths')

@@ -16,9 +16,9 @@ class Backend(BaseHTTPRequestHandler):
     def do_GET(self):
         assert self.headers['X-Timeline-Key']=='test-internal-key'
         self.send_response(200)
-        image=bool(re.fullmatch(r'/[0-9a-f]{32}(?:-latent)?(?:-display|-photos)?',self.path))
-        jpeg=image and self.path[1:33]=='b'*32 and not self.path.endswith(('-display','-photos'))
-        webp=image and self.path.endswith('-photos')
+        image=bool(re.fullmatch(r'/[0-9a-f]{32}(?:-latent)?(?:-display)?',self.path))
+        jpeg=image and self.path[1:33]=='b'*32 and not self.path.endswith('-display')
+        webp=image and self.path[1:33]=='c'*32 and not self.path.endswith('-display')
         self.send_header('Content-Type','image/webp' if webp else 'image/jpeg' if jpeg else 'image/png' if image else 'application/json')
         if jpeg:self.send_header('Content-Disposition','inline; filename="timeline-'+self.path[1:]+'.jpeg"')
         self.end_headers()
@@ -86,13 +86,18 @@ class TestCompanion(unittest.TestCase):
                 self.assertEqual(r.headers.get_content_type(),'image/jpeg')
                 self.assertEqual(r.headers['Content-Disposition'],'inline; filename="timeline-'+uid+suffix+'"')
                 self.assertEqual(r.read(),b'jpeg-bytes')
-        for suffix in ('-display.png','-photos.webp','-latent-photos.webp'):
+        for suffix in ('-display.png','.webp','-latent.webp'):
+            uid='c'*32 if suffix.endswith('.webp') else 'b'*32
             with urlopen(self.url+'/'+uid+suffix) as r:
                 is_webp=suffix.endswith('.webp')
                 self.assertEqual(r.headers.get_content_type(),'image/webp' if is_webp else 'image/png')
                 self.assertEqual(r.read(),b'webp-bytes' if is_webp else PNG)
                 self.assertNotIn('Content-Security-Policy',r.headers)
                 self.assertEqual(r.headers['Content-Disposition'],'inline; filename="timeline-'+uid+suffix+'"')
+
+        with self.assertRaises(HTTPError) as exc:
+            urlopen(self.url+'/'+uid+'-photos.webp')
+        self.assertEqual(exc.exception.code,404)
 
     def test_native_image_head_and_range(self):
         path=self.url+'/'+('a'*32)+'.png'

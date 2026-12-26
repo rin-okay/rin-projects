@@ -62,6 +62,23 @@ function testWorkflow(text=testSample){
  }
  assert.equal(await readImageMetadata(file,s=>uploadStatus.push(s)),testSample)
  assert.deepEqual(uploadStatus,['Reading image…','Reading metadata…'])
+ // The custom popup is a div. A native dialog.open check loses successful imports.
+ const originalDialog=dialog,previousPopout=activePopout
+ let popupHtml
+ dialog=html=>{popupHtml=html;activePopout={layer:modalLayer,card:modal}}
+ modal.open=undefined
+ $('#importBtn').onclick()
+ const picker=$('#importImageFile')
+ picker.files=[file]
+ $('#raw').isConnected=true
+ await picker.onchange()
+ assert.equal($('#importImageStatus').textContent,'Metadata loaded')
+ assert.equal($('#raw').value,testSample)
+ assert.equal($('#save').disabled,false)
+ assert.equal(picker.disabled,false)
+ assert(popupHtml.includes('id="importImageFile" type="file" accept="image/*"'))
+ assert(!popupHtml.includes('multiple'))
+ dialog=originalDialog;activePopout=previousPopout
  global.fetch=async()=>({ok:false,status:400,json:async()=>({detail:'No Forge metadata'})})
  await assert.rejects(readImageMetadata(file),/No Forge metadata/)
  await assert.rejects(readImageMetadata({size:0}),/32 MiB/)

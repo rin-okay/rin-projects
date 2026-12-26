@@ -2391,17 +2391,16 @@ async function readImageMetadata(file,onStatus=()=>{},timeoutMs=45000){
  }finally{clearTimeout(timer)}
 }
 $('#importBtn').onclick=()=>{
- dialog('<div class="sectionhead"><h2>Import Forge metadata</h2><button id="cancel">Close</button></div><div class="row"><button id="importImageBtn" type="button">Upload image</button><span id="importImageStatus" class="muted tiny" role="status"></span></div><input id="importImageFile" type="file" accept="image/*,.webp,.png,.jpg,.jpeg,.avif,.jxl,.heif,.heic" hidden><p class="muted">Choose an original saved image or paste generation parameters.</p><textarea id="raw" style="margin-top:12px">'+esc(currentMetadata())+'</textarea><p id="importError" class="notice" role="alert"></p><div class="actions"><button id="save" class="primary">Convert to timeline</button></div>')
- const picker=$('#importImageFile'),upload=$('#importImageBtn'),status=$('#importImageStatus'),rawField=$('#raw'),error=$('#importError'),save=$('#save')
- upload.onclick=()=>picker.click()
+ dialog('<div class="sectionhead"><h2>Import Forge metadata</h2><button id="cancel">Close</button></div><div class="row"><label class="img-upload" id="importImageBtn">Upload image<input id="importImageFile" type="file" accept="image/*"></label><span id="importImageStatus" class="muted tiny" role="status"></span></div><p class="muted">Choose an original saved image or paste generation parameters.</p><textarea id="raw" style="margin-top:12px">'+esc(currentMetadata())+'</textarea><p id="importError" class="notice" role="alert"></p><div class="actions"><button id="save" class="primary">Convert to timeline</button></div>')
+ const picker=$('#importImageFile'),status=$('#importImageStatus'),rawField=$('#raw'),error=$('#importError'),save=$('#save')
  picker.onchange=async()=>{
   const file=picker.files?.[0];if(!file)return
-  upload.disabled=save.disabled=rawField.disabled=true;error.textContent='';status.textContent='Reading image…'
+  picker.disabled=save.disabled=rawField.disabled=true;error.textContent='';status.textContent='Reading image…'
   try{
    const info=await readImageMetadata(file,message=>{if(status.isConnected)status.textContent=message})
-   if(rawField.isConnected&&$('#dialog').open){rawField.value=info;status.textContent='Metadata loaded'}
+   if(rawField.isConnected&&activePopout?.card===modal){rawField.value=info;status.textContent='Metadata loaded'}
   }catch(e){if(rawField.isConnected){error.textContent=e.message;status.textContent=''}}
-  finally{picker.value='';if(rawField.isConnected)upload.disabled=save.disabled=rawField.disabled=false}
+  finally{picker.value='';if(rawField.isConnected)picker.disabled=save.disabled=rawField.disabled=false}
  }
  save.onclick=()=>{try{if(liveLock)throw Error('Pause generation before importing metadata.');importMeta(rawField.value);$('#dialog').close();repaint()}catch(e){error.textContent=e.message}}
 }

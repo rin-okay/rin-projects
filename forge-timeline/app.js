@@ -1035,6 +1035,11 @@ function imagePath(id,decoded=false,fmt='png',original=false){
  fmt=imageFormat(fmt);const fallback=!original&&['jxl','heif'].includes(fmt);
  return '/'+id+(decoded?'-latent':'')+(fallback?'-display.png':'.'+fmt)
 }
+function applePhotoClient(){return /iPhone|iPad|iPod/i.test(navigator.userAgent||'')||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1)}
+function photoPath(id,decoded=false){return '/'+id+(decoded?'-latent':'')+'-photos.png'}
+function photoPreviewPath(id,decoded,fmt,src,apple=applePhotoClient()){
+ return apple&&id&&!['png','jpg','jpeg'].includes(imageFormat(fmt))?photoPath(id,decoded):src
+}
 async function decodeLive(){
  const rec=config._live
  if(!rec)throw Error('Generate a latent first.')
@@ -1067,10 +1072,11 @@ async function paintLive(render=false,saved=null,record=false,decoded=false){
  const fmt=imageFormat(saved?.format||(decoded?rec?.decoded_format:rec?.format));
  const src=id?imagePath(id,decoded,fmt):stages[0].img2img?config.img2imgImage?.data:null
  if(!src){$('#dockImage').hidden=true;$('#dockImage').removeAttribute('src');c.width=480;c.height=270;previewSpec=null;paintedPreviewSpec=null;paintedPreviewBranch=null;gallerySelected=null;renderGallery();return}
- const img=await loadPixels(src)
+ let displaySrc=photoPreviewPath(id,decoded,fmt,src),img;
+ try{img=await loadPixels(displaySrc)}catch(e){if(displaySrc===src)throw e;displaySrc=src;img=await loadPixels(src)}
  if(rev!==paintRevision)return
  c.width=img.width;c.height=img.height;c.getContext('2d').drawImage(img,0,0)
- $('#dockImage').src=src;$('#dockImage').hidden=false
+ $('#dockImage').src=displaySrc;$('#dockImage').hidden=false
  const spec=saved||{step:activeStep,sigma:rec?.sigma??0,width:c.width,height:c.height,seed:config.seed,latentKey,lastNoiseSeed,record:id,render,decoded,format:fmt,metadata:id?currentMetadata():null,folder:stages[0].img2img?'img2img':'txt2img',branch:branchName}
  previewSpec=copyState(spec);paintedPreviewBranch=branchID;paintedPreviewSpec=copyState(spec)
  lastPreview=spec.step;gallerySelected=null
@@ -1687,18 +1693,24 @@ function paintLightbox(){
  $('#lightboxBottom').hidden=!isBrowser;$('#viewerSummary').hidden=!isBrowser;$('#viewerMetaDetails').hidden=!isBrowser;
  img.style.transform='';img.style.opacity='';
  if(isBrowser){
-  let f=item.fields;img.src=viewerSrc(item);img.alt=item.name;$('#viewerName').textContent=browserName(item);
+  let f=item.fields;img.alt=item.name;$('#viewerName').textContent=browserName(item);
   $('#viewerSummary').textContent=f.Steps+' steps · '+f.Sampler+' / '+f['Schedule type']+' · CFG '+f['CFG scale']+' · '+item.width+'×'+item.height;
   $('#viewerMetadata').textContent=viewerMetadataText(item);
  }else{
-  let f=item.spec;img.src=item.src;img.alt=item.transient?'Current preview at step '+f.step:item.branch+' render at step '+f.step;
+  let f=item.spec;img.alt=item.transient?'Current preview at step '+f.step:item.branch+' render at step '+f.step;
   $('#viewerName').textContent=(item.transient?'Current preview':item.branch)+' · step '+f.step;
   $('#viewerSummary').textContent=f.width+'×'+f.height+' · σ '+Number(f.sigma||0).toFixed(2)+' · Seed '+f.seed;
   $('#viewerMetadata').textContent=(item.transient?'current preview':'render')+'\nStep: '+f.step+'\nSigma: '+Number(f.sigma||0).toFixed(3)+'\nSeed: '+f.seed+'\nSize: '+f.width+'x'+f.height+(f.lastNoiseSeed==null?'':'\nNoise seed: '+f.lastNoiseSeed);
  }
  $('#viewerPosition').textContent=(lightboxIndex+1).toLocaleString()+' / '+list.length.toLocaleString();
  $('#viewerPrev').disabled=lightboxIndex===0;$('#viewerNext').disabled=lightboxIndex===list.length-1;
- const pngLink=$('#viewerOpenPNG'),src=isBrowser?viewerSrc(item,true):item.spec.record?imagePath(item.spec.record,!!item.spec.decoded,item.spec.format,true):item.src;pngLink.href=src;pngLink.textContent=src.startsWith('data:')?'Image':imageFormat(isBrowser?item.format:item.spec.format).toUpperCase();
+ const imageId=isBrowser?item.file:item.spec.record,decoded=!!(isBrowser?item.decoded:item.spec.decoded),fmt=isBrowser?item.format:item.spec.format;
+ const regular=isBrowser?viewerSrc(item):item.src,display=photoPreviewPath(imageId,decoded,fmt,regular);
+ img.onerror=()=>{if(img.getAttribute('src')===display&&display!==regular){img.onerror=null;img.src=regular}};
+ img.src=display;
+ const pngLink=$('#viewerOpenPNG'),src=isBrowser?viewerSrc(item,true):imageId?imagePath(imageId,decoded,fmt,true):item.src;pngLink.href=src;pngLink.textContent=src.startsWith('data:')?'Image':imageFormat(fmt).toUpperCase();
+ const photosLink=$('#viewerPhotosPNG');photosLink.hidden=!imageId||!applePhotoClient()||src.startsWith('data:');
+ if(!photosLink.hidden)photosLink.href=photoPath(imageId,decoded);
  // Browsers block top-level navigation to data URLs; download local inputs instead.
  if(src.startsWith('data:'))pngLink.download='timeline-source.'+(src.startsWith('data:image/jpeg')?'jpg':src.startsWith('data:image/webp')?'webp':'png');else pngLink.removeAttribute('download');
  $('#viewerImports').hidden=!isBrowser;syncViewerLocks();browserRendered='';scheduleBrowserWindow();
@@ -1708,7 +1720,7 @@ function openGalleryImage(id){lightboxGallery=gallery.slice();let index=lightbox
 function openDockPreview(){
  if(!previewSpec&&!gallery.length)return;
  if(!previewSpec){openGalleryImage(gallery[0].id);return}
- let src=$('#dockImage').getAttribute('src');if(!src)return;
+ let src=previewSpec.record?imagePath(previewSpec.record,!!previewSpec.decoded,previewSpec.format):$('#dockImage').getAttribute('src');if(!src)return;
  lightboxGallery=gallery.slice();
  let match=lightboxGallery.findIndex(g=>g.id===gallerySelected&&g.src===src);
  if(match<0)match=lightboxGallery.findIndex(g=>g.src===src);

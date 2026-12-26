@@ -29,6 +29,15 @@ def lossless_png(image):
     return buf.getvalue()
 
 
+def photo_compatible_png(data):
+    """A clean RGB PNG copy of the exported pixels, for iOS Photos."""
+    from PIL import Image, ImageOps
+    with Image.open(io.BytesIO(data)) as src:
+        image = ImageOps.exif_transpose(src).convert('RGB')
+        image.info.clear()
+        return lossless_png(image)
+
+
 def encode_image(image, infotext, timeline, opts, saver):
     """Use Forge's native saving routine without adding files to its gallery."""
     fmt = str(opts.samples_format).lower().lstrip('.')
@@ -447,16 +456,22 @@ def mount(_, app):
         if request.method=='GET':
             if op=='state':
                 return sessions.status()
+            photos=op.endswith('-photos')
+            display=op.endswith('-display')
+            key=op.removesuffix('-display').removesuffix('-photos')
+            decoded=key.endswith('-latent')
+            key=key.removesuffix('-latent')
+            data=None
             with sessions.lock:
-                display=op.endswith('-display')
-                key=op.removesuffix('-display')
-                decoded=key.endswith('-latent')
-                key=key.removesuffix('-latent')
                 if key in sessions.records:
                     data,fmt=image_response_data(sessions.records[key],decoded,display)
-                    if data is not None:
-                        return Response(data,media_type=IMAGE_TYPES[fmt],headers={
-                            'Content-Disposition':f'inline; filename="timeline-{key}'+('-latent' if decoded else '')+('-display' if display else '')+'.'+fmt+'"'})
+            if data is not None:
+                if photos:
+                    from starlette.concurrency import run_in_threadpool
+                    data=await run_in_threadpool(photo_compatible_png,data)
+                    fmt='png'
+                return Response(data,media_type=IMAGE_TYPES[fmt],headers={
+                    'Content-Disposition':f'inline; filename="timeline-{key}'+('-latent' if decoded else '')+('-photos' if photos else '-display' if display else '')+'.'+fmt+'"'})
         if request.method=='POST' and op=='command':
             try:
                 payload=await request.json()

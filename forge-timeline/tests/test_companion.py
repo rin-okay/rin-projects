@@ -16,8 +16,8 @@ class Backend(BaseHTTPRequestHandler):
     def do_GET(self):
         assert self.headers['X-Timeline-Key']=='test-internal-key'
         self.send_response(200)
-        image=bool(re.fullmatch(r'/[0-9a-f]{32}(?:-latent)?(?:-display)?',self.path))
-        jpeg=image and self.path[1:33]=='b'*32 and not self.path.endswith('-display')
+        image=bool(re.fullmatch(r'/[0-9a-f]{32}(?:-latent)?(?:-display|-photos)?',self.path))
+        jpeg=image and self.path[1:33]=='b'*32 and not self.path.endswith(('-display','-photos'))
         self.send_header('Content-Type','image/jpeg' if jpeg else 'image/png' if image else 'application/json')
         if jpeg:self.send_header('Content-Disposition','inline; filename="timeline-'+self.path[1:]+'.jpeg"')
         self.end_headers()
@@ -73,9 +73,11 @@ class TestCompanion(unittest.TestCase):
                 self.assertEqual(r.headers.get_content_type(),'image/jpeg')
                 self.assertEqual(r.headers['Content-Disposition'],'inline; filename="timeline-'+uid+suffix+'"')
                 self.assertEqual(r.read(),b'jpeg-bytes')
-        with urlopen(self.url+'/'+uid+'-display.png') as r:
-            self.assertEqual(r.headers.get_content_type(),'image/png')
-            self.assertEqual(r.read(),PNG)
+        for suffix in ('-display.png','-photos.png','-latent-photos.png'):
+            with urlopen(self.url+'/'+uid+suffix) as r:
+                self.assertEqual(r.headers.get_content_type(),'image/png')
+                self.assertEqual(r.read(),PNG)
+                self.assertEqual(r.headers['Content-Disposition'],'inline; filename="timeline-'+uid+suffix+'"')
 
     def test_native_image_head_and_range(self):
         path=self.url+'/'+('a'*32)+'.png'

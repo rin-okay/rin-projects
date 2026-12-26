@@ -82,7 +82,7 @@ class Handler(BaseHTTPRequestHandler):
             if not re.fullmatch('[0-9]{1,8}',size) or not 0<int(size)<=12582912:
                 return self.reply(400,b'{"detail":"Invalid command size"}')
             body=self.rfile.read(int(size))
-        elif self.command not in ('GET','HEAD') or not re.fullmatch(r'/(state|[0-9a-f]{32}(?:-latent)?(?:-display)?(?:\.(?:png|jpg|jpeg|webp|avif|jxl|heif))?)',self.path):
+        elif self.command not in ('GET','HEAD') or not re.fullmatch(r'/(state|[0-9a-f]{32}(?:-latent)?(?:-display|-photos)?(?:\.(?:png|jpg|jpeg|webp|avif|jxl|heif))?)',self.path):
             return self.reply(404,b'{}')
         backend_path=re.sub(r'\.(png|jpg|jpeg|webp|avif|jxl|heif)$','',self.path)
         req=request.Request(self.server.target+backend_path,body,headers={
@@ -92,8 +92,8 @@ class Handler(BaseHTTPRequestHandler):
                 types={'image/png':'png','image/jpeg':'jpg','image/webp':'webp','image/avif':'avif','image/jxl':'jxl','image/heif':'heif'}
                 mime=res.headers.get_content_type()
                 filename=None
-                if mime in types and re.fullmatch(r'/[0-9a-f]{32}(?:-latent)?(?:-display)?',backend_path):
-                    native=re.fullmatch(r'inline; filename="(timeline-[0-9a-f]{32}(?:-latent)?(?:-display)?\.(?:png|jpg|jpeg|webp|avif|jxl|heif))"',res.headers.get('Content-Disposition',''))
+                if mime in types and re.fullmatch(r'/[0-9a-f]{32}(?:-latent)?(?:-display|-photos)?',backend_path):
+                    native=re.fullmatch(r'inline; filename="(timeline-[0-9a-f]{32}(?:-latent)?(?:-display|-photos)?\.(?:png|jpg|jpeg|webp|avif|jxl|heif))"',res.headers.get('Content-Disposition',''))
                     filename=native.group(1) if native else 'timeline-'+backend_path[1:]+'.'+types[mime]
                 elif mime not in types:
                     mime='application/json'

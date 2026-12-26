@@ -115,6 +115,19 @@ class Tests(unittest.TestCase):
             self.assertEqual(api['image_response_data'](dict(image=data,format=fmt)),(data,fmt))
         self.assertEqual(api['image_response_data'](dict(decoded_image=b'raw',decoded_format='heif',decoded_display_png=b'png'),True,True),(b'png','png'))
 
+    def test_photo_compatible_png(self):
+        import io
+        from PIL import Image
+        image=Image.new('RGB',(12,8),(200,100,50))
+        buf=io.BytesIO()
+        image.save(buf,format='WEBP',lossless=True,exif=b'Exif\x00\x00')
+        png=api['photo_compatible_png'](buf.getvalue())
+        with Image.open(io.BytesIO(png)) as result:
+            self.assertEqual(result.format,'PNG')
+            self.assertEqual(result.mode,'RGB')
+            self.assertEqual(result.tobytes(),image.tobytes())
+            self.assertNotIn('exif',result.info)
+
     def test_rewind_and_resume(self):
         route=api['route_options']
         parent=dict(step=14,position=14,strength=1)

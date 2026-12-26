@@ -10,7 +10,7 @@ import zipfile
 
 REPO = 'rin-okay/rin-projects'
 SUBDIR = 'forge-timeline'
-REQUIRED = {'companion.py','index.html','style.css','app.js','scripts/rin_timeline.py'}
+REQUIRED = {'companion.py','index.html','timeline.css','app.js','scripts/rin_timeline.py'}
 LIMIT = 32*1024*1024
 
 

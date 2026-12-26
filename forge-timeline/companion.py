@@ -75,8 +75,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.path in scripts:
                 return self.reply(200,scripts[self.path].read_bytes(),'text/javascript; charset=utf-8')
             return self.reply(404,b'{}')
-        if self.command=='GET' and self.path in ('/app.js','/style.css'):
-            name,mime={'/':('index.html','text/html; charset=utf-8'),'/app.js':('app.js','text/javascript'),'/style.css':('style.css','text/css')}[self.path]
+        if self.command=='GET' and self.path in ('/app.js','/timeline.css'):
+            name,mime={'/':('index.html','text/html; charset=utf-8'),'/app.js':('app.js','text/javascript'),'/timeline.css':('timeline.css','text/css')}[self.path]
             return self.reply(200,(ROOT/name).read_bytes(),mime)
         body=None
         if self.command=='POST' and self.path=='/command':

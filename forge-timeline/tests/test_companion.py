@@ -45,6 +45,18 @@ class TestCompanion(unittest.TestCase):
         with urlopen(Request(self.url+'/command',b'{}',{'Content-Type':'application/json'})) as r:
             self.assertEqual(r.status,200)
 
+    def test_companion_styles_are_private(self):
+        # Forge auto-loads this filename from every enabled extension.
+        css=(Path(__file__).resolve().parents[1]/'style.css').read_text()
+        self.assertFalse(re.sub(r'/\*.*?\*/','',css,flags=re.S).strip())
+        with urlopen(self.url+'/') as r:
+            self.assertIn(b'href="/timeline.css"',r.read())
+        with urlopen(self.url+'/timeline.css') as r:
+            self.assertEqual(r.headers.get_content_type(),'text/css')
+            self.assertIn(b'.editor-pane',r.read())
+        with self.assertRaises(HTTPError):
+            urlopen(self.url+'/style.css')
+
     def test_node_discovery(self):
         with urlopen(self.url+'/') as res:
             page=res.read().decode()

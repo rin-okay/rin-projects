@@ -632,7 +632,12 @@ html{scrollbar-color:#5d3b62 var(--bg-soft)}
 /* Native Forge panel controls, adapted to the companion's mobile layout. */
 .native-slider{display:grid;grid-template-columns:minmax(0,1fr) minmax(70px,100px);gap:4px 10px;align-items:center}
 .native-slider>input[type=range],.native-slider>.dual-range{grid-column:1/-1;width:100%;height:28px;accent-color:var(--accent);margin:0}
-.native-slider>.dual-range:before{top:12px}
+/* ControlNet's dual timestep handles need clearance at both endpoints. */
+.native-slider>.dual-range{width:calc(100% - 28px);margin-inline:14px;height:42px}
+.native-slider>.dual-range:before{left:15px;right:15px;top:19px}
+.native-slider>.dual-range input[type=range]{height:42px}
+.native-slider>.dual-range input[type=range]::-webkit-slider-thumb{box-sizing:border-box;width:30px;height:30px;margin-top:-13px}
+.native-slider>.dual-range input[type=range]::-moz-range-thumb{box-sizing:border-box;width:30px;height:30px}
 .native-range-values{display:flex;gap:4px;grid-column:2;min-width:0}
 .native-range-values input{width:50%!important;text-align:center;padding:3px}
 .native-radio{display:grid;gap:6px}

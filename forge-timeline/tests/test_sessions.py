@@ -12,6 +12,33 @@ C=dict(prompt='glass',negative_prompt='',steps=30,width=864,height=488,cfg_scale
 
 
 class Tests(unittest.TestCase):
+    def test_image_metadata(self):
+        import io
+        from PIL import Image, PngImagePlugin
+        info='[tree:0.2] <reset:0.4:0.2> <lora:test:0>\nNegative prompt: fog\nSteps: 21, Seed: 123'
+        img=Image.new('RGB',(16,16))
+        reader=lambda im:(im.info.get('parameters'),{})
+        png=PngImagePlugin.PngInfo()
+        png.add_text('parameters',info)
+        buf=io.BytesIO()
+        img.save(buf,format='PNG',pnginfo=png)
+        self.assertEqual(api['image_metadata'](buf.getvalue(),reader)['metadata'],info)
+        # Exercise the EXIF bytes that Neo's reader receives for WebP/JPEG.
+        exif=img.getexif()
+        exif[34665]={37510:b'UNICODE\0'+info.encode('utf-16-be')}
+        for fmt in ('WEBP','JPEG'):
+            buf=io.BytesIO()
+            img.save(buf,format=fmt,exif=exif)
+            def read_exif(im):
+                return im.getexif().get_ifd(34665)[37510][8:].decode('utf-16-be'),{}
+            self.assertEqual(api['image_metadata'](buf.getvalue(),read_exif)['metadata'],info)
+        buf=io.BytesIO()
+        img.save(buf,format='PNG')
+        with self.assertRaisesRegex(ValueError,'No Forge'):
+            api['image_metadata'](buf.getvalue(),reader)
+        with self.assertRaisesRegex(ValueError,'Could not read'):
+            api['image_metadata'](b'bad',reader)
+
     def test_upscaler_choices(self):
         shared=SimpleNamespace()
         self.assertEqual(api['latent_upscale_options'](shared,'Latent (nearest-exact)'),dict(mode='nearest-exact',antialias=False))

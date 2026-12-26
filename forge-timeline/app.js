@@ -2261,7 +2261,31 @@ function exportRecipe(through,total){
  for(const k of ['Steps','CFG scale','Seed','Size','Sampler','Schedule type','Hires upscale','Hires steps','Hires CFG Scale','Denoising strength','Hires upscaler','Hires prompt','Hires negative prompt','Img2img denoising strength','ControlNet Timeline'])if(k in m.fields)fields[k]=m.fields[k]
  return {prompt:m.pos,negative:m.negative,cfg:stages[0].cfg,tags:passResetTags(0).map(t=>t.text).join(' '),total,fields}
 }
-$('#importBtn').onclick=()=>{dialog('<div class="sectionhead"><h2>Import Forge metadata</h2><button id="cancel">Close</button></div><p class="muted">Paste complete generation parameters, including prompts and the Steps line.</p><textarea id="raw" style="margin-top:12px">'+esc(currentMetadata())+'</textarea><p id="importError" class="notice"></p><div class="actions"><button id="save" class="primary">Convert to timeline</button></div>');$('#save').onclick=()=>{try{importMeta($('#raw').value);$('#dialog').close();repaint()}catch(e){$('#importError').textContent=e.message}}};
+async function readImageMetadata(file){
+ if(!file.size||file.size>32*1024*1024)throw Error('Choose an image up to 32 MiB')
+ const r=await fetch('/metadata',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file})
+ const result=await r.json().catch(()=>({}))
+ if(!r.ok)throw Error(r.status===404?'Restart Forge and Timeline to enable image metadata uploads.':result.detail||'Could not read image metadata.')
+ if(typeof result.metadata!=='string')throw Error('No Forge generation metadata found.')
+ metadata(result.metadata)
+ return result.metadata
+}
+$('#importBtn').onclick=()=>{
+ dialog('<div class="sectionhead"><h2>Import Forge metadata</h2><button id="cancel">Close</button></div><div class="row"><button id="importImageBtn" type="button">Upload image</button><span id="importImageStatus" class="muted tiny" role="status"></span></div><input id="importImageFile" type="file" accept="image/*,.webp,.png,.jpg,.jpeg,.avif,.jxl,.heif,.heic" hidden><p class="muted">Choose an original saved image or paste generation parameters.</p><textarea id="raw" style="margin-top:12px">'+esc(currentMetadata())+'</textarea><p id="importError" class="notice" role="alert"></p><div class="actions"><button id="save" class="primary">Convert to timeline</button></div>')
+ const picker=$('#importImageFile'),upload=$('#importImageBtn'),status=$('#importImageStatus'),rawField=$('#raw'),error=$('#importError'),save=$('#save')
+ upload.onclick=()=>picker.click()
+ picker.onchange=async()=>{
+  const file=picker.files?.[0];if(!file)return
+  picker.value='';upload.disabled=save.disabled=rawField.disabled=true;error.textContent='';status.textContent='Reading metadata…'
+  try{
+   const info=await readImageMetadata(file)
+   if(rawField.isConnected&&$('#dialog').open){rawField.value=info;status.textContent='Metadata loaded'}
+  }catch(e){if(rawField.isConnected){error.textContent=e.message;status.textContent=''}}
+  finally{if(rawField.isConnected)upload.disabled=save.disabled=rawField.disabled=false}
+ }
+ save.onclick=()=>{try{if(liveLock)throw Error('Pause generation before importing metadata.');importMeta(rawField.value);$('#dialog').close();repaint()}catch(e){error.textContent=e.message}}
+}
+
 
 function refreshProgress(){
 

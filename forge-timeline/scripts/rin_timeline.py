@@ -30,6 +30,26 @@ def lossless_png(image):
     return buf.getvalue()
 
 
+def image_metadata(data, reader=None):
+    """Read the same generation parameters as Neo's image-info importer."""
+    from PIL import Image
+    if not data or len(data)>32*1024*1024:
+        raise ValueError('Choose an image up to 32 MiB')
+    if reader is None:
+        from modules.images import read_info_from_image
+        reader=read_info_from_image
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            info,_=reader(img)
+    except Exception as exc:
+        raise ValueError('Could not read this image or its metadata') from exc
+    if not isinstance(info,str) or not re.search(r'(?:^|\n)Steps:\s*\d+',info,re.I):
+        raise ValueError('No Forge generation metadata found in this image. Use the original saved image.')
+    if len(info)>512*1024:
+        raise ValueError('Image generation metadata is too large')
+    return dict(metadata=info)
+
+
 def encode_image(image, infotext, timeline, opts, saver):
     """Use Forge's native saving routine without adding files to its gallery."""
     fmt = str(opts.samples_format).lower().lstrip('.')
@@ -1108,6 +1128,19 @@ def mount(demo, app):
             if data is not None:
                 return Response(data,media_type=IMAGE_TYPES[fmt],headers={
                     'Content-Disposition':f'inline; filename="timeline-{key}'+('-latent' if decoded else '')+('-display' if display else '')+'.'+fmt+'"'})
+        if request.method=='POST' and op=='metadata':
+            if request.headers.get('content-type','').split(';')[0]!='application/octet-stream':
+                raise HTTPException(415,'Expected image bytes')
+            data=bytearray()
+            async for chunk in request.stream():
+                if len(data)+len(chunk)>32*1024*1024:
+                    raise HTTPException(413,'Choose an image up to 32 MiB')
+                data.extend(chunk)
+            try:
+                from starlette.concurrency import run_in_threadpool
+                return await run_in_threadpool(image_metadata,data)
+            except ValueError as exc:
+                raise HTTPException(400,str(exc))
         if request.method=='POST' and op=='command':
             try:
                 payload=await request.json()

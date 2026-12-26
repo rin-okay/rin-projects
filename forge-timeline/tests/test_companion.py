@@ -15,6 +15,15 @@ PNG=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42m
 class Backend(BaseHTTPRequestHandler):
     def do_GET(self):
         assert self.headers['X-Timeline-Key']=='test-internal-key'
+        if self.path=='/metadata':
+            assert self.headers.get_content_type()=='application/octet-stream'
+            body=self.rfile.read(int(self.headers['Content-Length']))
+            assert body==PNG
+            self.send_response(200)
+            self.send_header('Content-Type','application/json')
+            self.end_headers()
+            self.wfile.write(b'{"metadata":"Steps: 21, Seed: 123"}')
+            return
         self.send_response(200)
         image=bool(re.fullmatch(r'/[0-9a-f]{32}(?:-latent)?(?:-display)?',self.path))
         jpeg=image and self.path[1:33]=='b'*32 and not self.path.endswith('-display')
@@ -38,6 +47,14 @@ class TestCompanion(unittest.TestCase):
             self.addCleanup(server.shutdown)
             threading.Thread(target=server.serve_forever,daemon=True).start()
         self.url=f'http://127.0.0.1:{self.web.server_port}'
+
+    def test_metadata_upload(self):
+        import json
+        with urlopen(Request(self.url+'/metadata',PNG,{'Content-Type':'application/octet-stream'})) as r:
+            self.assertEqual(json.load(r)['metadata'],'Steps: 21, Seed: 123')
+        with self.assertRaises(HTTPError) as e:
+            urlopen(Request(self.url+'/metadata',PNG,{'Content-Type':'text/plain'}))
+        self.assertEqual(e.exception.code,415)
 
     def test_no_browser_key(self):
         for path in ('/','/app.js','/state'):

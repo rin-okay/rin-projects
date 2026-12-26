@@ -22,6 +22,7 @@ Steps: 34, Sampler: Euler a, Schedule type: Automatic, CFG scale: 6, Seed: 26771
 const script=fs.readFileSync('app.js','utf8')
 vm.runInThisContext(script,{filename:'app.js'})
 global.testSample=sample;
+global.assert=assert;
 global.fsCheckClearButton=()=>fs.readFileSync('index.html','utf8').includes('id="galleryContext2"');
 global.compileStandalone=data=>JSON.parse(require('child_process').execFileSync(process.env.PYTHON||'python',['-c','import sys,json;sys.path.insert(0,"../extensions/forge-multi-hiresfix");from multi_hires_core import compile_recipe; print(json.dumps(compile_recipe(**json.load(sys.stdin))))'],{input:JSON.stringify(data),encoding:'utf8'}));
 global.simulatePlan=data=>JSON.parse(require('child_process').execFileSync(process.env.PYTHON||'python',['tests/plan_fixture.py'],{input:JSON.stringify(data),encoding:'utf8'}));
@@ -50,6 +51,18 @@ function testWorkflow(text=testSample){
  draw()
 }
 ;(async()=>{
+ const beforeUpload=global.fetch
+ const file={size:40000}
+ global.fetch=async(url,opts)=>{
+  assert.equal(url,'/metadata');assert.equal(opts.body,file);assert.equal(opts.headers['Content-Type'],'application/octet-stream')
+  return {ok:true,json:async()=>({metadata:testSample})}
+ }
+ assert.equal(await readImageMetadata(file),testSample)
+ global.fetch=async()=>({ok:false,status:400,json:async()=>({detail:'No Forge metadata'})})
+ await assert.rejects(readImageMetadata(file),/No Forge metadata/)
+ await assert.rejects(readImageMetadata({size:0}),/32 MiB/)
+ global.fetch=beforeUpload
+
  if(masterText('positive')||stages.length!==1||config.img2imgImage||viewerSamples.length)throw Error('Demo content at startup')
  if(!$('#createCheckpointBtn').disabled||$('#createCheckpointBtn').onclick()!==undefined||checkpoints.length)throw Error('Cannot create checkpoint without latent')
  // Simulate iOS focus without keyboard, delayed opening, dismissal without

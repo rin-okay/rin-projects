@@ -80,7 +80,14 @@ class Handler(BaseHTTPRequestHandler):
             name,mime={'/':('index.html','text/html; charset=utf-8'),'/app.js':('app.js','text/javascript'),'/timeline.css':('timeline.css','text/css')}[self.path]
             return self.reply(200,(ROOT/name).read_bytes(),mime)
         body=None
-        if self.command=='POST' and self.path in ('/command','/workflow'):
+        if self.command=='POST' and self.path=='/metadata':
+            if self.headers.get_content_type()!='application/octet-stream':
+                return self.reply(415,b'{"detail":"Expected image bytes"}')
+            size=self.headers.get('Content-Length','')
+            if not re.fullmatch('[0-9]{1,8}',size) or not 0<int(size)<=32*1024*1024:
+                return self.reply(413,b'{"detail":"Choose an image up to 32 MiB"}')
+            body=self.rfile.read(int(size))
+        elif self.command=='POST' and self.path in ('/command','/workflow'):
             if self.headers.get_content_type()!='application/json':
                 return self.reply(415,b'{"detail":"Expected application/json"}')
             size=self.headers.get('Content-Length','')
@@ -97,7 +104,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(404,b'{}')
         backend_path=re.sub(r'\.(png|jpg|jpeg|webp|avif|jxl|heif)$','',self.path)
         req=request.Request(self.server.target+backend_path,body,headers={
-            'Content-Type':'application/json','X-Timeline-Key':self.server.key})
+            'Content-Type':'application/octet-stream' if backend_path=='/metadata' else 'application/json','X-Timeline-Key':self.server.key})
         # Large photo normalization can take longer than a generation command.
         # Bounded image operations get an extended timeout.
         timeout=12

@@ -79,6 +79,15 @@ function testWorkflow(text=testSample){
  console.log('Prompt keyboard detection: focus, real viewport occlusion, stale focus, zoom and rotation passed')
  const original='[tree:0.2] <lora:off:0> <lora:split:0:0.7> <hypernet:demo:0.5> <cfg:9,0.2:6> <reset:0.4:0.2>'
  importMeta(original+'\\nNegative prompt: [fog::0.3]\\nSteps: 21, Sampler: Euler a, CFG scale: 6.5, Seed: 123, Size: 736x432')
+ const originalDimensions=[config.width,config.height]
+ swapResolution()
+ if(config.width!==originalDimensions[1]||config.height!==originalDimensions[0])throw Error('Dimension swap')
+ swapResolution()
+ toggleSeedLock()
+ if(!config.seedLocked||newGenerationSeed(config)!=='123')throw Error('Locked seed')
+ resetSeed()
+ if(config.seedLocked||config.seed!=='-1')throw Error('Seed reset')
+ config.seed='123'
  const beforeControl=currentMetadata()
  setMaster('positive',masterText('positive')+' <lumex:mode=tonal:lum=0.2>')
  stages[0].control={...controlDefaults(),enabled:true,key:'a'.repeat(64),model:'line'}
@@ -255,12 +264,15 @@ function testWorkflow(text=testSample){
  const firstGeneration=config.generationId
  const checkpoint=saveCheckpoint('Final')
  const oldGallery=gallery.length
+ toggleSeedLock()
  document.visibilityState='hidden'
  await startNew()
- if(tabCheckpoints().length||archive[0].id!==checkpoint.id||gallery.length!==oldGallery||config.generationId===firstGeneration)throw Error('New generation')
+ if(tabCheckpoints().length||archive[0].id!==checkpoint.id||gallery.length!==oldGallery||config.generationId===firstGeneration||config.seed!=='123')throw Error('New generation with seed lock')
  document.visibilityState='visible'
  await syncRemote()
  if(gallery.length!==1||gallery[0].spec.record!==config._live.id)throw Error('Gallery rollover')
+ resetSeed()
+ if(config.seedLocked||config.seed!=='123')throw Error('Seed reset modified completed generation')
  restoreArchived(checkpoint)
  if(config.seed!=='123'||config._live.id!==checkpoint.state.config._live.id)throw Error('Archive restore')
  const oldStep=activeStep

@@ -1528,11 +1528,36 @@ function renderHiresSettings(){
   else{if(enabled)syncTagNodes();recompileFuture();scheduleWorkspaceSave()}
  }});
 }
+function swapResolution(){
+ if(liveLock||!canEditImg2img())return
+ ;[config.width,config.height]=[config.height,config.width]
+ draw()
+}
+function toggleSeedLock(){
+ if(liveLock||running||decodingNow)return
+ config.seedLocked=!config.seedLocked
+ configUI();uiState();scheduleWorkspaceSave()
+}
+function resetSeed(){
+ if(liveLock||running||decodingNow)return
+ config.seedLocked=false
+ // The current latent belongs to its original seed. Reset only a fresh
+ // request's seed, or unlock New to select a fresh random seed next time.
+ if(canEditImg2img()&&!config._live)config.seed='-1'
+ configUI();uiState();scheduleWorkspaceSave()
+}
+function newGenerationSeed(c){
+ return c.seedLocked&&String(c.seed).trim()!==''&&Number.isInteger(Number(c.seed))&&Number(c.seed)>=0&&Number(c.seed)<2**32
+  ?String(c.seed):String(crypto.getRandomValues(new Uint32Array(1))[0])
+}
 function configUI(){
  renderImg2imgSettings();renderHiresSettings();$('#configSummary').textContent=config.width+'×'+config.height+' · '+config.sampler;
  let locked=!!(running||paused||activeStep),options=[['steps','Base steps','range',1,300,1],['cfg','CFG','range',0,30,.1],['sampler','Sampler','text'],['scheduler','Scheduler','text'],['width','Width','range',64,2048,8],['height','Height','range',64,2048,8],['seed','Seed','text'],['model','Model','text']];
  const choices={sampler:['Euler','Euler a'],scheduler:['Automatic','Karras','Exponential','Normal','Simple','SGM Uniform']}
- $('#configFields').innerHTML=options.map(([key,label,type,min,max,step])=>choices[key]?'<label>'+label+'<select '+(locked?'disabled':'')+' data-config="'+key+'">'+[...new Set([config[key],...choices[key]])].map(v=>'<option>'+esc(v)+'</option>').join('')+'</select></label>':type==='range'?sliderMarkup('config',key,label,config[key],min,max,step,locked):'<label>'+label+'<input '+(locked?'disabled':'')+' data-config="'+key+'" type="'+type+'" value="'+esc(config[key])+'"></label>').join('');
+ $('#configFields').innerHTML=options.map(([key,label,type,min,max,step])=>key==='width'?'<div class="wide resolution-controls">'+sliderMarkup('config','width','Width',config.width,64,2048,8,locked)+'<button type="button" id="swapResolution" aria-label="Swap width and height" title="Swap horizontal and vertical resolution" '+(locked?'disabled':'')+'>⇄</button>'+sliderMarkup('config','height','Height',config.height,64,2048,8,locked)+'</div>':key==='height'?'':key==='seed'?'<div class="wide seed-controls"><label>Seed<input inputmode="numeric" data-config="seed" type="text" value="'+esc(config.seed)+'" '+(locked?'disabled':'')+'></label><button type="button" id="seedLock" aria-pressed="'+!!config.seedLocked+'" title="Keep this seed when starting New" '+(liveLock||running||decodingNow?'disabled':'')+'>'+(config.seedLocked?'Locked':'Lock')+'</button><button type="button" id="seedReset" title="Unlock and select a random seed for the next generation" '+(liveLock||running||decodingNow?'disabled':'')+'>Reset</button></div>':choices[key]?'<label>'+label+'<select '+(locked?'disabled':'')+' data-config="'+key+'">'+[...new Set([config[key],...choices[key]])].map(v=>'<option>'+esc(v)+'</option>').join('')+'</select></label>':type==='range'?sliderMarkup('config',key,label,config[key],min,max,step,locked):'<label>'+label+'<input '+(locked?'disabled':'')+' data-config="'+key+'" type="'+type+'" value="'+esc(config[key])+'"></label>').join('');
+ $('#swapResolution').onclick=swapResolution
+ $('#seedLock').onclick=toggleSeedLock
+ $('#seedReset').onclick=resetSeed
  $('#configFields').insertAdjacentHTML('beforeend','<div class="wide info">SDXL · Euler / Euler a · select the model in Forge · Imported RNG: '+esc(config.rng)+' · '+(imported.Version?'Version '+esc(imported.Version):'')+' '+(stages[1]?.reported?'· Hires reset count in metadata: '+stages[1].reported:'')+'</div>');
  document.querySelectorAll('[data-config]').forEach(el=>{if(el.dataset.config==='model'){el.disabled=true;el.value=config._live?config.model:'Current Forge model'}bindSliderReadout(el);el.onchange=()=>{let k=el.dataset.config;config[k]=el.type==='range'?number(el.value,config[k]):el.value;if(k==='steps'){let st=stages[0],old=st.steps;st.steps=clamp(Math.round(config.steps),1,300);st.nodes.forEach(n=>{if(n.clock==='scheduler')n.at=n.type==='render'&&n.at===old?st.steps:clamp(n.at,0,st.steps)})}if(k==='cfg')stages[0].cfg=config.cfg;if(k==='steps')syncTagNodes();draw()}})
 }
@@ -1951,7 +1976,7 @@ async function startNew(){
  archiveCurrent()
  resetRun()
  config.generationId=uid()+uid()
- config.seed=String(crypto.getRandomValues(new Uint32Array(1))[0])
+ config.seed=newGenerationSeed(config)
  config.waitForPreview=true
  draw();persistSaves()
  return run()

@@ -428,6 +428,7 @@ body .shell{width:100%;padding-top:6px;padding-bottom:12px;margin:0 auto}
 /* Full-frame image browser; only visible thumbnail rows are mounted. */
 #viewerView[hidden]{display:none!important}
 body.browser-active .generation-dock{display:none!important}
+body.browser-active .app-tabs{padding-bottom:calc(12px + env(safe-area-inset-bottom,0px))}
 body.browser-active #editorScroll{overflow:hidden;display:flex;flex-direction:column}
 body.browser-active .shell{max-width:none;width:100%;height:100%;min-height:0;padding:0;display:flex;flex-direction:column}
 #viewerView{flex:1;min-height:0;display:flex;flex-direction:column;position:relative;border:0;border-radius:0;overflow:hidden;background:var(--bg)}
@@ -455,7 +456,7 @@ body.browser-active .shell{max-width:none;width:100%;height:100%;min-height:0;pa
 .browser-thumb span{width:100%;padding:2px 4px;font-size:10px;line-height:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .browser-thumb:hover,.browser-thumb[aria-selected="true"]{border-color:var(--accent);background:var(--plum)}
 .browser-empty{padding:32px 10px;text-align:center;color:var(--muted);font-size:13px}
-.browser-position{display:flex;align-items:center;gap:8px;min-height:34px;padding:3px 8px calc(3px + env(safe-area-inset-bottom));background:var(--panel);border-top:1px solid var(--line);color:var(--muted);font-size:11px;flex:none}
+.browser-position{display:flex;align-items:center;gap:8px;min-height:34px;padding:3px 8px;background:var(--panel);border-top:1px solid var(--line);color:var(--muted);font-size:11px;flex:none}
 .browser-position input{flex:1;min-width:0;height:20px;margin:0;accent-color:var(--slider)}
 .browser-position output{white-space:nowrap;font-variant-numeric:tabular-nums}
 /* Shared lightbox for Browser images and the render gallery. */

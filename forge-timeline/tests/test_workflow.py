@@ -82,6 +82,21 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(self.send(action='sync',id=self.data['id'],since=result['revision'])['log'],[])
         self.assertEqual(self.send(action='sync',id=self.data['id'],since=2)['log'],result['log'][2:])
 
+    def test_replay_preserves_source_reference_and_processing_time(self):
+        self.data['ops']=self.data['ops'][:1]
+        source=dict(key='a'*64,resize='fit')
+        self.records.append(dict(id='1',step=2,sigma=0,img_input=source,
+                                 processing_ms=124.5,elapsed_ms=130.1,internal_only='not portable'))
+        self.gate.set()
+        self.send(**self.data)
+        self.wait_done()
+        result=self.send(action='sync',id=self.data['id'],restore=True)
+        self.assertEqual(result['status'],'complete')
+        record=result['log'][0]['record']
+        self.assertEqual(record['img_input'],source)
+        self.assertEqual(record['processing_ms'],124.5)
+        self.assertNotIn('internal_only',record)
+
     def test_manual_pause_mid_segment(self):
         self.send(**self.data)
         self.assertTrue(self.started.wait(1))

@@ -372,8 +372,13 @@ function testWorkflow(text=testSample){
  restoreSnapshot(checkpoints[0]);console.log('restored',activeStep,config._live.id);duplicateTabById(branchID);await run();console.log('branched',activeStep,total)
  if(activeStep!==total)throw Error('branch')
  resetRun();setImg2imgEnabled(true);config.img2imgImage={name:"Test source",data:"data:image/png;base64,AA",width:864,height:488};let before=jobs.length
+ const priorPerformance=prefs.performance;prefs.performance=true
  await run()
  if(!jobs[before].route.image||jobs[before].route.strength!==.5||activeStep!==12)throw Error('img2img')
+ assert.equal(config.img2imgImage.savedKey,'d'.repeat(64))
+ assert.equal(metadata(currentMetadata()).fields['Timeline Img2img'],'d'.repeat(64))
+ assert(timings.some(t=>t.id===config._live.id&&t.text.includes('124.5 ms processing')))
+ prefs.performance=priorPerformance
  if(!jobs.some(j=>j.config.cfg_scale===3))throw Error('cfg change')
  console.log('img2img paused',activeStep)
  resetRun()

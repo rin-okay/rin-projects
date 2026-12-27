@@ -367,7 +367,8 @@ class Workflow:
                 if not 0<count<=expected:
                     raise ValueError('Unexpected segment length')
                 old,parent=parent,rec['id']
-                fields=('id','position','step','sigma','width','height','digest','format','model','grid')
+                fields=('id','position','step','sigma','width','height','digest','format','model','grid',
+                        'img_input','processing_ms')
                 with self.lock:
                     run['log'].extend(replay(group,count,{k:rec[k] for k in fields if k in rec}))
                     run['step']=op['global']+count

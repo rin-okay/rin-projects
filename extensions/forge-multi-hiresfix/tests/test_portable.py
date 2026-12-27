@@ -32,6 +32,20 @@ class Portable(unittest.TestCase):
         with self.assertRaises(ValueError):core.hires_passes('<hr2fix:1:0.2:3:4>')
         with self.assertRaises(ValueError):core.hires_passes('<hr1fix:1:0.2:3:4> <hr1fix:1:0.2:3:4>')
 
+    def test_img2img_source_and_compiler(self):
+        tag='<tlimg2img:'+'a'*64+':'+'b'*64+':0.65:fit:pixels>'
+        ref=core.img_source(tag)
+        self.assertEqual(ref['strength'],.65)
+        self.assertEqual(ref['resize'],'fit')
+        self.assertEqual(core.clean('forest '+tag),'forest')
+        with self.assertRaises(ValueError):core.img_source(tag+' '+tag)
+        with self.assertRaises(ValueError):core.img_source('<tlimg2img:invalid>')
+        passes=core.compile_recipe(BASE,'forest '+tag+' <lumex:0.2> <seed:0:2> <hr1fix:1.5:0.4:6:5>', 'blur',base_strength=.65,base_img=True)
+        self.assertEqual(passes[0][0]['strength'],.65)
+        self.assertNotIn('lumex',passes[0][1][0]['route'])
+        self.assertTrue(any(s['route'].get('reseed')==0 for s in passes[0][1]))
+        self.assertTrue(all('tlimg2img' not in s['config']['prompt'] for _,parts in passes for s in parts))
+
     def test_native_metadata(self):
         p=core.portable_prompt(PROMPT,core.hires_passes(PROMPT),2)
         fields={'Steps':'21','CFG scale':'6.5','Size':'736x432','Seed':'123','Hires upscale':'1.5','Hires steps':'24','Hires prompt':'trees, lake'}

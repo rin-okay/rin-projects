@@ -11,12 +11,12 @@ Copy this folder into the Forge Neo `extensions` directory. The resulting path
 should be `extensions/forge-multi-hiresfix/scripts/multi_hiresfix.py`. Restart
 Forge completely. No separate Python packages are required.
 
-Use a standard SDXL model, txt2img, batch size/count 1, Euler or Euler a, and the
+Use a standard SDXL model, txt2img or img2img, batch size/count 1, Euler or Euler a, and the
 same model, additional modules, RNG source and global settings as Timeline.
 Paste the normal Forge generation metadata (or prompt and base parameters).
 The extension intercepts tagged calls to Forge's processing entry point. If a
 Forge build bypasses that hook, choose **Multi-Hiresfix (portable Timeline tags)**
-in the txt2img Script dropdown. It is not necessary to tick native Hires fix when
+in the txt2img or img2img Script dropdown. It is not necessary to tick native Hires fix when
 the first numbered tag is present.
 
 ```
@@ -44,25 +44,46 @@ forest, detailed lighting, <lora:example:0>
 - Standard Forge metadata retains base parameters, first hires parameters and
   the numbered literal tags in the positive prompt.
 
-The extension intercepts only numbered hires recipes, and reuses the generation
-engine from Timeline, not Forge's stock second-pass sampler. Other extensions
-that wrap Forge's processing or modify sample conditioning may be incompatible.
-If reproducing a Timeline image, use the same settings and extension environment.
-The existing native single-hires extension remains usable for untagged jobs.
+The extension intercepts numbered hires recipes, scheduled seed tags, reset
+tags with explicit recovery steps or seeds, and portable img2img source tags.
+It reuses Timeline's generation engine, not Forge's stock second-pass sampler.
+Install the current Lum Experiment, Sigma Reset and CFG Scheduler sister
+extensions for recipes using their tags. Other extensions that wrap Forge's
+processing or modify sample conditioning may be incompatible. Untagged jobs
+and basic native reset/luminance recipes retain their existing processing path.
+
+### Img2img metadata
+
+A new Timeline result includes a `tlimg2img` tag recording source hashes,
+base denoising strength, resize mode and pixel/legacy preprocessing path.
+It is removed from conditioning, not from the exported recipe. Native PNG
+Info → Send to txt2img can regenerate with the original source cached on the
+same Forge account, even without a companion running. If the source file is
+unavailable, copy the exact stored input `~/.rin-forge-timeline/img2img/<file-hash>.img`
+to the receiving account's same directory, or import the metadata in img2img
+and **attach the actual saved input**, not the rendered result. Rename the
+cached file for its actual image format if necessary; the Timeline mobile
+picker may have resized and JPEG-encoded the original upload. The decoded-pixel
+hash must match. Source pixels are not embedded in the metadata. For legacy exports without a source tag, use
+img2img with the original input and base denoising strength; the selectable
+script preserves the older latent-resize path. A cached portable source takes
+precedence over an unrelated image passed into img2img. Inpainting is rejected.
 
 ## Verification and limitations
 
 Run `python -m unittest discover -s tests` from this folder. Timeline's
 `node tests/timeline.js` cross-checks the step positions, CFG values, noise
 reseeds, pass dimensions and metadata against this compiler. The vendored
-sampler is checked against Timeline's source. Real GPU equivalence and native
-Forge UI hooking are not yet verified.
+sampler is checked against Timeline's source. The 40-case live GPU matrix and
+the native browser PNG Info import were verified in Neo 2.33 on one SDXL/CUDA
+configuration. See [Timeline portability regression](../../forge-timeline/README.md#live-portability-regression)
+for the runnable harness, evidence, and constraints.
 
-Currently supports SDXL txt2img, single image, Euler/Euler a, dimensions
-64–2048, up to 32 hires passes. Img2img source assets, arbitrary interactive
-prompt changes or CFG nodes, custom plugins, event reordering beyond the
-standard tag order, and partial/branched latent restoration are not fully
-replayable from these tags. The extension explicitly rejects unsupported
+Currently supports SDXL txt2img and img2img, single image, Euler/Euler a,
+dimensions 64–2048, up to 32 hires passes. Arbitrary interactive prompt changes
+or CFG nodes, custom plugins, inpainting, event reordering beyond the standard
+tag order, and partial/branched latent restoration are not fully replayable
+from these tags. Img2img requires the original source pixels. The extension explicitly rejects unsupported
 batch sizes, styles, variation seeds and override settings. GPU/driver/model
 and settings differences can affect deterministic results.
 
@@ -72,4 +93,4 @@ pixels (not file bytes). Test that a normal untagged generation is unaffected.
 
 
 ### Lumex replay
-With the updated Forge Lum Experiment extension installed, the wrapper applies the original `<lumex:...>` tag to fresh base noise and `<lumrange:...>` / `<hr2lumrange:...>` ranges to the respective pass using the shared post-CFG luminance helper. Range timing uses executed steps within the pass. GPU equivalence has not yet been tested.
+With the updated Forge Lum Experiment extension installed, the wrapper applies the original `<lumex:...>` tag to fresh base noise and `<lumrange:...>` / `<hr2lumrange:...>` ranges to the respective pass using the shared post-CFG luminance helper. Range timing uses executed steps within the pass. The live matrix covers legacy and tonal initial noise, all three splotch interpolations, all seven range shapes, range splotch, zero-effect controls and combined base/hires ranges.

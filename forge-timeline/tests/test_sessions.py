@@ -64,6 +64,16 @@ class Tests(unittest.TestCase):
             self.assertEqual(ref,dict(key=key,resize='fit'))
             info=api['input_infotext']('orchid\nSteps: 21, Denoising strength: 0.5',ref)
             self.assertIn('Timeline Img2img: '+key+', Timeline Resize: fit',info)
+            pixels=api['input_pixel_key'](data)
+            tag=f'<tlimg2img:{key}:{pixels}:0.5:fit:pixels>'
+            portable=api['input_infotext']('orchid\nNegative prompt: blur\nSteps: 21, Denoising strength: 0.5',ref,tag)
+            self.assertIn('orchid '+tag+'\nNegative prompt:',portable)
+            self.assertEqual(api['input_infotext']('orchid '+tag+'\nSteps: 21',ref,tag).count(tag),1)
+            # Re-encoding source files into the same pixels gives the same identity.
+            other=io.BytesIO()
+            Image.new('RGB',(500,300),'red').save(other,'BMP')
+            self.assertEqual(api['input_pixel_key'](other.getvalue()),pixels)
+
             exif=Image.Exif()
             exif[0x010e]=info
             output=io.BytesIO()

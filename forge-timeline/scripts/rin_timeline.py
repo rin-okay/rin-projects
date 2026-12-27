@@ -495,9 +495,30 @@ def img_input_metadata(route,parent):
     return (parent or route.get('source') or {}).get('img_input')
 
 
-def input_infotext(info,ref):
+IMG_SOURCE_TAG=re.compile(r'<tlimg2img:[^<>]*>',re.I)
+
+
+def input_pixel_key(data):
+    from PIL import Image, ImageOps
+    with Image.open(io.BytesIO(data)) as src:
+        if src.width*src.height>20000000:
+            raise ValueError('Image exceeds 20 megapixels')
+        image=ImageOps.exif_transpose(src).convert('RGB')
+        return hashlib.sha256(f'{image.width}x{image.height}:'.encode()+image.tobytes()).hexdigest()
+
+
+def input_infotext(info,ref,portable=None):
     if not ref:return info
+    if portable:
+        # The prompt tag survives native Forge's infotext paste, unlike unknown
+        # custom parameter fields. Remove the old tag when exporting a replay.
+        info=IMG_SOURCE_TAG.sub('',info)
+        pos,sep,rest=info.partition('\nNegative prompt:')
+        if not sep:pos,sep,rest=info.partition('\nSteps:')
+        if sep:
+            info=pos.rstrip()+' '+portable+sep+rest
     return info+', Timeline Img2img: '+ref['key']+', Timeline Resize: '+ref['resize']
+
 
 
 def control_preview(key):
@@ -1343,7 +1364,14 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
                 source_ref=img_input_metadata(route,parent)
                 if source_ref:
                     result['img_input']=source_ref
-                    infotext=input_infotext(infotext,source_ref)
+                    if route and route.get('image'):
+                        pixel_key=input_pixel_key(base64.b64decode(route['image'],validate=True))
+                        mode='latent' if route['upscaler'].lower().startswith('latent') else 'pixels'
+                        portable=f"<tlimg2img:{source_ref['key']}:{pixel_key}:{route['strength']}:{source_ref['resize']}:{mode}>"
+                    else:
+                        portable=(parent or (route or {}).get('source') or {}).get('img_input_portable')
+                    if portable:result['img_input_portable']=portable
+                    infotext=input_infotext(infotext,source_ref,portable)
                 data, fmt, fallback = encode_image(image,infotext,dict(model=result['model'],segments=history,digest=result['digest']),shared.opts,images.save_image_with_geninfo)
                 result['elapsed_ms']=round((time.perf_counter()-started)*1000,2)
                 print('[Timeline] job',start,'->',result['step'],'parts',len(parts),'ms',result['elapsed_ms'])

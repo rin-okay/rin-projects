@@ -7,6 +7,19 @@ TAG = re.compile(r'<(?P<name>(?:hr\d*fix|(?:hr\d*)?(?:reset|rewind|seed|cfg|lumr
 FIX = re.compile(r'hr(\d*)fix$', re.I)
 COMMENTS = re.compile(r'\\.|/\*[\s\S]*?(?:\*/|$)|//[^\r\n]*|#[^\r\n]*')
 MAX_PASSES = 32
+IMG_TAG = re.compile(r'<tlimg2img:([a-f0-9]{64}):([a-f0-9]{64}):([0-9.]+):(crop|fit|stretch):(pixels|latent)>',re.I)
+
+
+def img_source(text):
+    found=list(IMG_TAG.finditer(mask(text)))
+    if len(found)>1 or len(found)!=len(re.findall(r'<tlimg2img:',mask(text),re.I)):
+        raise ValueError('Invalid or duplicate portable img2img source tag')
+    if not found:return None
+    key,pixels,strength,resize,mode=found[0].groups()
+    strength=float(strength)
+    if not .01<=strength<=1:raise ValueError('Invalid portable img2img denoising strength')
+    return dict(key=key.lower(),pixels=pixels.lower(),strength=strength,resize=resize.lower(),mode=mode.lower())
+
 
 def mask(text):
     return COMMENTS.sub(lambda m: m[0] if m[0].startswith('\\') else re.sub(r'[^\r\n]', ' ', m[0]), text or '')
@@ -20,7 +33,7 @@ def tags(text):
         yield si,kind,m['body'].strip(),m[0]
 
 def clean(text):
-    return TAG.sub('',mask(text)).strip()
+    return IMG_TAG.sub('',TAG.sub('',mask(text))).strip()
 
 def hires_passes(prompt, first=None):
     found={}
@@ -220,7 +233,7 @@ def resolve_hires(text,local,n,base_n):
         return ''.join(out)
     return clean(parse(mask(text)))
 
-def compile_pass(base,st,si,prompt,negative,hrprompt,hrnegative):
+def compile_pass(base,st,si,prompt,negative,hrprompt,hrnegative,base_img=False):
     nodes,cfg=pass_events(prompt,hrprompt,si,st,base['scheduler'])
     events=steps_and_events(st,nodes)
     total=sum(e['kind']=='step' for e in events)
@@ -232,7 +245,7 @@ def compile_pass(base,st,si,prompt,negative,hrprompt,hrnegative):
             if raw in remaining:remaining.remove(raw)
             else:ranges.append(raw)
     ranges=[re.sub(r'^<(?:hr\d*)?lumrange:', '<lumrange:', raw, flags=re.I) for raw in ranges]
-    initial=next((raw for index,kind,_,raw in reversed(list(tags(prompt))) if index==0 and kind=='lumex'),None) if si==0 else None
+    initial=next((raw for index,kind,_,raw in reversed(list(tags(prompt))) if index==0 and kind=='lumex'),None) if si==0 and not base_img else None
     changes=cfg_events(cfg,total)
     # Timeline requires schedules to fit both original and expanded steps.
     if cfg:cfg_events(cfg,st['steps'])
@@ -271,12 +284,12 @@ def compile_pass(base,st,si,prompt,negative,hrprompt,hrnegative):
     if not segments:raise ValueError('Pass has no sampling steps')
     return segments
 
-def compile_recipe(base,prompt,negative,hrprompt='',hrnegative='',first=None):
+def compile_recipe(base,prompt,negative,hrprompt='',hrnegative='',first=None,base_strength=1.,base_img=False):
     hires=hires_passes(prompt,first)
-    passes=[dict(steps=base['steps'],cfg=base['cfg_scale'],strength=1,width=base['width'],height=base['height'])]
+    passes=[dict(steps=base['steps'],cfg=base['cfg_scale'],strength=base_strength,width=base['width'],height=base['height'])]
     width,height=base['width'],base['height']
     for h in hires:
         width=math.floor(width*h['scale']/8+.5)*8;height=math.floor(height*h['scale']/8+.5)*8
         if not 64<=width<=2048 or not 64<=height<=2048:raise ValueError('Hires dimensions exceed 2048 pixels')
         passes.append(dict(h,width=width,height=height))
-    return [(st,compile_pass(base,st,i,prompt,negative,hrprompt,hrnegative)) for i,st in enumerate(passes)]
+    return [(st,compile_pass(base,st,i,prompt,negative,hrprompt,hrnegative,base_img)) for i,st in enumerate(passes)]

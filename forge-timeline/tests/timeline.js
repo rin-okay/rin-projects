@@ -104,6 +104,22 @@ function testWorkflow(text=testSample){
  assert.equal(metadata(currentMetadata()).fields['Timeline Img2img'],imgKey)
  const restoredWorkflow=await buildWorkflow(false)
  assert.equal(restoredWorkflow.ops.find(o=>o.type==='segment').route.imageKey,imgKey)
+ assert.equal(restoredWorkflow.ops.find(o=>o.type==='segment').route.upscaler,'Latent','old metadata retains its original resize behavior')
+ const sourceTag='<tlimg2img:'+imgKey+':'+controlKey+':0.65:fit:pixels>'
+ const portableText=testSample.replace('Negative prompt:',sourceTag+'\\nNegative prompt:').replace('Denoising strength: 0.25','Denoising strength: 0.25, Img2img denoising strength: 0.65')
+ assert.equal(importReferences(portableText)[0].key,imgKey)
+ importMeta(portableText,{savedKey:imgKey,width:500,height:300,data:'data:image/png;base64,AA'})
+ const portableImg=await buildWorkflow()
+ const imageOp=portableImg.ops.find(o=>o.type==='segment')
+ assert.equal(imageOp.route.upscaler,'')
+ assert.equal(imageOp.route.strength,.65)
+ assert.equal(imageOp.route.resize,'fit')
+ assert.equal(imageOp.route.imageKey,imgKey)
+ assert(!imageOp.config.prompt.includes('tlimg2img'))
+ assert(currentMetadata().includes(sourceTag))
+ const viewerText=viewerMetadataText({fields:metadata(portableText).fields,prompt:metadata(portableText).pos,negative:'',strength:.4},'txt2img')
+ assert(!viewerText.includes('tlimg2img'))
+
  importedOutput=async f=>({name:'Imported render',data:'data:image/png;base64,AA',width:500,height:300})
  option.children[0].checked=false
  await $('#save').onclick()

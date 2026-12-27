@@ -727,10 +727,10 @@ function metadata(s){let match=s.match(/(?:^|\n)Steps:\s*/i);if(!match)throw Err
 const number=(v,d)=>Number.isFinite(Number(v))&&v!==''&&v!=null?Number(v):d;
 function stage(label,n,cfg,strength=1,scale=1){return {id:uid(),label,steps:clamp(Math.round(n),1,300),cfg,strength,scale,nodes:[]}}
 function posOf(v,n){let f=Number(v);if(!Number.isFinite(f))return 0;return clamp(Math.round(String(v).includes('.')&&f<=1?f*n:f),0,n)}
-function importMeta(s,source=null){if(liveLock)return;let {pos,negative,fields:f}=metadata(s);const tags=hiresTags(pos),passCount=Math.max(f['Hires upscale']||f['Hires steps']?2:1,...tags.map(t=>t.index+1)),controls=importControlMetadata(f,passCount);if(workspaceReady){if(config._live||config._baseImage){syncActiveTab();branchID=uid();branchName='Original';gallerySelected=null}else archiveCurrent()}raw=s;imported=f;packages=[];let sz=(f.Size||'864x488').split('x').map(Number);config={generationId:uid()+uid(),steps:number(f.Steps,30),sampler:f.Sampler||'Euler a',scheduler:f['Schedule type']||'Automatic',cfg:number(f['CFG scale'],6),seed:f.Seed||'-1',width:sz[0]||864,height:sz[1]||488,model:f.Model||'',rng:f.RNG||'CPU'};
-let hasHires=!!(f['Hires upscale']||f['Hires steps']),imgStrength=f['Img2img denoising strength']??(!hasHires?f['Denoising strength']:null);
+function importMeta(s,source=null){if(liveLock)return;let {pos,negative,fields:f}=metadata(s);const imageTag=portableImgSource(pos);pos=stripImgSource(pos);const tags=hiresTags(pos),passCount=Math.max(f['Hires upscale']||f['Hires steps']?2:1,...tags.map(t=>t.index+1)),controls=importControlMetadata(f,passCount);if(workspaceReady){if(config._live||config._baseImage){syncActiveTab();branchID=uid();branchName='Original';gallerySelected=null}else archiveCurrent()}raw=s;imported=f;packages=[];let sz=(f.Size||'864x488').split('x').map(Number);config={generationId:uid()+uid(),steps:number(f.Steps,30),sampler:f.Sampler||'Euler a',scheduler:f['Schedule type']||'Automatic',cfg:number(f['CFG scale'],6),seed:f.Seed||'-1',width:sz[0]||864,height:sz[1]||488,model:f.Model||'',rng:f.RNG||'CPU'};
+let hasHires=!!(f['Hires upscale']||f['Hires steps']),imgStrength=imageTag?.strength??f['Img2img denoising strength']??(!hasHires?f['Denoising strength']:null);
 let isImg2img=imgStrength!=null&&imgStrength!==''&&Number.isFinite(Number(imgStrength));
-if(isImg2img){config.img2imgImage=source;config.img2imgResize=f['Timeline Resize']||'crop'}
+if(isImg2img){config.img2imgImage=source;config.img2imgResize=imageTag?.resize||f['Timeline Resize']||'crop';config.img2imgLegacy=(!source||!!source.savedKey)&&(imageTag?imageTag.mode==='latent':!!f['Timeline Img2img']);config.img2imgPortable=imageTag?.tag}
 let base=stage('Base pass',config.steps,config.cfg,isImg2img?clamp(Number(imgStrength),.01,1):1);base.img2img=isImg2img;stages=[base];importMasters({pos,negative,fields:f});rebuildPackages();
 if(f['Hires upscale']||f['Hires steps']){let hs=stage('Hiresfix',number(f['Hires steps'],config.steps)||config.steps,number(f['Hires CFG Scale'],config.cfg),number(f['Denoising strength'],.35),number(f['Hires upscale'],1.5));hs.upscaler=f['Hires upscaler']||'Latent';hs.reported=number(f['Hires sigma reset steps'],0);stages.push(hs)}applyHiresTags(masterText('positive'),{initial:true});syncHiresTags();syncTagNodes();
 controls.forEach((u,i)=>{if(u&&stages[i])stages[i].control=u})
@@ -1596,6 +1596,12 @@ function renderLumex(){
   }catch(error){status.textContent=error.message}finally{button.disabled=false}
  }
 }
+function portableImgSource(text){
+ const m=String(text).match(/<tlimg2img:([a-f0-9]{64}):([a-f0-9]{64}):([0-9.]+):(crop|fit|stretch):(pixels|latent)>/i)
+ if(!m)return null;const strength=Number(m[3]);if(!Number.isFinite(strength)||strength<.01||strength>1)return null
+ return {tag:m[0],key:m[1],pixels:m[2],strength,resize:m[4],mode:m[5]}
+}
+function stripImgSource(text){return String(text).replace(/<tlimg2img:[^<>]*>/gi,'')}
 function stripLumex(text){
  const matches=[...maskPromptComments(text).matchAll(/<lumex:[^<>]+>/gi)]
  for(const m of matches.reverse())text=text.slice(0,m.index)+text.slice(m.index+m[0].length)
@@ -1864,7 +1870,7 @@ $('#imgSourceFile').onchange=async e=>{
   let img=new Image();img.src=await readImageFile(file);await img.decode();if(branch!==branchID||!canEditImg2img())return;
   let w=img.naturalWidth,h=img.naturalHeight,scale=Math.min(1,720/Math.max(w,h)),c=document.createElement('canvas');c.width=Math.max(1,Math.round(w*scale));c.height=Math.max(1,Math.round(h*scale));
   let ctx=c.getContext('2d');ctx.fillStyle='#111218';ctx.fillRect(0,0,c.width,c.height);ctx.drawImage(img,0,0,c.width,c.height);
-  config.img2imgImage={name:file.name,width:w,height:h,data:c.toDataURL('image/jpeg',.83)};updateImg2img()
+  config.img2imgImage={name:file.name,width:w,height:h,data:c.toDataURL('image/jpeg',.83)};config.img2imgLegacy=false;delete config.img2imgPortable;updateImg2img()
  }catch(err){$('#imgSourceName').textContent='Unable to read that image.'}
 };
 function sliderMarkup(kind,key,label,value,min,max,step,locked){
@@ -2005,7 +2011,7 @@ function settingsAt(e,ctx={overrides,cfg:liveCfg}){
  // Keep that order on the base pass unless a manual override needs resolving.
  const prompt=k=>si||Object.keys(ctx.overrides).length?resolveText(key+k,st,e.local-1,ctx.overrides):
    removeExtensionTags(maskPromptComments(masterText(k))).replace(/<(?:(?:hr\d*)?(?:reset|rewind|cfg)|hr\d*fix)\s*:[^>]*>/gi,'').trim()
- return {prompt:stripLuminanceRanges(stripLumex(prompt('positive'))).trim()||' ',negative_prompt:prompt('negative'),
+ return {prompt:stripImgSource(stripLuminanceRanges(stripLumex(prompt('positive')))).trim()||' ',negative_prompt:prompt('negative'),
  steps:st.steps,width:e.width,height:e.height,seed:Number(st.seed??config.seed),sampler_name:config.sampler.trim(),scheduler:config.scheduler.trim(),cfg_scale:Number(ctx.cfg??st.cfg)}
 }
 function readImageFile(file){
@@ -2291,7 +2297,7 @@ async function buildWorkflow(forceHires=false){
     if(c.img2imgImage?.savedKey)route.imageKey=c.img2imgImage.savedKey
     else route.image=await imageBytes(c.img2imgImage?.data)
    }
-   route.upscaler=st.upscaler||'Latent'
+   route.upscaler=e.stage?(st.upscaler||'Latent'):(c.img2imgLegacy?'Latent':'')
   }
   if(st.control?.enabled){
    if(!st.control.key)throw Error('Attach the original ControlNet reference for '+st.label+' in Panels. Native image metadata contains settings, not the reference image.')
@@ -2324,7 +2330,7 @@ function applyRecord(rec,count){
  }
  const e=plan[cursor],st=stages[e.stage]
  cursor+=count;activeStep=e.global-1+count;activeStage=e.stage
- if(rec.img_input&&config.img2imgImage)config.img2imgImage.savedKey=rec.img_input.key
+ if(rec.img_input&&config.img2imgImage){config.img2imgImage.savedKey=rec.img_input.key;if(rec.img_input_portable)config.img2imgPortable=rec.img_input_portable}
  config._live={id:rec.id,sigma:rec.sigma,position:rec.position,width:rec.width,height:rec.height,digest:rec.digest,format:imageFormat(rec.format)}
  // A selected checkpoint is not the moving generation head. Once sampling
  // advances to another latent, no longer mark that old checkpoint as current.
@@ -2882,7 +2888,10 @@ function currentMetadata(through=stages.length-1){
  const controls=stages.slice(0,through+1).map(st=>st.control?.enabled?{...controlDefaults(),...st.control}:null)
  Object.assign(f,exportControlMetadata(controls))
  let fields=Object.entries(f).map(([k,v])=>k+': '+(/[,"\n\\]/.test(String(v))||k==='Hires prompt'||k==='Hires negative prompt'?JSON.stringify(String(v)):String(v))).join(', ');
- return portablePrompt(masterText('positive'),through)+'\nNegative prompt: '+masterText('negative')+'\n'+fields;
+ let positive=portablePrompt(masterText('positive'),through)
+ const ref=portableImgSource(config.img2imgPortable||'')
+ if(stages[0].img2img&&ref&&ref.key===config.img2imgImage?.savedKey)positive+=' '+['<tlimg2img',ref.key,ref.pixels,stages[0].strength,config.img2imgResize||'crop',config.img2imgLegacy?'latent':'pixels'].join(':')+'>'
+ return positive+'\nNegative prompt: '+masterText('negative')+'\n'+fields;
 }
 function exportRecipe(through,total){
  const m=metadata(currentMetadata(through)),fields={}
@@ -2933,10 +2942,10 @@ async function readImageMetadata(file,onStatus=()=>{},timeoutMs=45000,onBytes=()
  }finally{clearTimeout(timer)}
 }
 function importReferences(text){
- const {fields:f}=metadata(text),refs=[]
+ const {fields:f,pos}=metadata(text),refs=[],source=portableImgSource(pos)
  const hires=!!(f['Hires upscale']||f['Hires steps'])
- if(f['Img2img denoising strength']||(!hires&&f['Denoising strength']))
-  refs.push({kind:'img',key:f['Timeline Img2img']||'',label:'Img2img'})
+ if(source||f['Img2img denoising strength']||(!hires&&f['Denoising strength']))
+  refs.push({kind:'img',key:source?.key||f['Timeline Img2img']||'',label:'Img2img'})
  const controls=importControlMetadata(f,hires?2:1)
  controls.forEach((u,i)=>{
   if(!u?.enabled)return
@@ -3009,7 +3018,7 @@ $('#importBtn').onclick=()=>{
   ++revision;clearTimeout(delay);inputs.replaceChildren();source=null;useOriginal=null
   delay=setTimeout(showInputs,300)
  }
- if(/Timeline Img2img:|Timeline ControlNet:|ControlNet [0-9]+:/.test(rawField.value))showInputs()
+ if(/<tlimg2img:|Timeline Img2img:|Timeline ControlNet:|ControlNet [0-9]+:/i.test(rawField.value))showInputs()
  picker.onchange=async()=>{
   const file=picker.files?.[0];if(!file)return
   clearTimeout(delay);++revision
@@ -3682,9 +3691,10 @@ if(typeof ResizeObserver!=='undefined')new ResizeObserver(()=>{if(appView==='vie
 document.addEventListener('keydown',e=>{if($('#browserDetail').hidden)return;if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();moveLightbox(e.key==='ArrowLeft'?-1:1)}});
 function viewerMetadataText(item,mode){
  let f={...item.fields},hasHires=!!(f['Hires upscale']||f['Hires steps']);
+ delete f['Timeline Img2img'];delete f['Timeline Resize'];
  if(mode==='txt2img'){delete f['Img2img denoising strength'];if(!hasHires)delete f['Denoising strength']}
  if(mode==='img2img'){if(hasHires)f['Img2img denoising strength']=item.strength;else f['Denoising strength']=item.strength}
- return item.prompt+'\nNegative prompt: '+item.negative+'\n'+Object.entries(f).map(([k,v])=>k+': '+(/[,"\n\\]/.test(String(v))?JSON.stringify(String(v)):v)).join(', ');
+ return stripImgSource(item.prompt)+'\nNegative prompt: '+item.negative+'\n'+Object.entries(f).map(([k,v])=>k+': '+(/[,"\n\\]/.test(String(v))?JSON.stringify(String(v)):v)).join(', ');
 }
 function syncViewerLocks(){
  for(let id of ['viewerToTxt','viewerToImg','viewerRemoveGallery'])$('#'+id).disabled=running||liveLock||decodingNow;

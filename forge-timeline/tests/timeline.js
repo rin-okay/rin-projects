@@ -1071,6 +1071,18 @@ function testWorkflow(text=testSample){
  for(let i=0;i<5;i++){await pollMany();clearTimeout(watchTimer);await syncRemote()}
  assert(!many&&seedOrder.length===5&&seedOrder.every(k=>seedGallery(k).some(g=>g.spec.render)))
  assert(config.seed===String(batchReplay.jobs.at(-1).config.seed))
+ // The PC may miss the browser's acknowledgement even though the tab and
+ // its render were persisted. A reload clears the in-memory seen set.
+ const replayAgain=batchReplay.summary.runs.at(-1)
+ const savedGalleryIds=seedGallery().map(g=>g.id)
+ const savedBranch=branchID
+ assert.equal(workspaceTabs.filter(t=>t.id===replayAgain.branchID).length,1)
+ seenMany.delete(replayAgain.id)
+ await pollMany();clearTimeout(watchTimer);await syncRemote()
+ assert.equal(workspaceTabs.filter(t=>t.id===replayAgain.branchID).length,1,'duplicate branch after reconnect')
+ assert.equal(branchID,savedBranch)
+ assert.deepEqual(seedGallery().map(g=>g.id),savedGalleryIds,'duplicate or orphaned starting slot after reconnect')
+ console.log('Repeated automatic replay reuses saved branch and gallery passed')
  many={id:'paused-many',index:10,total:15,status:'paused'}
  uiState()
  assert(!$('#newBtn').disabled&&$('#newBtn').textContent==='10/15\\nStop')

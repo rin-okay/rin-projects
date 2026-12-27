@@ -2513,13 +2513,19 @@ async function pollMany(){
   if(version!==manyVersion||!result.base||remoteSubmitting||decodingNow||remoteId===next.id||backgroundRuns.has(next.id))return
   const base=result.base,key=seedKey(base.config.seed)
   if(seedCapacityFull(key))return
-  const focus=!liveLock&&!remoteId&&(branchID===manyFollow||branchID===next.previous||branchID===next.origin)
+  // A browser may have persisted this run but lost its acknowledgement.
+  // Replay from the immutable base without duplicating the tab or its slot.
+  const existing=workspaceTabs.find(t=>t.id===base.branchID)
+  const focus=!liveLock&&!remoteId&&(existing?branchID===existing.id:branchID===manyFollow||branchID===next.previous||branchID===next.origin)
   if(focus)syncActiveTab()
   registerSeed(key)
   const tab={id:base.branchID,name:base.branchName,state:base}
-  workspaceTabs.push(tab)
-  const slot={id:uid(),pending:true,branchTab:tab.id,branch:tab.name,created:Date.now(),spec:{step:0,seed:key},state:copyState(base)}
-  gallery.unshift(slot);gallery=gallery.slice(0,96);storeGallery()
+  if(!existing)workspaceTabs.push(tab)
+  let slot=startingSlot(base)||gallery.find(g=>g.branchTab===tab.id&&g.state?.config?.generationId===base.config.generationId)
+  if(!slot){
+   slot={id:uid(),pending:true,branchTab:tab.id,branch:tab.name,created:Date.now(),spec:{step:0,seed:key},state:copyState(base)}
+   gallery.unshift(slot);gallery=gallery.slice(0,96);storeGallery()
+  }
   backgroundRuns.set(next.id,{...next,anchor:slot.id,offset:0,ready:true,state:base})
   if(focus){
    manyFollow=tab.id;gallerySelected=slot.id

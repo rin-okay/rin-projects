@@ -946,5 +946,20 @@ function testWorkflow(text=testSample){
  loadSaves();migrateSeedTabs()
  assert(!seedOrder.length&&!config._live&&seedKey(config.seed)===null&&!previewSpec)
  console.log('Seed pin persistence, capacity, unpin, protected jobs and deleting inactive, selected and last tabs passed')
+
+ const diskId='a'.repeat(32),savedDiskApi=apiLive
+ const diskSpec={record:diskId,decoded:false,render:false,seed:'101',step:3}
+ const diskState={config:{seed:'101',_live:{id:diskId}},stages:[{}]}
+ gallery=[{id:'disk-cp',checkpointId:'cp',state:diskState,spec:diskSpec,src:imagePath(diskId)},
+          {id:'disk-output',state:diskState,spec:{...diskSpec,decoded:true,render:true},src:imagePath(diskId,true)}]
+ apiLive=async d=>d?{images:d.ids.includes(diskId)?[{id:diskId,decoded:false},{id:diskId,decoded:true}]:[]}:{records:[],disk_outputs:true}
+ const inventory=await imageInventory()
+ reconcileImages(inventory.records,inventory.images)
+ assert(gallery.length===2&&!gallery.some(galleryRestorable)&&protectedRecords().includes(diskId))
+ assert(seedTabMarkup('101').includes(imagePath(diskId,true)))
+ reconcileImages([],[{id:diskId,decoded:true}])
+ assert(gallery.length===1&&gallery[0].id==='disk-output')
+ apiLive=savedDiskApi
+ console.log('Disk-only checkpoint and render survive restart without claiming latent availability')
 })().catch(e=>{console.error(e);process.exitCode=1})
 `)

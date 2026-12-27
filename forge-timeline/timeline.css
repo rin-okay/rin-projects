@@ -567,7 +567,12 @@ body.browser-active .shell{max-width:none;width:100%;height:100%;min-height:0;pa
 /* Keep the prompt's effective size at least 16px on touch devices even
    when the editor is scaled below 100%. Leave image pinch zoom enabled. */
 @media (pointer:coarse){
- #masterPrompt{font-size:max(var(--prompt-font-size),var(--prompt-focus-font-size,16px),1em)}
+ /* The shell inherits the scale-adjusted minimum. Popouts are unscaled. */
+ :is(input:not([type=range],[type=radio],[type=checkbox],[type=file],[type=button],[type=submit],[type=color],[type=hidden]),select,textarea,[contenteditable=true]){
+  font-size:max(1em,var(--prompt-focus-font-size,16px))!important;
+  line-height:1.2;
+ }
+ #masterPrompt{font-size:max(var(--prompt-font-size),var(--prompt-focus-font-size,16px),1em)!important;line-height:1.5}
 }
 #keyboardDone{display:none}
 body.prompt-editing{position:fixed;top:var(--viewport-top);left:var(--viewport-left);width:var(--viewport-w)}

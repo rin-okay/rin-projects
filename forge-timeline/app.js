@@ -250,7 +250,8 @@ function archiveCurrent(){
 }
 function protectedRecords(){
  const states=[...workspaceTabs.filter(t=>t.id!==branchID),...checkpoints,...archive,...branches].map(x=>x.state)
- states.push(...gallery.filter(g=>galleryRestorable(g)).map(g=>g.state))
+ // Image-only gallery entries still own their temporary previews after Forge restarts.
+ states.push(...gallery.map(g=>g.state))
  return [...new Set([config,...states.map(s=>s?.config)].flatMap(c=>[c?._live?.id,c?._baseImage]).filter(Boolean))]
 }
 function restoreArchived(item){
@@ -509,7 +510,7 @@ function removeCheckpoint(id){
  if(running||!tabCheckpoints().some(x=>x.id===id))return;
  checkpoints=checkpoints.filter(x=>x.id!==id);
  for(let t of workspaceTabs)if(t.checkpointId===id)t.checkpointId=null;
- persistSaves();renderSaves();uiState();
+ persistSaves();renderSaves();uiState();reconcileGalleryRetention()
 }
 function deleteCheckpointDialog(id){
  let cp=tabCheckpoints().find(x=>x.id===id);if(!cp||running)return;
@@ -1230,7 +1231,9 @@ function updateUpscalers(names){
 }
 function canToggleHires(){return !liveLock&&!running&&activeStage===0}
 function canEditHires(){return !liveLock&&!running&&!decodingNow&&(activeStage===0||config._live?.sigma===0)}
-function canHiresNow(){return !liveLock&&!running&&!decodingNow&&config._live?.sigma===0}
+const expiredLatents=new Set()
+function expiredSelection(){return expiredLatents.has(config._live?.id)}
+function canHiresNow(){return !expiredSelection()&&!liveLock&&!running&&!decodingNow&&config._live?.sigma===0}
 function nextHiresScaleLimit(){
  const pass=plan.findLast(e=>e.stage===activeStage)
  const size=Math.max(config._live?.width||pass?.width||config.width,config._live?.height||pass?.height||config.height)
@@ -1917,17 +1920,21 @@ function uiState(){
   if(!running&&!liveLock&&(panelBranch!==branchID||panelMode!==panelModeKey()))loadPanels()
  }
  syncImg2imgLocks();syncViewerLocks();let e=stateAt();$('#stepMetric').textContent=activeStep+' / '+total;$('#sigmaMetric').textContent=(running?e.to:(config._live?.sigma??e.to)).toFixed(2);$('#cfgMetric').textContent=(running?reportedCfg:null)??liveCfg??cfgEvents(stages[activeStage],plan.filter(x=>x.type==='step'&&x.stage===activeStage).length)[0]?.value??stages[activeStage].cfg;$('#progressBar').style.width=(total?activeStep/total*100:0)+'%';let finished=cursor>=plan.length&&plan.length;$('#stateTitle').textContent=pauseRequested?'Pausing':running?(remoteStatus==='queued'?'Queued':'Generating'):paused?'Paused':finished?'Complete':'Ready';for(let b of [$('#runBtn'),$('#collapsedRunBtn')]){b.textContent=remoteSubmitting?'Sending…':pauseRequested?'Pausing…':running?(remoteStatus==='queued'?'Cancel queue':'Pause'):'Resume';b.disabled=remoteSubmitting||pauseRequested||decodingNow||(!running&&!!finished);b.classList.toggle('is-running',running);b.classList.toggle('is-pending',pauseRequested);b.title=running?'Pause after the current step completes.':paused?'Resume from the current step.':'Start the generation.';}$('#lastCheckpointBtn').disabled=running||!tabCheckpoints().length;$('#addBtn').disabled=running;
+ if(!running&&expiredSelection()){
+  $('#stateTitle').textContent='Image only'
+  $('#runBtn').disabled=$('#collapsedRunBtn').disabled=true
+ }
  $('#newBtn').disabled=running||decodingNow
- $('#extendBtn').disabled=running||decodingNow||config._live?.sigma!==0||!finished
+ $('#extendBtn').disabled=expiredSelection()||running||decodingNow||config._live?.sigma!==0||!finished
  $('#hiresNow').disabled=!canHiresNow()
  $('#seedDisplay').textContent='Seed '+config.seed
- $('#hiresEnabled').disabled=!canToggleHires();$('#hiresFields').querySelectorAll('input,select').forEach(el=>el.disabled=!canEditHires());$('#renderBtn').disabled=running||decodingNow||backgroundRuns.size>0||!config._live;$('#createCheckpointBtn').disabled=!canSaveDockCheckpoint();$('#resetBtn').disabled=running||decodingNow;$('#importBtn').disabled=running;$('#checkpointBtn').disabled=!canSaveDockCheckpoint();updateActiveTabLabel();updateDockControls();scheduleWorkspaceSave()}
+ $('#hiresEnabled').disabled=!canToggleHires();$('#hiresFields').querySelectorAll('input,select').forEach(el=>el.disabled=!canEditHires());$('#renderBtn').disabled=expiredSelection()||running||decodingNow||backgroundRuns.size>0||!config._live;$('#createCheckpointBtn').disabled=!canSaveDockCheckpoint();$('#resetBtn').disabled=running||decodingNow;$('#importBtn').disabled=running;$('#checkpointBtn').disabled=!canSaveDockCheckpoint();updateActiveTabLabel();updateDockControls();scheduleWorkspaceSave()}
 function draw(){syncHiresTags();compile();renderTimeline();renderPackages();configUI();uiState();renderSaves();if(workspaceReady){syncActiveTab();renderWorkspaceTabs();scheduleWorkspaceSave()}}
 let sourcePreviewCache=new Map(),paintRevision=0,paintedPreviewBranch=null,paintedPreviewSpec=null;
 function previewMatchesSnapshot(snap){return !!snap.config._live&&paintedPreviewSpec?.record===snap.config._live.id&&paintedPreviewBranch===snap.branchID}
 function ensureCurrentPreview(){if(!previewMatchesSnapshot(takeSnapshot()))repaint()}
 // A segment ends at the next timeline event. Forge owns the latent and RNG.
-let liveLock=false, lastDigest=''
+let liveLock=false, lastDigest='',lastOutputError=''
 function failLive(error){
  let b=$('#liveMessage');b.hidden=false;b.textContent=String(error.message||error)+' ×'
 }
@@ -1937,6 +1944,7 @@ async function apiLive(data,signal){
  if(!r.ok)throw Error(v.detail||'Forge returned '+r.status)
  if(!data&&v.protocol!==2)throw Error('Stop Timeline, restart Forge, then start Timeline to load the new bridge.')
  if(!data)updateUpscalers(v.upscalers)
+ if(v.output_error&&lastOutputError!==v.output_error){lastOutputError=v.output_error;failLive(Error(v.output_error))}
  return v
 }
 function resolveText(key,st,local,flags=overrides){
@@ -2127,7 +2135,7 @@ function attachBranchRun(id){
 }
 function acknowledgeRun(id){
  // The PC keeps unreviewed results pinned until the browser has recorded them.
- workflowRequest({action:'ack',id,protect:protectedRecords()}).catch(()=>{})
+ workflowRequest({action:'ack',id,protect:protectedRecords()}).then(()=>{if(!backgroundRuns.size&&!remoteId)reconcileGalleryRetention()}).catch(()=>{})
 }
 function editorBindings(){
  return {config,stages,packages,raw,imported,cursor,activeStep,activeStage,overrides,liveCfg,latentKey,lastNoiseSeed,previewSpec,doneEvents,branchID,branchName,plan,rows,total,running,paused,liveLock,pauseRequested,remoteId,remoteAnchor,reportedCfg,gallerySelected}
@@ -2443,6 +2451,7 @@ async function hiresNow(){
 async function run(forceHires=false){
  if(running)return pauseLive()
  if(liveLock)return
+ if(expiredSelection())return failLive(Error('This image is viewable only. Start a new generation or reset to replay.'))
  ++watchVersion;clearTimeout(watchTimer)
  $('#liveMessage').hidden=true
  if(cursor>=plan.length)return
@@ -3029,7 +3038,7 @@ function bindPromptChipGesture(root,selector='.subbuttons button'){
 }
 bindPromptChipGesture($('.promptgroups'));bindPromptChipGesture($('.dock-actions'),'.dock-actions button');bindPromptChipGesture($('.dock-collapse-row'),'#collapsedRunBtn');bindPromptChipGesture($('.gallery-save-box'),'.gallery-save-box button');bindPromptChipGesture($('#totalSummary'),'.quick-step');
 
-function canSaveDockCheckpoint(){return !running&&!liveLock&&!decodingNow&&!!config._live}
+function canSaveDockCheckpoint(){return !expiredSelection()&&!running&&!liveLock&&!decodingNow&&!!config._live}
 function createCheckpoint(){
  if(!canSaveDockCheckpoint())return
  const base='Checkpoint '+activeStep,names=new Set(tabCheckpoints().map(cp=>cp.name))
@@ -3698,7 +3707,7 @@ $('#checkpointBtn').onclick=checkpointDialog;$('#addBtn').onclick=()=>nodeDialog
 
 async function refreshMemory(){
  const revision=galleryRevision
- const {records,images=[]}=await apiLive(),list=$('#memoryList')
+ const {records,images=[]}=await imageInventory(),list=$('#memoryList')
  if(!running&&!liveLock&&!backgroundRuns.size&&revision===galleryRevision)reconcileImages(records,images)
  $('#memoryCount').textContent='Forge memory · '+records.length+'/96'
  list.replaceChildren()
@@ -3719,14 +3728,32 @@ async function refreshMemory(){
  }
 }
 
+async function imageInventory(){
+ const state=await apiLive()
+ if(state.output_error&&!state.disk_outputs)throw Error(state.output_error)
+ if(!state.disk_outputs)return state
+ // Ask for this browser's history once, keeping the progress polling response small.
+ const ids=[...new Set([...gallery.map(g=>g.spec.record),...viewerSamples.map(x=>x.file)].filter(id=>id?.length===32))]
+ if(ids.length){
+  const saved=await apiLive({action:'savedImages',ids})
+  state.images=[...(state.images||[]),...saved.images]
+ }
+ return state
+}
 function reconcileImages(records,images=[]){
- const latents=new Set(records.map(r=>r.id)),ids=new Set([...latents,...images.map(r=>r.id)])
+ const latents=new Set(records.map(r=>r.id))
+ const ids=new Set([...latents,...images.filter(r=>r.decoded===undefined).map(r=>r.id)])
+ const saved=new Set(images.map(r=>r.id+':'+!!r.decoded))
+ const exists=(id,decoded)=>ids.has(id)||saved.has(id+':'+!!decoded)
  for(let i=viewerSamples.length-1;i>=0;i--){
   const id=viewerSamples[i].file
-  if(id.length===32&&!ids.has(id))viewerSamples.splice(i,1)
+  if(id.length===32&&!exists(id,viewerSamples[i].decoded))viewerSamples.splice(i,1)
  }
- gallery=gallery.filter(item=>ids.has(item.spec.record))
+ gallery=gallery.filter(item=>exists(item.spec.record,item.spec.decoded))
  for(const item of gallery)if(galleryState(item))item.latentAvailable=latents.has(item.spec.record)
+ expiredLatents.clear()
+ for(const id of protectedRecords())if(!latents.has(id))expiredLatents.add(id)
+ if(expiredSelection())uiState()
  if(!gallery.some(g=>g.id===gallerySelected))gallerySelected=null
  storeGallery()
  renderGallery()
@@ -3735,7 +3762,7 @@ function reconcileImages(records,images=[]){
 $('#parsePrompt').onclick=()=>$('#importBtn').click()
 applyPanelPrefs()
 const initialGalleryRevision=galleryRevision
-apiLive().then(s=>{if(!running&&!liveLock&&!backgroundRuns.size&&galleryRevision===initialGalleryRevision)reconcileImages(s.records,s.images||[])}).catch(failLive)
+imageInventory().then(s=>{if(!running&&!liveLock&&!backgroundRuns.size&&galleryRevision===initialGalleryRevision)reconcileImages(s.records,s.images||[])}).catch(failLive)
 
 try{
  const links=JSON.parse(localStorage.getItem(RUN_LINKS)||'[]')

@@ -1387,8 +1387,95 @@ def decode_current(record):
             shared.opts,images.save_image_with_geninfo)
 
 
+class TimelineOutputs:
+    """Index only Timeline-generated filenames. No sampler state is serialized."""
+    pattern = re.compile(r'tl-([a-f0-9]{32})(-latent)?(-display)?[.]([a-z]+)')
+
+    def __init__(self, root):
+        self.root = Path(root)
+        self.paths = {}
+        self.temporary = {}
+        self.lock = threading.RLock()
+        for name in ('txt2img', 'img2img', 'checkpoints'):
+            folder = self.root/name
+            folder.mkdir(parents=True, exist_ok=True)
+            for path in folder.glob('*/tl-*' if name == 'checkpoints' else 'tl-*'):
+                match = self.pattern.fullmatch(path.name)
+                if not match or match[4] not in IMAGE_TYPES or path.is_symlink() or not path.is_file():
+                    continue
+                uid = match[1]
+                self.paths[uid, bool(match[2]), bool(match[3])] = path
+                if name == 'checkpoints':
+                    self.temporary[uid] = path.parent.name
+
+    def save(self, uid, record, owner, decoded=False):
+        permanent = decoded or record.get('sigma') == 0
+        if permanent:
+            folder = self.root/('img2img' if record.get('img_input') else 'txt2img')
+        else:
+            if not owner:
+                return
+            folder = self.root/'checkpoints'/owner
+            folder.mkdir(parents=True, exist_ok=True)
+        original, fmt = image_response_data(record, decoded)
+        if original is None or fmt not in IMAGE_TYPES:
+            raise ValueError('Timeline output is missing or unsupported')
+        fallback = record.get(('decoded_' if decoded else '')+'display_png')
+        stem = 'tl-'+uid+('-latent' if decoded else '')
+        for display, data, ext in [(False, original, fmt), (True, fallback, 'png')]:
+            if data is None:
+                continue
+            path = folder/(stem+('-display' if display else '')+'.'+ext)
+            with tempfile.NamedTemporaryFile(dir=folder, delete=False) as f:
+                tmp = Path(f.name)
+            try:
+                tmp.write_bytes(data)
+                tmp.replace(path)
+            finally:
+                tmp.unlink(missing_ok=True)
+            with self.lock:
+                self.paths[uid, decoded, display] = path
+                if not permanent:
+                    self.temporary[uid] = owner
+
+    def lookup(self, uid, decoded=False, display=False):
+        with self.lock:
+            path = self.paths.get((uid, decoded, display)) or self.paths.get((uid, decoded, False))
+        if path:
+            try:
+                return path.read_bytes(), path.suffix[1:]
+            except FileNotFoundError:
+                pass
+        return None, 'png'
+
+    def available(self, ids):
+        with self.lock:
+            return [dict(id=uid, decoded=decoded) for uid in set(ids) for decoded in (False, True)
+                    if (path := self.paths.get((uid, decoded, False))) and path.is_file()]
+
+    def discard(self, uid):
+        with self.lock:
+            if uid not in self.temporary:
+                return
+            for display in (False, True):
+                key = (uid, False, display)
+                path = self.paths.get(key)
+                if path:
+                    path.unlink(missing_ok=True)
+                    del self.paths[key]
+            del self.temporary[uid]
+
+    def retain(self, owner, keep):
+        with self.lock:
+            for uid, workspace in list(self.temporary.items()):
+                if workspace == owner and uid not in keep:
+                    self.discard(uid)
+
+
 class Sessions:
-    def __init__(self, runner=generate, decoder=decode_current):
+    def __init__(self, runner=generate, decoder=decode_current, outputs=None):
+        self.outputs = outputs
+        self.output_error = None
         self.lock = threading.RLock()
         self.pause = threading.Event()
         self.records = {}
@@ -1400,9 +1487,18 @@ class Sessions:
         self.decoder = decoder
         self.decode_job = dict(state="idle")
 
+    def persist_image(self, uid, record, owner, decoded=False):
+        if self.outputs:
+            try:
+                self.outputs.save(uid, record, owner, decoded)
+            except OSError as exc:
+                # A full disk must not discard a successfully sampled latent.
+                self.output_error = 'Timeline could not save an image to disk: '+str(exc)
+                print('[Timeline]', self.output_error, flush=True)
+
     def status(self):
         with self.lock:
-            return dict(protocol=2,grouped=True,retention=True,upscalers=available_upscalers(),images=[dict(id=k) for k in self.images],seed_nodes=True,latent_decode=True,decode_job=self.decode_job.copy(),job=self.job.copy(), records=[
+            return dict(protocol=2,output_error=self.output_error,grouped=True,retention=True,disk_outputs=self.outputs is not None,upscalers=available_upscalers(),images=[dict(id=k) for k in self.images],seed_nodes=True,latent_decode=True,decode_job=self.decode_job.copy(),job=self.job.copy(), records=[
                 {k:v for k,v in r.items() if k not in ('png','decoded_png','image','decoded_image','source_png','display_png','decoded_display_png','infotext','x','schedule','rng','identity','history')}
                 for r in self.records.values()])
 
@@ -1413,9 +1509,11 @@ class Sessions:
         # Capture immutable bytes while locked; disk I/O does not block the sampler.
         with self.lock:
             record = self.images.get(uid) or self.records.get(uid)
-            if not record:
-                raise ValueError('Image expired. Generate or select another image.')
-            data, fmt = image_response_data(record, decoded)
+            data, fmt = image_response_data(record or {}, decoded)
+        if data is None and self.outputs:
+            data, fmt = self.outputs.lookup(uid, decoded)
+        if data is None:
+            raise ValueError('Image expired. Generate or select another image.')
         return copy_favorite(data, fmt, uid, decoded)
 
     def command(self, d):
@@ -1423,6 +1521,11 @@ class Sessions:
             return self.save_favorite(d)
         with self.lock:
             action = d.get('action')
+            if action == 'savedImages' and self.outputs:
+                ids = d.get('ids')
+                if not isinstance(ids, list) or not all(isinstance(k, str) for k in ids):
+                    raise ValueError('Invalid image list')
+                return dict(images=self.outputs.available(ids))
             if action == 'pause':
                 if self.job.get('id') != d.get('id') or self.job['state'] != 'running':
                     raise ValueError('This run has ended')
@@ -1455,8 +1558,10 @@ class Sessions:
                         result=self.decoder(record)
                         with self.lock:
                             data,fmt,fallback=result if isinstance(result,tuple) else (result,'png',None)
-                            record.update(decoded_image=data,decoded_format=fmt,decoded=True)
-                            if fallback is not None:record['decoded_display_png']=fallback
+                            decoded = dict(record, decoded_image=data, decoded_format=fmt, decoded=True)
+                            if fallback is not None:decoded['decoded_display_png']=fallback
+                            self.persist_image(uid, decoded, record.get('workspace'), decoded=True)
+                            record.update(decoded)
                             self.decode_job.update(state='complete',format=fmt)
                     except Exception as exc:
                         with self.lock:
@@ -1471,6 +1576,8 @@ class Sessions:
                     raise ValueError('Invalid workspace references')
                 self.references[owner]=set(ids).intersection(self.records)
                 protected=set().union(*self.references.values())
+                if self.outputs:
+                    self.outputs.retain(owner, protected.union(ids))
                 for key,r in list(self.records.items()):
                     if r.get('workspace')!=owner or key in protected:
                         continue
@@ -1485,6 +1592,7 @@ class Sessions:
                     raise ValueError('This record is referenced by a workspace')
                 if d.get('id') not in self.records:
                     raise ValueError('Unknown checkpoint')
+                if self.outputs:self.outputs.discard(d['id'])
                 del self.records[d['id']]
                 return {}
             if action != 'run' or len(self.records) >= LIMIT:
@@ -1522,6 +1630,7 @@ class Sessions:
             def work():
                 try:
                     r = self.runner(c,parent,stop,self.pause,progress,*([route] if route else []))
+                    self.persist_image(uid, r, owner)
                     with self.lock:
                         history = parent['history'][:] if parent else []
                         history.append(dict(start=start,end=r['step'],config=c))
@@ -1553,6 +1662,11 @@ def mount(demo, app):
     if len(token)!=64:
         raise RuntimeError('Invalid timeline key')
     sessions = Sessions()
+    try:
+        sessions.outputs = TimelineOutputs(Path.home()/'.rin-forge-timeline'/'outputs')
+    except OSError as exc:
+        sessions.output_error = 'Timeline output storage unavailable: '+str(exc)
+        print('[Timeline]', sessions.output_error, flush=True)
 
     @app.api_route(PREFIX+'/{op}', methods=['GET','POST'])
     async def bridge(op: str, request: Request):
@@ -1571,6 +1685,9 @@ def mount(demo, app):
                     data,fmt=image_response_data(sessions.images[key],decoded,display)
                 elif key in sessions.records:
                     data,fmt=image_response_data(sessions.records[key],decoded,display)
+            if data is None:
+                from starlette.concurrency import run_in_threadpool
+                data,fmt=await run_in_threadpool(sessions.outputs.lookup,key,decoded,display)
             if data is not None:
                 return Response(data,media_type=IMAGE_TYPES[fmt],headers={
                     'Content-Disposition':f'inline; filename="timeline-{key}'+('-latent' if decoded else '')+('-display' if display else '')+'.'+fmt+'"'})

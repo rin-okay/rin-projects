@@ -4,7 +4,7 @@ Run a mobile web companion alongside Forge Neo. A pause finishes the current ste
 
 ## Mobile workspace and generation controls
 
-Timeline uses Forge Mobile’s Rin Neon palette and a 16px effective minimum prompt font on touch devices, including at reduced UI scale, to avoid iPhone focus zoom. Timeline-specific event colors remain distinct. Prompt opens first. Timeline is the second tab, followed by Params, Sliders, Panels and Browser. Tap the tab bar to change pages; horizontal swipes do not switch tabs. Params includes collapsible img2img and Hiresfix settings. Panels remembers the selected page separately for txt2img and img2img. Restart Forge after updating the bridge.
+Timeline uses Forge Mobile’s Rin Neon palette and a 16px effective minimum font for text fields, prompts and selectors on touch devices, including at reduced UI scale, to avoid iPhone focus zoom. Timeline-specific event colors remain distinct. Prompt opens first. Timeline is the second tab, followed by Params, Sliders, Panels and Browser. Tap the tab bar to change pages; horizontal swipes do not switch tabs. Params includes collapsible img2img and Hiresfix settings. Panels remembers the selected page separately for txt2img and img2img. Restart Forge after updating the bridge.
 
 * **Model** lists Neo presets, checkpoints, VAE/text encoders, diffusion storage types and compatible configured Quicksettings. Refresh rescans models. Apply to Forge changes the shared Forge configuration. Presets recall model choices without overwriting Timeline step counts or dimensions. Timeline sampling still requires a compatible SDXL checkpoint. Restore the original model and modules to resume an existing latent.
 * **Extensions** appear individually in the picker for installed always-on scripts with supported scalar or choice controls. Enable a script and set its arguments before generating. The PC receives those values with the plan and snapshots retain them. Use Settings → Disable all extension panels if a script was removed. Docker Manager, custom Gradio widgets, file inputs, dynamic callbacks and selectable scripts are excluded. A listed script may still depend on native processing that Timeline replaces, especially for img2img and hires. Extension arguments are not automatically portable in image metadata.
@@ -87,6 +87,25 @@ For a phone on a trusted private network, run the companion on the Forge PC with
 
 The companion on port 7863 opens a blank workflow on first use. Paste a prompt or use Import metadata in the Prompt tab or generation settings. Upload image reads embedded Forge generation parameters from the original image (up to 32 MiB), fills the editable metadata box, and Convert to timeline applies it. Images without generation parameters leave the existing text intact. This imports settings only, without restoring a latent or attaching an img2img source. Imported schedules and reset tags produce timeline events. Pauses, checkpoints and intermediate previews only occur when requested through nodes or controls. The final render is automatic. Img2img requires an explicitly selected source image.
 
+### Timeline output files
+
+Timeline writes under `%USERPROFILE%\.rin-forge-timeline\outputs` on the Forge PC.
+Its folders are separate from Forge's configured output directories.
+
+- `txt2img` and `img2img` keep completed passes and explicit latent decodes.
+  Each Hiresfix pass follows the original input mode. The final step at sigma
+  zero already returns the final latent to Forge for decoding. No extra decode
+  node is necessary. Original encoded bytes and generation metadata are kept.
+- `checkpoints` holds temporary previews by workspace. Timeline releases
+  them when the last checkpoint, gallery entry, branch or active state using
+  them is removed and retention is reconciled. Removing a seed never deletes
+  a permanent output or a Favorites copy.
+
+Use the same browser profile and Timeline address to keep the tab and gallery
+index. After a Forge restart these images remain viewable, but the latent and
+random generator state required for exact resume still live only in RAM.
+Existing memory-only images are not retroactively recovered after a restart.
+
 ### Seed tabs
 
 The top Tabs strip automatically groups gallery entries by starting seed.
@@ -104,7 +123,7 @@ to **Pin** or **Unpin** it. Pinned tabs stay on the left, in creation order. Pin
 slots. If all slots are pinned or busy, unpin a tab or wait for a job to finish.
 Hold and select **Delete tab** to remove an idle collection after confirmation,
 including its checkpoints and timelines. Saved files are unaffected. Forge restarts still invalidate in-memory
-latents and image URLs. Saved Favorites files are independent of eviction.
+latents. Saved image URLs remain viewable. Saved Favorites files are independent of eviction.
 
 ### Editable branches and PC-owned queue
 

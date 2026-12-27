@@ -208,6 +208,72 @@ class Tests(unittest.TestCase):
             self.assertNotEqual(run(half,gain=.5),baseline)
             self.assertEqual(run(half),baseline)
 
+    def test_saved_images_restart_retention_and_variants(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            disk = api['TimelineOutputs'](root)
+            owner, other = 'workspace1', 'workspace2'
+            temp, base, hires, second = [c*32 for c in 'abcd']
+            rec = dict(image=b'preview', format='webp', sigma=1,
+                       decoded_image=b'actual latent', decoded_format='webp')
+            disk.save(temp, rec, owner)
+            disk.save(temp, rec, owner, decoded=True)
+            disk.save(second, rec, other)
+            disk.save(base, dict(rec, sigma=0, image=b'base'), owner)
+            disk.save(hires, dict(rec, sigma=0, img_input={'key':'original'},
+                                  image=b'hires', format='jxl', display_png=b'fallback'), owner)
+            self.assertEqual((root/'txt2img'/('tl-'+base+'.webp')).read_bytes(), b'base')
+            self.assertEqual((root/'img2img'/('tl-'+hires+'.jxl')).read_bytes(), b'hires')
+            restarted = api['Sessions'](outputs=api['TimelineOutputs'](root))
+            self.assertEqual(restarted.status()['records'], [])
+            saved = restarted.command(dict(action='savedImages',ids=[temp,base,hires]))
+            self.assertEqual(len(saved['images']),4)
+            disk = restarted.outputs
+            self.assertEqual(disk.lookup(hires,display=True),(b'fallback','png'))
+            self.assertEqual(disk.lookup(temp),(b'preview','webp'))
+            restarted.command(dict(action='retain',workspace=owner,ids=[temp]))
+            self.assertEqual(disk.lookup(temp)[0],b'preview')
+            restarted.command(dict(action='retain',workspace=owner,ids=[]))
+            self.assertFalse(list((root/'checkpoints'/owner).iterdir()))
+            self.assertIsNone(disk.lookup(temp)[0])
+            self.assertEqual(disk.lookup(second)[0],b'preview')
+            self.assertEqual(disk.lookup(temp,decoded=True)[0],b'actual latent')
+            self.assertEqual(disk.lookup(hires)[0],b'hires')
+            self.assertEqual(disk.lookup(base)[0],b'base')
+
+    def test_generated_output_and_explicit_decode_written_once(self):
+        import tempfile
+        def runner(c,parent,stop,pause,progress):
+            return dict(step=stop,sigma=0 if stop==c['steps'] else 1,
+                        image=b'original metadata', format='webp')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            s=api['Sessions'](runner,lambda r:(b'decoded','png',None),
+                              outputs=api['TimelineOutputs'](root))
+            s.command(dict(action='retain',workspace='workspace1',ids=[]))
+            def wait(key):
+                for _ in range(200):
+                    if s.status()[key]['state']!='running':
+                        self.assertNotEqual(s.status()[key]['state'],'error')
+                        return
+                    time.sleep(.01)
+                self.fail('timeout')
+            partial=s.command(dict(action='run',config=C,workspace='workspace1',stop=4))['id']
+            wait('job')
+            self.assertFalse(list((root/'txt2img').iterdir()))
+            s.command(dict(action='decode',id=partial))
+            wait('decode_job')
+            s.command(dict(action='decode',id=partial))
+            final=s.command(dict(action='run',config=C,parent=partial,workspace='workspace1'))['id']
+            wait('job')
+            self.assertEqual(s.outputs.lookup(final),(b'original metadata','webp'))
+            self.assertEqual(s.outputs.lookup(partial,True),(b'decoded','png'))
+            self.assertEqual(len(list((root/'txt2img').iterdir())),2)
+            s.command(dict(action='delete',id=partial))
+            self.assertIsNone(s.outputs.lookup(partial)[0])
+            self.assertEqual(s.outputs.lookup(partial,True)[0],b'decoded')
+
     def test_session(self):
         gate=threading.Event()
         def fake(c,p,stop,pause,progress):

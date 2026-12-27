@@ -727,7 +727,30 @@ function metadata(s){let match=s.match(/(?:^|\n)Steps:\s*/i);if(!match)throw Err
 const number=(v,d)=>Number.isFinite(Number(v))&&v!==''&&v!=null?Number(v):d;
 function stage(label,n,cfg,strength=1,scale=1){return {id:uid(),label,steps:clamp(Math.round(n),1,300),cfg,strength,scale,nodes:[]}}
 function posOf(v,n){let f=Number(v);if(!Number.isFinite(f))return 0;return clamp(Math.round(String(v).includes('.')&&f<=1?f*n:f),0,n)}
-function importMeta(s,source=null){if(liveLock)return;let {pos,negative,fields:f}=metadata(s);const imageTag=portableImgSource(pos);pos=stripImgSource(pos);const tags=hiresTags(pos),passCount=Math.max(f['Hires upscale']||f['Hires steps']?2:1,...tags.map(t=>t.index+1)),controls=importControlMetadata(f,passCount);if(workspaceReady){if(config._live||config._baseImage){syncActiveTab();branchID=uid();branchName='Original';gallerySelected=null}else archiveCurrent()}raw=s;imported=f;packages=[];let sz=(f.Size||'864x488').split('x').map(Number);config={generationId:uid()+uid(),steps:number(f.Steps,30),sampler:f.Sampler||'Euler a',scheduler:f['Schedule type']||'Automatic',cfg:number(f['CFG scale'],6),seed:f.Seed||'-1',width:sz[0]||864,height:sz[1]||488,model:f.Model||'',rng:f.RNG||'CPU'};
+function importMeta(s,source=null,{newWorkspace=false,name='Imported'}={}){
+ if(liveLock)return
+ let {pos,negative,fields:f}=metadata(s)
+ const imageTag=portableImgSource(pos);pos=stripImgSource(pos)
+ const tags=hiresTags(pos),passCount=Math.max(f['Hires upscale']||f['Hires steps']?2:1,...tags.map(t=>t.index+1)),controls=importControlMetadata(f,passCount)
+ let seed=f.Seed||'-1'
+ if(newWorkspace){
+  // A draft needs a stable seed collection before any GPU job exists.
+  if(String(seed).trim()==='-1'){do{seed=newGenerationSeed({})}while(seedOrder.includes(seed))}
+  const key=seedKey(seed)
+  if(key===null)throw Error('Choose a valid starting seed.')
+  seed=key
+  if(seedCapacityFull(key))throw Error(seedCapacityMessage)
+  // Validate numbered passes before replacing the editor's binding.
+  const seen=new Set()
+  for(const t of tags){if(seen.has(t.index))throw Error('Duplicate Hiresfix pass '+t.index);seen.add(t.index)}
+  for(let i=1;i<passCount;i++)if(!seen.has(i)&&!(i===1&&(f['Hires upscale']||f['Hires steps'])))throw Error('Missing Hiresfix pass '+i)
+  if(!leaveEditor())throw Error('Wait for the current request to finish.')
+  branchID=uid();branchName=nextTabName(name);gallerySelected=null;galleryRestoreRevision++
+ }else if(workspaceReady){
+  if(config._live||config._baseImage){syncActiveTab();branchID=uid();branchName='Original';gallerySelected=null}else archiveCurrent()
+ }
+ raw=s;imported=f;packages=[];let sz=(f.Size||'864x488').split('x').map(Number)
+ config={generationId:uid()+uid(),steps:number(f.Steps,30),sampler:f.Sampler||'Euler a',scheduler:f['Schedule type']||'Automatic',cfg:number(f['CFG scale'],6),seed,width:sz[0]||864,height:sz[1]||488,model:f.Model||'',rng:f.RNG||'CPU'};
 let hasHires=!!(f['Hires upscale']||f['Hires steps']),imgStrength=imageTag?.strength??f['Img2img denoising strength']??(!hasHires?f['Denoising strength']:null);
 let isImg2img=imgStrength!=null&&imgStrength!==''&&Number.isFinite(Number(imgStrength));
 if(isImg2img){config.img2imgImage=source;config.img2imgResize=imageTag?.resize||f['Timeline Resize']||'crop';config.img2imgLegacy=(!source||!!source.savedKey)&&(imageTag?imageTag.mode==='latent':!!f['Timeline Img2img']);config.img2imgPortable=imageTag?.tag}
@@ -735,7 +758,19 @@ let base=stage('Base pass',config.steps,config.cfg,isImg2img?clamp(Number(imgStr
 if(f['Hires upscale']||f['Hires steps']){let hs=stage('Hiresfix',number(f['Hires steps'],config.steps)||config.steps,number(f['Hires CFG Scale'],config.cfg),number(f['Denoising strength'],.35),number(f['Hires upscale'],1.5));hs.upscaler=f['Hires upscaler']||'Latent';hs.reported=number(f['Hires sigma reset steps'],0);stages.push(hs)}applyHiresTags(masterText('positive'),{initial:true});syncHiresTags();syncTagNodes();
 controls.forEach((u,i)=>{if(u&&stages[i])stages[i].control=u})
 // Forge already decodes the final sampling step of each pass.
-resetRun();draw()}
+resetRun();draw()
+ if(newWorkspace){
+  config.parallelGallery=true
+  registerSeed(seedKey(config.seed))
+  const slot=addStartingSlot()
+  persistSaves();renderWorkspaceTabs();renderSaves()
+  return slot
+ }
+}
+function importReplayDraft(text,source=null,name='Imported'){
+ if(running||liveLock||decodingNow||remoteSubmitting)throw Error('Pause generation before importing metadata.')
+ return importMeta(text,source,{newWorkspace:true,name})
+}
 function sigma(st,p){
  if(st.grid?.length===st.steps+1&&st.gridKey===gridKey(st)){
   let u=clamp((1-st.strength)*st.steps+st.strength*p,0,st.steps),i=Math.floor(u)
@@ -3067,7 +3102,7 @@ $('#importBtn').onclick=()=>{
    else if(ref?.key&&!image)image=await resolveInput(ref)
    if(!rawField.isConnected||activePopout?.card!==modal)return
    if(liveLock)throw Error('Pause generation before importing metadata.')
-   importMeta(rawField.value,image);modal.close();repaint()
+   importReplayDraft(rawField.value,image,output?.name||'Imported');modal.close();repaint();setAppView(stages[0].img2img&&!config.img2imgImage?'img2img':'generate')
   }catch(e){error.textContent=e.message}
   finally{picker.disabled=save.disabled=rawField.disabled=false}
  }
@@ -3721,19 +3756,51 @@ function viewerMetadataText(item,mode){
  if(mode==='img2img'){if(hasHires)f['Img2img denoising strength']=item.strength;else f['Denoising strength']=item.strength}
  return (mode==='txt2img'||mode==='img2img'?stripImgSource(item.prompt):item.prompt)+'\nNegative prompt: '+item.negative+'\n'+Object.entries(f).map(([k,v])=>k+': '+(/[,"\n\\]/.test(String(v))?JSON.stringify(String(v)):v)).join(', ');
 }
+let viewerImportBusy=false
 function syncViewerLocks(){
- for(let id of ['viewerToTxt','viewerToImg','viewerRemoveGallery'])$('#'+id).disabled=running||liveLock||decodingNow;
+ for(let id of ['viewerToTxt','viewerToImg','viewerRemoveGallery'])$('#'+id).disabled=running||liveLock||decodingNow||viewerImportBusy;
 }
 function renderViewer(){buildBrowserItems();syncViewerLocks();requestAnimationFrame(layoutBrowser)}
-function importViewerImage(mode){
- if(running||!viewerItem)return;
- let item=viewerSelected();freezeCurrent();branchID=uid();branchName=nextTabName(item.name);
- importMeta(viewerMetadataText(item,mode));
- if(mode==='img2img'){config.img2imgImage={name:item.name,width:item.width,height:item.height,data:viewerSrc(item)};draw()}
- repaint();syncActiveTab();persistSaves();renderWorkspaceTabs();renderSaves();browserCloseDetail();setAppView(mode==='img2img'?'img2img':'generate');
+async function replaySource(text){
+ const ref=importReferences(text).find(r=>r.kind==='img')
+ if(!ref)return {source:null}
+ if(!ref.key)return {source:null,warning:'Original img2img input is not recorded. Attach it before Resume.'}
+ try{return {source:await resolveInput(ref)}}
+ catch{return {source:null,warning:'Original img2img input is unavailable. Attach it before Resume.'}}
+}
+async function importViewerImage(mode){
+ if(running||liveLock||decodingNow||viewerImportBusy||!viewerItem)return
+ const item=viewerSelected(),origin=branchID
+ viewerImportBusy=true;syncViewerLocks()
+ try{
+  const text=viewerMetadataText(item,mode==='img2img'?'img2img':undefined)
+  const {source,warning}=mode==='img2img'
+   ?{source:{name:item.name,width:item.width,height:item.height,data:viewerSrc(item,true)}}
+   :await replaySource(text)
+  if(viewerItem!==item||branchID!==origin)return
+  const draft=importReplayDraft(text,source,item.name||'Imported')
+  repaint();browserCloseDetail();setAppView(mode==='img2img'||warning?'img2img':'generate')
+  if(warning)failLive(Error(warning))
+  return draft
+ }catch(e){failLive(e)}
+ finally{viewerImportBusy=false;syncViewerLocks()}
+}
+async function importGalleryRecipe(id){
+ const item=gallery.find(g=>g.id===id),origin=branchID
+ if(!item?.spec?.render||!item.spec.metadata||running||liveLock||decodingNow||viewerImportBusy)return
+ viewerImportBusy=true
+ try{
+  const text=item.spec.metadata,{source,warning}=await replaySource(text)
+  if(branchID!==origin||!gallery.includes(item))return
+  const draft=importReplayDraft(text,source,item.name||item.branch||'Imported')
+  repaint();browserCloseDetail();setAppView(warning?'img2img':'generate')
+  if(warning)failLive(Error(warning))
+  return draft
+ }catch(e){failLive(e)}
+ finally{viewerImportBusy=false;syncViewerLocks()}
 }
 document.querySelectorAll('[data-viewer-folder]').forEach(b=>b.onclick=()=>{browserScrollByFolder[viewerFolder]=$('#browserScroll').scrollTop;viewerFolder=b.dataset.viewerFolder;browserCloseDetail();buildBrowserItems(true);$('#browserScroll').scrollTop=browserScrollByFolder[viewerFolder]||0;scheduleBrowserWindow()});
-$('#viewerToTxt').onclick=()=>importViewerImage('txt2img');
+$('#viewerToTxt').onclick=()=>importViewerImage('recipe');
 $('#viewerToImg').onclick=()=>importViewerImage('img2img');
 $('#viewerRemoveGallery').onclick=()=>removeGalleryImage(lightboxGallery[lightboxIndex]?.id)
 let gallerySaveTimer;
@@ -3795,9 +3862,12 @@ function openGalleryMenu(anchor,id){
  const item=gallery.find(g=>g.id===id)
  if(!item)return
  closeDockMenu();const menu=$('#dockMenu');dockMenuAnchor=anchor;anchor.setAttribute('aria-expanded','true')
- menu.innerHTML='<div class="dock-menu-caption">'+esc(item.name||item.branch||'Checkpoint')+'</div><button type="button" role="menuitem" data-gallery-duplicate '+(galleryDuplicable(item)?'':'disabled')+'>Duplicate</button>'
+ menu.innerHTML='<div class="dock-menu-caption">'+esc(item.name||item.branch||'Checkpoint')+'</div><button type="button" role="menuitem" data-gallery-duplicate '+(galleryDuplicable(item)?'':'disabled')+'>Duplicate</button>'+
+  (item.spec?.render&&item.spec.metadata?'<button type="button" role="menuitem" data-gallery-import '+(running||liveLock||decodingNow?'disabled':'')+'>Import recipe</button>':'')
  positionDockMenu(anchor,'above')
  menu.querySelector('[data-gallery-duplicate]').onclick=()=>{closeDockMenu();duplicateGalleryImage(id)}
+ const replay=menu.querySelector('[data-gallery-import]')
+ if(replay)replay.onclick=()=>{closeDockMenu();importGalleryRecipe(id)}
 }
 async function selectGallery(id,{keepViewer=false}={}){
  const item=gallery.find(g=>g.id===id)

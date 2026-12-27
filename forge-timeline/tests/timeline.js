@@ -97,7 +97,18 @@ function testWorkflow(text=testSample){
  document.createElement=tag=>{const el=make(tag);el.append=(...args)=>el.children.push(...args);return el}
  await picker.onchange()
  assert.equal(option.children[0].checked,true)
+ const beforeImportBranch=branchID,beforeImportGeneration=config.generationId,beforeImportJobs=jobs.length
  await $('#save').onclick()
+ assert.notEqual(branchID,beforeImportBranch)
+ assert.notEqual(config.generationId,beforeImportGeneration)
+ assert(seedOrder.includes(String(config.seed)))
+ const metadataSlot=startingSlot({branchID,config})
+ assert(metadataSlot?.pending&&!metadataSlot.src&&metadataSlot.spec.step===0)
+ assert.equal(gallerySelected,metadataSlot.id)
+ assert.equal(metadataSlot.state.config.seed,metadata(refText).fields.Seed)
+ assert.equal(jobs.length,beforeImportJobs)
+ assert.equal(cursor,0)
+ assert(!config._live)
  assert.equal(config.img2imgImage.savedKey,imgKey)
  assert.equal(config.img2imgResize,'fit')
  assert.equal(stages[1].control.key,controlKey)
@@ -1245,6 +1256,73 @@ function testWorkflow(text=testSample){
  assert.equal(activeStep,27)
  assert.equal(JSON.stringify(original17.state),saved17)
  console.log('Step 17 edited checkpoint: current-boundary luminance, seed, CFG, ControlNet, preview, pause and reset survive copy/restore')
+ // Import a saved render from the seed gallery, keeping the original
+ // branch, seed history and image. Resume fills its exact blank slot.
+ const replayRender=gallery.find(g=>g.spec.render&&g.spec.metadata&&g.state?.config?.seed==='917'&&g.state?.total===27)
+ assert(replayRender)
+ const originalRender=JSON.stringify(replayRender),originalBranch=branchID,replayJobs=jobs.length
+ const replaySlot=await importGalleryRecipe(replayRender.id)
+ assert(replaySlot?.pending&&replaySlot.spec.step===0&&!replaySlot.src)
+ assert.notEqual(branchID,originalBranch)
+ assert.equal(config.seed,'917')
+ assert.equal(cursor,0)
+ assert(!config._live)
+ assert.equal(gallerySelected,replaySlot.id)
+ assert.equal(jobs.length,replayJobs)
+ assert.equal(JSON.stringify(replayRender),originalRender)
+ const replayPlan=await buildWorkflow()
+ assert(replayPlan.ops.find(o=>o.type==='segment').route.points[0]===0)
+ assert(replayPlan.ops.some(o=>o.route?.reset&&o.route.seed===123))
+ const replayBranch=branchID
+ // A saved starting slot can be revisited before any sampling.
+ chooseTab(originalBranch)
+ await selectGallery(replaySlot.id)
+ assert.equal(branchID,replayBranch)
+ assert.equal(gallerySelected,replaySlot.id)
+ assert.equal(cursor,0)
+ await run()
+ const filledReplay=gallery.find(g=>g.id===replaySlot.id)
+ assert(filledReplay?.spec.render&&!filledReplay.pending&&galleryRestorable(filledReplay))
+ assert.equal(filledReplay.state.config.seed,'917')
+ assert.equal(activeStep,27)
+ assert.equal(JSON.stringify(replayRender),originalRender)
+ // Browser import opens a separate draft even when the seed already
+ // exists; original img2img inputs, rather than the rendered result,
+ // must be restored for recipe replay.
+ const browserSeed='54321',browserKey='c'.repeat(64)
+ const browserRecipe='forest <tlimg2img:'+browserKey+':'+browserKey+':0.6:fit:pixels>\\nSteps: 12, CFG scale: 5, Seed: '+browserSeed+', Size: 736x432, Sampler: Euler a, Denoising strength: 0.6'
+ const bm=metadata(browserRecipe),browserSource={name:'Imported source',file:'d'.repeat(32),prompt:bm.pos,negative:bm.negative,fields:bm.fields,width:736,height:432,strength:.4,format:'webp'}
+ const restoreAPI=apiLive
+ apiLive=async (d,...args)=>d?.action==='imgInput'?{width:700,height:400,preview:'AA'}:restoreAPI(d,...args)
+ viewerItem=browserSource
+ const browserBefore=branchID,browserJobs=jobs.length
+ const recipeSlot=await importViewerImage('recipe')
+ assert(recipeSlot?.pending&&!recipeSlot.src&&seedOrder.includes(browserSeed))
+ assert.notEqual(branchID,browserBefore)
+ assert.equal(config.img2imgImage.savedKey,browserKey)
+ assert.equal(config.img2imgResize,'fit')
+ assert.equal(config.seed,browserSeed)
+ assert.equal(jobs.length,browserJobs)
+ const recipeOp=(await buildWorkflow()).ops.find(o=>o.type==='segment')
+ assert.equal(recipeOp.route.imageKey,browserKey)
+ assert.equal(recipeOp.route.strength,.6)
+ viewerItem=browserSource
+ const asInput=await importViewerImage('img2img')
+ assert(asInput?.pending&&asInput.id!==recipeSlot.id)
+ assert.equal(seedOrder.filter(k=>k===browserSeed).length,1)
+ assert(!config.img2imgImage.savedKey&&config.img2imgImage.data===viewerSrc(browserSource,true))
+ assert.equal(stages[0].strength,.4)
+ assert.equal(jobs.length,browserJobs)
+ apiLive=restoreAPI
+ // Full protected collections reject a new seed before changing the editor.
+ while(seedOrder.length<5)registerSeed(String(50000+seedOrder.length))
+ const oldPins=pinnedSeeds;pinnedSeeds=new Set(seedOrder)
+ const fullBranch=branchID,fullGallery=JSON.stringify(gallery)
+ assert.throws(()=>importReplayDraft('forest\\nSteps: 12, Seed: 77777, Size: 736x432'),/pinned or busy/)
+ assert.equal(branchID,fullBranch)
+ assert.equal(JSON.stringify(gallery),fullGallery)
+ pinnedSeeds=oldPins
+ console.log('Metadata, gallery and Browser imports create independent seed-owned resumable drafts; original references and slot identity survive')
  const diskId='a'.repeat(32),savedDiskApi=apiLive
  const diskSpec={record:diskId,decoded:false,render:false,seed:'101',step:3}
  const diskState={config:{seed:'101',_live:{id:diskId}},stages:[{}]}

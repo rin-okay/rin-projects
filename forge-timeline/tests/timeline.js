@@ -777,20 +777,30 @@ function testWorkflow(text=testSample){
  if(galleryRestorable(expired)||await restoreGalleryImage(expired.id)||config._live.id!==beforeExpired)throw Error('Expired image restored as checkpoint')
  browserCloseDetail()
  console.log('Background checkpoint/render-only gallery, idempotent replay, partial resume, removal and expired image handling passed')
- // A New run paused after ordinary previews has no gallery items, but
- // retains its current latent and can explicitly save a new checkpoint.
+ // Preview and pause update one slot without replacing its starting recipe.
  importMeta('forest\\nNegative prompt: blur\\nSteps: 12, Sampler: Euler a, CFG scale: 5, Seed: 123, Size: 736x432')
  stages[0].nodes.push({id:uid(),type:'preview',clock:'scheduler',at:4},{id:uid(),type:'pause',clock:'scheduler',at:8})
  draw()
  const oldHistory=JSON.stringify(gallery)
  document.visibilityState='hidden';await startNew()
  if(!gallery[0].pending||JSON.stringify(gallery.slice(1))!==JSON.stringify(JSON.parse(oldHistory).filter(g=>seedOrder.includes(itemSeed(g)))))throw Error('New cleared retained seed history')
+ const progressSlot=gallery[0],progressFrames=[],originalCapture=captureRemote
+ captureRemote=(...args)=>{
+  originalCapture(...args)
+  if(progressSlot.thumbnail)progressFrames.push({...progressSlot.thumbnail})
+ }
  document.visibilityState='visible';await syncRemote()
+ captureRemote=originalCapture
+ const earlyFrame=progressFrames.find(frame=>frame.step===4)
+ assert(earlyFrame&&earlyFrame.record!==config._live.id)
+ assert(progressSlot.thumbnail.step===8&&progressSlot.thumbnail.record===config._live.id)
+ assert(gallery[0]===progressSlot&&galleryDuplicable(progressSlot)&&!galleryRestorable(progressSlot)&&!progressSlot.state.config._live)
+ assert($('#galleryList').innerHTML.includes(imagePath(config._live.id,false,config._live.format)))
  if(!paused||activeStep!==8||seedGallery().length!==1||!gallery[0].pending||previewSpec.record!==config._live.id||$('#dockImage').src!==imagePath(config._live.id,false,config._live.format))throw Error('Preview/pause created thumbnail or lost live image')
  const pauseId=config._live.id
  if(addGalleryCheckpoint(imagePath(pauseId),previewSpec)!==null||seedGallery().length!==1)throw Error('Preview bypassed render-only history')
  const savedPause=$('#newCheckpointBtn').onclick()
- if(seedGallery().length!==1||gallery[0].checkpointId!==savedPause.id||gallery[0].spec.record!==pauseId)throw Error('Explicit checkpoint from paused preview missing')
+ if(seedGallery().length!==1||gallery[0].id!==progressSlot.id||gallery[0].thumbnail||gallery[0].checkpointId!==savedPause.id||gallery[0].spec.record!==pauseId)throw Error('Explicit checkpoint from paused preview missing')
  await run()
  if(seedGallery().length!==2||!gallery[0].spec.render||gallery[1].checkpointId!==savedPause.id||activeStep!==12)throw Error('Resume overwrote checkpoint or added ordinary thumbnail')
  console.log('New, preview-only pause, explicit checkpoint and final render passed')

@@ -132,8 +132,9 @@ latents. Saved image URLs remain viewable. Saved Favorites files are independent
 
 New immediately adds a blank gallery slot. Hold it and choose Duplicate or
 tap New checkpoint to edit a copy of the starting recipe before any image
-exists. The first saved checkpoint or render fills the same slot. Ordinary
-previews and pauses leave it blank.
+exists. Previews and pauses refresh the thumbnail in place while Duplicate
+still copies the starting settings. The first saved checkpoint or render
+replaces the temporary thumbnail and makes the slot restorable.
 
 Hold an existing restorable checkpoint/render thumbnail and choose Duplicate
 to create an independent checkpoint and editable timeline within the same seed tab. This works

@@ -275,7 +275,8 @@ function protectedRecords(){
  const states=[...workspaceTabs.filter(t=>t.id!==branchID),...checkpoints,...archive,...branches].map(x=>x.state)
  // Image-only gallery entries still own their temporary previews after Forge restarts.
  states.push(...gallery.map(g=>g.state))
- return [...new Set([config,...states.map(s=>s?.config)].flatMap(c=>[c?._live?.id,c?._baseImage]).filter(Boolean))]
+ const thumbnails=gallery.filter(g=>g.pending&&g.thumbnail).map(g=>g.thumbnail.record)
+ return [...new Set([config,...states.map(s=>s?.config)].flatMap(c=>[c?._live?.id,c?._baseImage]).concat(thumbnails).filter(Boolean))]
 }
 function restoreArchived(item){
  if(liveLock||!item)return
@@ -2334,6 +2335,13 @@ function captureRemote(render=false,decoded=false){
   const item=addGalleryCheckpoint(imagePath(id,decoded,fmt),previewSpec)
   if(item)remoteAnchor=item.id
   addToBrowser(id,previewSpec.folder,decoded)
+ }else{
+  // Show progress without changing the step-zero recipe or creating a viewer entry.
+  const slot=startingSlot({branchID,config})
+  if(slot&&slot.thumbnail?.record!==id){
+   slot.thumbnail={record:id,step:activeStep,format:fmt}
+   storeGallery()
+  }
  }
 }
 function applyRemoteEvent(entry){
@@ -3610,8 +3618,10 @@ function renderGallery(){
  updateNewCheckpoint();renderWorkspaceTabs()
  const items=seedGallery(),root=$('#galleryList'),latest=items[0]?.id??null,scroll=root.scrollLeft,atEnd=root.scrollWidth-root.clientWidth-scroll<8
  const html=items.length?items.slice().reverse().map(g=>{
-  const job=galleryRun(g),status=job?.status==='queued'?'Queued':job?'Generating':'',title=(g.pending?'Starting settings · ':galleryRestorable(g)?'Restore ':'View ')+(g.name||g.branch)+' · step '+g.spec.step+(status?' · '+status:'')+(g.unread?' · Unread':'')
-  return '<button class="gallery-thumb '+(g.pending?'pending ':'')+(g.id===gallerySelected?'selected ':'')+(g.unread?'unread ':'')+(job?'job-active':'')+'" data-gallery="'+esc(g.id)+'" title="'+esc(title)+'" aria-pressed="'+String(g.id===gallerySelected)+'" aria-label="'+esc(title)+'" aria-haspopup="menu" aria-expanded="false">'+(g.pending?'':'<img src="'+esc(g.src)+'" alt="">')+(g.checkpointId?'<span class="gallery-cp-mark" aria-hidden="true">◆</span>':'')+(job?'<span class="gallery-job-mark '+(job.status==='queued'?'queued':'')+'" aria-hidden="true">'+(job.status==='queued'?'◷':'↻')+'</span>':'')+'</button>'
+  const thumb=g.pending?g.thumbnail:null
+  const src=thumb?imagePath(thumb.record,false,thumb.format):g.src
+  const job=galleryRun(g),status=job?.status==='queued'?'Queued':job?'Generating':'',title=(thumb?'Live preview · ':g.pending?'Starting settings · ':galleryRestorable(g)?'Restore ':'View ')+(g.name||g.branch)+' · step '+(thumb?.step??g.spec.step)+(status?' · '+status:'')+(g.unread?' · Unread':'')
+  return '<button class="gallery-thumb '+(g.pending?'pending ':'')+(g.id===gallerySelected?'selected ':'')+(g.unread?'unread ':'')+(job?'job-active':'')+'" data-gallery="'+esc(g.id)+'" title="'+esc(title)+'" aria-pressed="'+String(g.id===gallerySelected)+'" aria-label="'+esc(title)+'" aria-haspopup="menu" aria-expanded="false">'+(src?'<img src="'+esc(src)+'" alt="">':'')+(g.checkpointId?'<span class="gallery-cp-mark" aria-hidden="true">◆</span>':'')+(job?'<span class="gallery-job-mark '+(job.status==='queued'?'queued':'')+'" aria-hidden="true">'+(job.status==='queued'?'◷':'↻')+'</span>':'')+'</button>'
  }).join(''):'<span class="gallery-empty">No checkpoints or renders yet</span>'
  if(html!==renderedGallery){
   renderedGallery=html;root.innerHTML=html
@@ -3797,7 +3807,7 @@ async function imageInventory(){
  if(state.output_error&&!state.disk_outputs)throw Error(state.output_error)
  if(!state.disk_outputs)return state
  // Ask for this browser's history once, keeping the progress polling response small.
- const ids=[...new Set([...gallery.map(g=>g.spec.record),...viewerSamples.map(x=>x.file)].filter(id=>id?.length===32))]
+ const ids=[...new Set([...gallery.map(g=>g.thumbnail?.record??g.spec.record),...viewerSamples.map(x=>x.file)].filter(id=>id?.length===32))]
  if(ids.length){
   const saved=await apiLive({action:'savedImages',ids})
   state.images=[...(state.images||[]),...saved.images]
@@ -3814,7 +3824,10 @@ function reconcileImages(records,images=[]){
   if(id.length===32&&!exists(id,viewerSamples[i].decoded))viewerSamples.splice(i,1)
  }
  gallery=gallery.filter(item=>item.pending||exists(item.spec.record,item.spec.decoded))
- for(const item of gallery)if(galleryState(item))item.latentAvailable=latents.has(item.spec.record)
+ for(const item of gallery){
+  if(item.pending&&item.thumbnail&&!exists(item.thumbnail.record,false))delete item.thumbnail
+  if(galleryState(item))item.latentAvailable=latents.has(item.spec.record)
+ }
  expiredLatents.clear()
  for(const id of protectedRecords())if(!latents.has(id))expiredLatents.add(id)
  if(expiredSelection())uiState()

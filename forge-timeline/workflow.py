@@ -62,9 +62,11 @@ class Workflow:
         batch = self.many.get(workspace)
         if not batch or batch['current'] != run['id']:
             return
-        if run['status'] == 'paused':
+        # A completed base stays paused for individual Hiresfix resumption.
+        # Manual stops and explicit pause nodes still hold the entire batch.
+        if run['status'] == 'paused' and not run.get('parked_before_hires'):
             return
-        if run['status'] != 'complete' or batch['index'] >= batch['total']:
+        if run['status'] not in ('complete', 'paused') or batch['index'] >= batch['total']:
             del self.many[workspace]
             return
         base, ops = copy.deepcopy(batch['recipe'])
@@ -387,7 +389,10 @@ class Workflow:
                 run['refs'].update(uid for uid in (parent,preview) if uid)
                 self.bridge(dict(action='retain',workspace=workspace,ids=sorted(refs)))
             with self.lock:
-                run['status']='paused' if run['stop'] or len(run['log'])<len(ops) or (ops and ops[-1].get('pause')) else 'complete'
+                interrupted = run['stop'] or len(run['log']) < len(ops)
+                pause = ops[-1].get('pause') if ops else None
+                run['parked_before_hires'] = not interrupted and pause == 'beforeHires'
+                run['status'] = 'paused' if interrupted or pause else 'complete'
         except Exception as exc:
             with self.lock:
                 if locals().get('parent'):

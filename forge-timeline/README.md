@@ -188,7 +188,10 @@ taking priority. Completed outputs remain on disk.
 
 **Pause** holds the batch. Edit the current checkpoint or a copy and tap
 **Resume** to continue that image. Later images use the original recipe.
-Scheduled pauses also wait for Resume. **Stop** cancels the remaining batch
+Explicit Pause nodes also wait for Resume. With **Always pause before hiresfix**
+enabled, each image pauses at the end of its base pass and the next seed
+starts automatically. Select a retained seed tab and tap **Resume** to
+continue that image into Hiresfix. **Stop** cancels the remaining batch
 and asks the current image to pause at a step boundary. A paused batch keeps
 the Stop button until stopped or completed. Errors end the batch. Restarting
 the companion clears its in-memory queue.

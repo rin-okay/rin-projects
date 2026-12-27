@@ -320,6 +320,16 @@ class GenerateManyTests(unittest.TestCase):
         self.assertIsNone(self.state()['batch'])
         self.assertEqual(len(self.calls),2)
 
+    def test_manual_pause_overrides_pre_hires_batch_advance(self):
+        self.start["ops"][0]["pause"] = "beforeHires"
+        self.worker.command(self.start)
+        self.assertTrue(self.started.wait(2))
+        self.worker.command(dict(action="pause", id=self.start["id"]))
+        self.release.set()
+        self.idle()
+        self.assertEqual(self.state()["batch"]["status"], "paused")
+        self.assertEqual(len(self.calls), 1)
+
     def test_scheduled_pause_does_not_advance(self):
         self.start['ops'][0]['pause']=True
         self.release.set()

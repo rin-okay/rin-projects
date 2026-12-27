@@ -1105,6 +1105,33 @@ function testWorkflow(text=testSample){
   return {}
  }
  document.visibilityState='hidden'
+ // Automatic pre-Hiresfix pauses park each base, even offline.
+ importMeta('trees\\nSteps: 8, Sampler: Euler a, Seed: 456, Size: 736x432, Hires upscale: 1.5, Hires steps: 4, Denoising strength: 0.5')
+ uiSettings.pauseBeforeHires=true
+ await startNew(3)
+ assert.equal(batchReplay.summary.batch,null,'pre-Hiresfix must not hold Generate many')
+ assert.equal(batchReplay.jobs.length,3)
+ assert.equal(new Set(batchReplay.jobs.map(j=>j.config.seed)).size,3)
+ assert(Object.values(batchReplay.results).every(r=>r.status==='paused'&&r.step===8))
+ document.visibilityState='visible'
+ await syncRemote()
+ for(let i=0;i<2;i++){await pollMany();clearTimeout(watchTimer);await syncRemote()}
+ assert.equal(seedOrder.length,3)
+ assert(seedOrder.every(k=>seedGallery(k).some(g=>g.spec.render&&g.spec.step===8)))
+ for(const k of seedOrder){
+  chooseSeed(k)
+  assert(paused&&plan[cursor]?.type==='hires')
+  const continuation=await buildWorkflow()
+  const resumedBase=simulatePlan({request:{action:'start',id:'resume-base-1234',...continuation},jobs:batchReplay.jobs,records:batchReplay.records})
+  assert.equal(resumedBase.state.status,'complete')
+  assert.equal(resumedBase.jobs.at(-1).route.sourceId,config._live.id)
+ }
+ clearTimeout(watchTimer);clearTimeout(manyTimer)
+ uiSettings.pauseBeforeHires=false
+ for(const key of [...seedOrder])deleteSeed(key)
+ console.log('Generate many advances past pre-Hiresfix pauses and preserves resumable bases')
+ importMeta('trees <reset:0.5:0.25>\\nSteps: 8, Sampler: Euler a, Seed: 456, Size: 736x432')
+ document.visibilityState='hidden'
  await startNew(8)
  assert($('#newBtn').textContent==='1/8\\nStop')
  assert(batchReplay.summary.runs.length===5&&batchReplay.jobs.length===16)

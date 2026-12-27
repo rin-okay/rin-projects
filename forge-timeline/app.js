@@ -2303,7 +2303,7 @@ async function buildWorkflow(forceHires=false){
  for(let i=cursor;i<plan.length;){
   const e=plan[i],st=stages[e.stage],c=ctx.config
   if(e.type==='hires'&&!forceHires&&uiSettings.pauseBeforeHires&&i!==resumed){
-   if(ops.length)ops.at(-1).pause=true
+   if(ops.length)ops.at(-1).pause='beforeHires'
    break
   }
   if(e.type!=='step'){

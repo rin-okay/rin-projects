@@ -684,3 +684,6 @@ html{scrollbar-color:#5d3b62 var(--bg-soft)}
 .generation-dock .workspace-tab.seed-tab.unread{border:2px solid #e6b35a}
 .generation-dock .workspace-tab.seed-tab.active{border:2px solid var(--accent)}
 .seed-tab .gallery-job-mark.queued{left:2px;right:auto}
+
+.seed-tab .seed-pin{position:absolute;bottom:1px;left:50%;transform:translateX(-50%);width:14px;height:14px;padding:1px;background:#171521df;color:#fff;border-radius:50%;pointer-events:none}
+#dockMenu button[data-delete-seed]{color:var(--danger,#ff9292)}

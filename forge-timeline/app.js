@@ -238,7 +238,7 @@ function migrateGalleryCheckpoints(){
  }
  if(changed){gallery.sort((a,b)=>b.created-a.created);storeGallery();persistSaves();renderGallery()}
 }
-let seedOrder=[],seedFocus={}
+let seedOrder=[],seedFocus={},pinnedSeeds=new Set()
 let dockMenuAnchor=null;
 let archive=[], workspaceKey=uid()+uid()
 function archiveCurrent(){
@@ -289,8 +289,8 @@ function migrateCheckpointOwners(activeId){
   let clone=copyState(original);clone.id=uid();clone.ownerTabId=tab.id;clone.state.branchID=tab.id;clone.state.branchName=tab.name;checkpoints.push(clone);tab.checkpointId=clone.id;
  }
 }
-function loadSaves(){try{let x=JSON.parse(localStorage.getItem(CP_STORAGE)||'{}');workspaceKey=x.workspaceKey||workspaceKey;seedOrder=Array.isArray(x.seedOrder)?x.seedOrder.map(seedKey).filter(k=>k!==null):[];seedFocus=x.seedFocus||{};archive=Array.isArray(x.archive)?x.archive.slice(0,10):[];checkpoints=Array.isArray(x.checkpoints)?x.checkpoints:[];branches=Array.isArray(x.branches)?x.branches:[];workspaceTabs=Array.isArray(x.tabs)?x.tabs.filter(t=>t.id&&t.state?.config&&t.state?.stages?.length):[];migrateCheckpointOwners(x.activeTab);return x.activeTab}catch{return null}}
-function persistSaves(){try{if(workspaceReady)syncActiveTab();localStorage.setItem(CP_STORAGE,JSON.stringify({archive,workspaceKey,seedOrder,seedFocus,checkpoints,branches,tabs:workspaceTabs,activeTab:branchID}));$('#cpNotice').textContent='Tabs are saved here. Checkpoints expire when Forge restarts.'}catch(e){$('#cpNotice').textContent='Local storage unavailable or full. Saves are available until you close this page.'}}
+function loadSaves(){try{let x=JSON.parse(localStorage.getItem(CP_STORAGE)||'{}');workspaceKey=x.workspaceKey||workspaceKey;seedOrder=Array.isArray(x.seedOrder)?x.seedOrder.map(seedKey).filter(k=>k!==null):[];seedFocus=x.seedFocus||{};pinnedSeeds=new Set(seedOrder.filter(k=>Array.isArray(x.pinnedSeeds)&&x.pinnedSeeds.includes(k)));archive=Array.isArray(x.archive)?x.archive.slice(0,10):[];checkpoints=Array.isArray(x.checkpoints)?x.checkpoints:[];branches=Array.isArray(x.branches)?x.branches:[];workspaceTabs=Array.isArray(x.tabs)?x.tabs.filter(t=>t.id&&t.state?.config&&t.state?.stages?.length):[];migrateCheckpointOwners(x.activeTab);return x.activeTab}catch{return null}}
+function persistSaves(){try{if(workspaceReady)syncActiveTab();localStorage.setItem(CP_STORAGE,JSON.stringify({archive,workspaceKey,seedOrder,seedFocus,pinnedSeeds:[...pinnedSeeds],checkpoints,branches,tabs:workspaceTabs,activeTab:branchID}));$('#cpNotice').textContent='Tabs are saved here. Checkpoints expire when Forge restarts.'}catch(e){$('#cpNotice').textContent='Local storage unavailable or full. Saves are available until you close this page.'}}
 function cursorAnchor(e){return e?{type:e.type,stage:e.stage,local:e.local,key:previewEventKey(e)}:null}
 function restoreCursor(snap){
  const a=snap.cursorAnchor
@@ -352,7 +352,66 @@ function seedGallery(seed=seedKey(config.seed)){
 function seedJobs(seed){
  return workspaceTabs.filter(t=>tabSeed(t)===seed).map(t=>runForBranch(t.id)).filter(Boolean)
 }
+const seedCapacityMessage='All five seed tabs are pinned or busy. Unpin a tab or wait for a job to finish.'
+function canEvictSeed(seed){return !pinnedSeeds.has(seed)&&!seedJobs(seed).length}
+function seedCapacityFull(key){
+ return !seedOrder.includes(key)&&seedOrder.length>=5&&!seedOrder.some(canEvictSeed)
+}
+function toggleSeedPin(seed){
+ if(!seedOrder.includes(seed))return
+ if(pinnedSeeds.has(seed))pinnedSeeds.delete(seed)
+ else{
+  // Do not take the last available slot while a new seed awaits its PC acknowledgement.
+  if(remoteSubmitting&&!seedOrder.includes(seedKey(config.seed))&&seedOrder.length>=5&&!seedOrder.some(k=>k!==seed&&canEvictSeed(k)))
+   return failLive(Error('Wait for the new seed to start before pinning this tab.'))
+  pinnedSeeds.add(seed)
+ }
+ persistSaves();renderWorkspaceTabs()
+}
+function seedBusy(seed){
+ return seedJobs(seed).length>0||(seedKey(config.seed)===seed&&(liveLock||running||decodingNow||remoteSubmitting))
+}
+function deleteSeed(seed){
+ if(!seedOrder.includes(seed))return
+ if(seedBusy(seed))return failLive(Error('Pause or cancel the jobs in this tab before deleting it.'))
+ const selected=seedKey(config.seed)===seed
+ if(selected){
+  galleryRestoreRevision++;gallerySelected=null
+  resetRun();branchID=uid();branchName='Original'
+ }
+ dropSeed(seed)
+ if(selected){
+  const next=seedOrder.at(-1)
+  const members=workspaceTabs.filter(t=>tabSeed(t)===next)
+  const tab=members.find(t=>t.id===seedFocus[next])||members.at(-1)
+  if(tab){
+   gallerySelected=seedGallery(next).find(g=>g.spec.record===tab.state.previewSpec?.record)?.id??null
+   loadTabState(tab)
+  }else{
+   importMeta(blankMetadata);repaint()
+   if(next)chooseSeed(next)
+  }
+ }
+ persistSaves();renderGallery();renderSaves();reconcileGalleryRetention()
+}
+function confirmSeedDelete(seed){
+ dialog('<div class="sectionhead"><h2>Delete seed '+esc(seed)+'?</h2><button id="cancel" class="ghost">Cancel</button></div><p>This removes the tab, its timelines and all its checkpoints. Saved files are unaffected.</p><div class="actions"><button type="button" class="danger" id="deleteSeed">Delete tab</button></div>',{confirmation:true})
+ $('#deleteSeed').onclick=()=>{$('#dialog').close();deleteSeed(seed)}
+}
+function openSeedMenu(anchor,seed){
+ if(!seedOrder.includes(seed))return
+ closeDockMenu()
+ const menu=$('#dockMenu'),busy=seedBusy(seed)
+ dockMenuAnchor=anchor;anchor.setAttribute('aria-expanded','true')
+ menu.innerHTML='<div class="dock-menu-caption">Seed '+esc(seed)+(busy?' · Busy':'')+'</div>'+
+  '<button type="button" role="menuitem" data-pin-seed>'+(pinnedSeeds.has(seed)?'Unpin':'Pin')+'</button>'+
+  '<button type="button" role="menuitem" data-delete-seed '+(busy?'disabled':'')+'>Delete tab</button>'
+ positionDockMenu(anchor)
+ menu.querySelector('[data-pin-seed]').onclick=()=>{closeDockMenu();toggleSeedPin(seed)}
+ menu.querySelector('[data-delete-seed]').onclick=()=>{closeDockMenu();confirmSeedDelete(seed)}
+}
 function dropSeed(seed){
+ pinnedSeeds.delete(seed)
  seedOrder=seedOrder.filter(k=>k!==seed)
  gallery=gallery.filter(g=>itemSeed(g)!==seed)
  const belongs=x=>seedKey(x.state?.config?.seed)===seed
@@ -367,8 +426,8 @@ function dropSeed(seed){
 function registerSeed(seed){
  if(seed===null||seedOrder.includes(seed))return
  if(seedOrder.length>=5){
-  const oldest=seedOrder.find(k=>!seedJobs(k).length)
-  if(oldest===undefined)throw Error('All five seed tabs are busy. Wait for one to finish before starting another seed.')
+  const oldest=seedOrder.find(canEvictSeed)
+  if(oldest===undefined)throw Error(seedCapacityMessage)
   dropSeed(oldest)
  }
  seedOrder.push(seed)
@@ -377,7 +436,7 @@ function migrateSeedTabs(){
  const seeds=[...seedOrder,...gallery.slice().reverse().map(itemSeed),...workspaceTabs.filter(t=>t.state.config._live).map(tabSeed)]
  seedOrder=[...new Set(seeds.filter(k=>k!==null))]
  while(seedOrder.length>5){
-  const old=seedOrder.find(k=>k!==seedKey(config.seed)&&!seedJobs(k).length)
+  const old=seedOrder.find(k=>k!==seedKey(config.seed)&&canEvictSeed(k))
   if(old===undefined)break
   dropSeed(old)
  }
@@ -413,9 +472,11 @@ function seedTabMarkup(seed){
  // Manual copies of older checkpoints must never change the cover image.
  const last=workspaceTabs.filter(t=>tabSeed(t)===seed).map(t=>t.state.previewSpec).filter(p=>p?.record).at(-1)
  const cover=items.find(g=>g.spec.render&&!g.checkpointId)||items.find(g=>g.src)||(last?{src:imagePath(last.record,!!last.decoded,last.format)}:null)
- const title='Seed '+seed+' · '+items.length+' images'+(generating?' · Generating':'')+(queued?' · Queued':'')+(unread?' · Unread':'')
- return '<div class="workspace-tab seed-tab'+(selected?' active':'')+(unread?' unread':'')+'"><button type="button" class="tab-select" role="tab" aria-selected="'+selected+'" data-seed-tab="'+seed+'" title="'+esc(title)+'" aria-label="'+esc(title)+'">'+
+ const pinned=pinnedSeeds.has(seed)
+ const title='Seed '+seed+(pinned?' · Pinned':'')+' · '+items.length+' images'+(generating?' · Generating':'')+(queued?' · Queued':'')+(unread?' · Unread':'')
+ return '<div class="workspace-tab seed-tab'+(selected?' active':'')+(unread?' unread':'')+'"><button type="button" class="tab-select" role="tab" aria-haspopup="menu" aria-expanded="false" aria-selected="'+selected+'" data-seed-tab="'+seed+'" title="'+esc(title)+'" aria-label="'+esc(title)+'">'+
  (cover?'<img src="'+esc(cover.src)+'" alt="" draggable="false">':'<span class="seed-wait">'+seed.slice(-4)+'</span>')+
+ (pinned?'<svg class="seed-pin" aria-hidden="true" viewBox="0 0 16 16"><path fill="currentColor" d="M4 1h8v2h-1v5l2 2v1H9l-1 5-1-5H3v-1l2-2V3H4z"/></svg>':'')+
  (generating?'<span class="gallery-job-mark" aria-hidden="true">↻</span>':'')+
  (queued?'<span class="gallery-job-mark queued" aria-hidden="true">◷</span>':'')+'</button></div>'
 }
@@ -425,7 +486,7 @@ function renderWorkspaceTabs(){
  const html=seedOrder.map(seedTabMarkup).join(''),key=seedKey(config.seed)
  if(html!==seedMarkup){
   seedMarkup=html;strip.innerHTML=html
-  strip.querySelectorAll('[data-seed-tab]').forEach(b=>b.onclick=()=>chooseSeed(b.dataset.seedTab))
+  strip.querySelectorAll('[data-seed-tab]').forEach(b=>bindDockHold(b,()=>chooseSeed(b.dataset.seedTab),()=>openSeedMenu(b,b.dataset.seedTab),'horizontal'))
  }
  if(shownSeed!==key&&strip.clientWidth){
   shownSeed=key
@@ -2334,7 +2395,7 @@ async function startNew(){
  if(liveLock||decodingNow)return
  if(stages[0].img2img&&!config.img2imgImage)return failLive(Error('Choose an img2img source image first.'))
  const nextSeed=newGenerationSeed(config)
- if(!seedOrder.includes(seedKey(nextSeed))&&seedOrder.length>=5&&seedOrder.every(k=>seedJobs(k).length))return failLive(Error('All five seed tabs are busy. Wait for one to finish.'))
+ if(seedCapacityFull(seedKey(nextSeed)))return failLive(Error(seedCapacityMessage))
  const different=seedKey(nextSeed)!==seedKey(config.seed)
  if(different&&(config._live||config._baseImage)){
   syncActiveTab();branchID=uid();branchName='Original';gallerySelected=null
@@ -2388,7 +2449,7 @@ async function run(forceHires=false){
   const payload=await buildWorkflow(forceHires===true)
   const key=seedKey(config.seed)
   if(key===null)throw Error('Choose a valid starting seed.')
-  if(!seedOrder.includes(key)&&seedOrder.length>=5&&seedOrder.every(k=>seedJobs(k).length))throw Error('All five seed tabs are busy. Wait for one to finish.')
+  if(seedCapacityFull(key))throw Error(seedCapacityMessage)
   if(!gallery.some(g=>g.id===gallerySelected&&itemSeed(g)===key))gallerySelected=null
   remoteId=uid()+uid()+uid();remoteOffset=0;remoteReady=true;paused=false;remoteAnchor=gallerySelected;remoteStatus=backgroundRuns.size?'queued':'running'
   rememberRun(remoteId);saveRunLinks();persistSaves()

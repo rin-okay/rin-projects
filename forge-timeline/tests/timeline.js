@@ -508,13 +508,18 @@ function testWorkflow(text=testSample){
  if(jobs.length!==baselineJobs+1||activeStep!==25||cursor!==plan.length)throw Error('Grouped reset pass')
  const firstGeneration=config.generationId
  const checkpoint=saveCheckpoint('Final')
- const oldGallery=gallery.length
+ const oldGallery=gallery.length,priorDockSrc=$('#dockImage').src
  toggleSeedLock()
  document.visibilityState='hidden'
  await startNew()
+ openDockPreview()
+ assert(!$('#browserDetail').hidden&&$('#viewerImage').src===priorDockSrc&&!previewSpec&&!config._live)
  if(tabCheckpoints().length||archive[0].id!==checkpoint.id||gallery.length!==oldGallery+1||!gallery[0].pending||config.generationId===firstGeneration||config.seed!=='123')throw Error('New generation with seed lock')
  document.visibilityState='visible'
  await syncRemote()
+ assert($('#dockImage').src!==priorDockSrc&&$('#viewerImage').src===$('#dockImage').src)
+ assert(lightboxGallery[lightboxIndex].id===gallerySelected&&!$('#browserDetail').hidden)
+ browserCloseDetail()
  if(gallery.length!==oldGallery+1||seedGallery()[0].spec.record!==config._live.id||!seedGallery().some(g=>g.checkpointId===checkpoint.id)||seedOrder.filter(k=>k==='123').length!==1)throw Error('Locked seed history lost')
  resetSeed()
  if(config.seedLocked||config.seed!=='123')throw Error('Seed reset modified completed generation')
@@ -899,13 +904,24 @@ function testWorkflow(text=testSample){
  await startNew()
  assert(requests[1].enqueue&&requests[1].base.config.seed==='9876'&&!requests[1].base.config._live&&gallery.some(g=>g.id===newCopy.id))
  assert(backgroundRuns.has(previousRun)&&seedTabMarkup('9876').includes('gallery-job-mark queued'))
+ const priorQueuedImage=$('#dockImage').src
+ $('#dockPreviewOpen').onclick({detail:0})
+ assert(priorQueuedImage&&!$('#browserDetail').hidden&&$('#viewerImage').src===priorQueuedImage)
+ assert(lightboxGallery[lightboxIndex].transient&&seedGallery().length===1&&gallery[0].pending)
  completeQueue=true;document.visibilityState='visible';await syncRemote()
+ assert(!$('#browserDetail').hidden&&$('#viewerImage').src===seedGallery()[0].src&&$('#viewerImage').src!==priorQueuedImage)
+ assert($('#viewerOpenPNG').href===imagePath(config._live.id,false,config._live.format,true))
+ browserCloseDetail()
  assert(branchID===newTab&&config.seed==='9876'&&!running&&gallery.some(g=>g.spec.seed==='9876'&&g.spec.render),JSON.stringify({branchID,newTab,seed:config.seed,running,paused,activeStep,gallery:gallery.map(g=>[g.spec.seed,g.spec.render,g.unread])}))
  assert(gallery.some(g=>g.unread))
  clearTimeout(watchTimer);requests.length=0;simulations.clear();completeQueue=false
  document.visibilityState='hidden'
+ const previousDock=$('#dockImage').src
  const submitting=startNew()
  const blank=gallery[0]
+ openDockPreview()
+ assert($('#viewerImage').src===previousDock)
+ browserCloseDetail()
  assert(blank.pending&&!blank.src&&gallerySelected===blank.id&&remoteSubmitting)
  assert(galleryHistoryEntries([blank]).length===1&&galleryDuplicable(blank)&&!galleryRestorable(blank))
  assert(!$('#newCheckpointBtn').disabled)

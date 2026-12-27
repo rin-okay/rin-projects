@@ -276,6 +276,7 @@ function protectedRecords(){
  // Image-only gallery entries still own their temporary previews after Forge restarts.
  states.push(...gallery.map(g=>g.state))
  const thumbnails=gallery.filter(g=>g.pending&&g.thumbnail).map(g=>g.thumbnail.record)
+ if(config.waitForPreview&&paintedPreviewSpec?.record)thumbnails.push(paintedPreviewSpec.record)
  return [...new Set([config,...states.map(s=>s?.config)].flatMap(c=>[c?._live?.id,c?._baseImage]).concat(thumbnails).filter(Boolean))]
 }
 function restoreArchived(item){
@@ -2103,6 +2104,7 @@ async function paintLive(render=false,saved=null,record=false,decoded=false){
   addToBrowser(id,stages[0].img2img?'img2img':'txt2img',decoded)
  }
  renderGallery();scheduleWorkspaceSave()
+ refreshDockLightbox()
 }
 function repaint(...args){return paintLive(...args).catch(failLive)}
 function addToBrowser(id,folder,decoded=false,snapshot=null){
@@ -2114,9 +2116,11 @@ function addToBrowser(id,folder,decoded=false,snapshot=null){
  if(!viewerSamples.some(x=>x.file===id&&x.folder===folder&&!!x.decoded===decoded))viewerSamples.push(item)
  try{localStorage.setItem('timeline-browser-v2',JSON.stringify(viewerSamples.filter(x=>x.file.length===32)))}catch{}
 }
-function resetRun(){if(config)$('#liveMessage').hidden=true;
+function resetRun({keepDisplay=false}={}){if(config)$('#liveMessage').hidden=true;
  if(liveLock)return
- clearInterval(timer);pauseRequested=false;running=false;paused=false;cursor=0;activeStep=0;activeStage=0;doneEvents=new Set();overrides={};liveCfg=null;latentKey=0;lastNoiseSeed=null;previewSpec=null;paintedPreviewBranch=null;paintedPreviewSpec=null
+ clearInterval(timer);pauseRequested=false;running=false;paused=false;cursor=0;activeStep=0;activeStage=0;doneEvents=new Set();overrides={};liveCfg=null;latentKey=0;lastNoiseSeed=null;previewSpec=null
+ ++paintRevision
+ if(!keepDisplay){paintedPreviewBranch=null;paintedPreviewSpec=null}
  clearPassNodes();delete config._live;delete config._reset;delete config._baseImage;delete config._pending
 }
 const RUN_KEY='forge-timeline-active-v1',RUN_LINKS='forge-timeline-run-links-v2'
@@ -2459,7 +2463,6 @@ async function startNew(){
   if(!leaveEditor())return
   branchID=uid();branchName='Original';gallerySelected=null
   config.seedLocked=false
-  ++paintRevision
  }else{
   gallery=gallery.filter(g=>!g.pending||g.branchTab!==branchID)
   const different=seedKey(nextSeed)!==seedKey(config.seed)
@@ -2467,7 +2470,7 @@ async function startNew(){
    syncActiveTab();branchID=uid();branchName='Original';gallerySelected=null
   }else archiveCurrent()
  }
- resetRun()
+ resetRun({keepDisplay:true})
  config.generationId=uid()+uid()
  if(backgroundRuns.size)config.parallelGallery=true
  config.seed=nextSeed
@@ -3242,10 +3245,11 @@ function browserName(item){return item.filename||item.name+'.'+imageFormat(item.
 function browserCatalog(){
  return viewerSamples.map((item,order)=>({...item,id:item.file+'-'+item.folder+(item.decoded?'-latent':''),filename:item.name+'.'+imageFormat(item.format),order}))
 }
+let dockFollower=null
 let lightboxMode='browser',lightboxGallery=[],lightboxIndex=0;
 function browserCloseDetail(){
  let detail=$('#browserDetail');if(detail.hidden)return;
- detail.hidden=true;lightboxZoom.reset();
+ dockFollower=null;detail.hidden=true;lightboxZoom.reset();
  if(lightboxMode==='browser'&&viewerItem&&appView==='viewer'){
   let index=browserItems.findIndex(i=>i.id===viewerItem.id),box=$('#browserScroll'),top=Math.floor(index/browserColumns)*browserRowHeight;
   if(index>=0&&(top<box.scrollTop||top+browserRowHeight>box.scrollTop+box.clientHeight))box.scrollTop=Math.max(0,top-browserRowHeight);
@@ -3256,7 +3260,7 @@ function browserCloseDetail(){
 function lightboxItems(){return lightboxMode==='browser'?browserItems:lightboxGallery}
 function openLightbox(mode,index){
  let detail=$('#browserDetail');if(detail.hidden)$('#viewerMetaDetails').open=false;
- galleryRestoreRevision++;lightboxMode=mode;lightboxIndex=index;
+ dockFollower=null;galleryRestoreRevision++;lightboxMode=mode;lightboxIndex=index;
  if(!lightboxItems().length)return;
  detail.hidden=false;paintLightbox();beginPopout(detail,$('#lightboxCard'),browserCloseDetail,$('#browserClose'));
 }
@@ -3343,20 +3347,39 @@ function removeGalleryImage(id){
  gallery=gallery.filter(g=>g.id!==id);if(gallerySelected===id)gallerySelected=null
  storeGallery();renderGallery();browserCloseDetail();reconcileGalleryRetention()
 }
-function openDockPreview(){
- if(!previewSpec){const image=seedGallery().find(g=>g.src);if(image)openGalleryImage(image.id);return}
- let src=previewSpec.record?imagePath(previewSpec.record,!!previewSpec.decoded,previewSpec.format):$('#dockImage').getAttribute('src');if(!src)return;
- lightboxGallery=seedGallery().filter(g=>g.src).reverse();
- let match=lightboxGallery.findIndex(g=>g.id===gallerySelected&&g.src===src);
- if(match<0)match=lightboxGallery.findIndex(g=>g.src===src);
- if(match>=0){openLightbox('gallery',match);return}
- let e=stateAt(),spec=copyState(previewSpec||{render:false,step:activeStep,sigma:e.to,width:e.width,height:e.height,seed:config.seed,lastNoiseSeed});
- const transient={id:'current-preview',transient:true,src,branch:branchName,spec};
+// The displayed image can belong to the previous seed until New produces pixels.
+// Keep it separate from the workflow snapshot and never restore it into the new run.
+function dockLightboxIndex(display){
+ const spec=copyState(display)
+ const src=spec.record?imagePath(spec.record,!!spec.decoded,spec.format):$('#dockImage').getAttribute('src')
+ if(!src)return -1
+ lightboxGallery=seedGallery().filter(g=>g.src).reverse()
+ let match=lightboxGallery.findIndex(g=>g.id===gallerySelected&&g.src===src)
+ if(match<0)match=lightboxGallery.findIndex(g=>g.src===src)
+ if(match>=0)return match
+ const transient={id:'current-preview',transient:true,src,branch:spec.branch||branchName,spec}
  if(!running&&!liveLock&&!decodingNow&&spec.record&&config._live?.id===spec.record){
   transient.state=takeSnapshot();transient.state.previewSpec=copyState(spec)
  }
- lightboxGallery.push(transient);
- openLightbox('gallery',lightboxGallery.length-1);
+ lightboxGallery.push(transient)
+ return lightboxGallery.length-1
+}
+function openDockPreview(){
+ const display=paintedPreviewSpec||previewSpec
+ if(!display){const image=seedGallery().find(g=>g.src);if(image)openGalleryImage(image.id);return}
+ const index=dockLightboxIndex(display)
+ if(index<0)return
+ openLightbox('gallery',index)
+ if(running||config.waitForPreview||display.record!==previewSpec?.record)dockFollower={branchID,generationId:config.generationId}
+}
+function refreshDockLightbox(){
+ if(!dockFollower||$('#browserDetail').hidden||lightboxMode!=='gallery')return
+ if(dockFollower.branchID!==branchID||dockFollower.generationId!==config.generationId){dockFollower=null;return}
+ const index=dockLightboxIndex(paintedPreviewSpec)
+ if(index<0)return
+ lightboxIndex=index
+ paintLightbox({preserveZoom:true})
+ if(!running)dockFollower=null
 }
 let dockPressAt=0,dockMenuAt=0
 $('#dockPreviewOpen').addEventListener('pointerdown',()=>{dockPressAt=Date.now();dockMenuAt=0})
@@ -3367,7 +3390,7 @@ $('#dockPreviewOpen').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key==
 function moveLightbox(delta){
  if($('#browserDetail').hidden)return;
  let index=lightboxIndex+delta;if(index<0||index>=lightboxItems().length)return
- lightboxIndex=index;paintLightbox({preserveZoom:true});
+ dockFollower=null;lightboxIndex=index;paintLightbox({preserveZoom:true});
  if(lightboxMode!=='gallery')return
  // A swipe or arrow is a checkpoint selection, not merely an image change.
  // Ignore obsolete asynchronous responses during quick navigation.

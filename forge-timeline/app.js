@@ -1923,10 +1923,10 @@ async function paintLive(render=false,saved=null,record=false,decoded=false){
  renderGallery();scheduleWorkspaceSave()
 }
 function repaint(...args){return paintLive(...args).catch(failLive)}
-function addToBrowser(id,folder,decoded=false){
+function addToBrowser(id,folder,decoded=false,snapshot=null){
  if(!id)return
  const existing=viewerSamples.find(x=>x.file===id&&!!x.decoded===decoded)
- const spec=previewSpec?.record===id?previewSpec:null
+ const spec=snapshot||(previewSpec?.record===id?previewSpec:null)
  const m=metadata(spec?.metadata||currentMetadata())
  const item=existing?{...existing,folder}:{file:id,decoded,format:imageFormat(spec?.format),name:(spec?.branch||branchName)+' · '+(spec?.step??activeStep)+' · '+id.slice(0,6)+(decoded?' · latent':''),folder,fields:m.fields,prompt:m.pos,negative:m.negative,width:spec?.width||config.width,height:spec?.height||config.height,strength:config.img2imgStrength||.5}
  if(!viewerSamples.some(x=>x.file===id&&x.folder===folder&&!!x.decoded===decoded))viewerSamples.push(item)
@@ -3262,15 +3262,19 @@ $('#viewerToImg').onclick=()=>importViewerImage('img2img');
 $('#viewerRemoveGallery').onclick=()=>removeGalleryImage(lightboxGallery[lightboxIndex]?.id)
 let gallerySaveTimer;
 $('#galleryContext3').onclick=()=>pkgDialog();
-$('#gallerySave').onclick=()=>{
- const id=previewSpec?.record||config._live?.id
- if(!id)return failLive(Error('Generate a preview before saving.'))
- const decoded=!!previewSpec?.decoded,fmt=imageFormat(previewSpec?.format||config._live?.format);const a=document.createElement('a');a.href=imagePath(id,decoded,fmt,true);a.download='timeline-'+id.slice(0,10)+(decoded?'-latent':'')+'.'+fmt;document.body.appendChild(a);a.click();a.remove()
- addToBrowser(id,'saved',decoded)
- 
- let b=$('#gallerySave'),label=$('#gallerySaveText');
- clearTimeout(gallerySaveTimer);b.classList.remove('is-saved');void b.offsetWidth;b.classList.add('is-saved');label.textContent='Download';$('#gallerySaveStatus').textContent='Image download requested.';
- gallerySaveTimer=setTimeout(()=>{b.classList.remove('is-saved');label.textContent='Save';$('#gallerySaveStatus').textContent=''},1100)
+$('#gallerySave').onclick=async()=>{
+ const spec=paintedPreviewSpec
+ if(!spec?.record)return failLive(Error('Generate or select a preview before saving.'))
+ const id=spec.record,decoded=!!spec.decoded,b=$('#gallerySave'),label=$('#gallerySaveText'),status=$('#gallerySaveStatus')
+ if(b.disabled)return
+ clearTimeout(gallerySaveTimer);b.disabled=true;b.classList.remove('is-saved');label.textContent='Saving…';status.textContent='Saving to Forge Neo Favorites.'
+ try{
+  const result=await apiLive({action:'saveFavorite',id,decoded})
+  if(!result?.filename)throw Error('Save was not confirmed. Restart Forge to load the updated bridge.')
+  addToBrowser(id,'saved',decoded,{...spec,format:result.format})
+  void b.offsetWidth;b.classList.add('is-saved');label.textContent='Saved';status.textContent='Saved to Favorites: '+result.filename
+  gallerySaveTimer=setTimeout(()=>{b.classList.remove('is-saved');label.textContent='Save';status.textContent='';b.disabled=false},1100)
+ }catch(e){label.textContent='Save';status.textContent='Save failed.';b.disabled=false;failLive(e)}
 };
 let latestGalleryId=null;
 function renderGallery(){let root=$('#galleryList'),latest=gallery[0]?.id??null,scroll=root.scrollLeft;root.innerHTML=gallery.length?gallery.slice().reverse().map(g=>'<button class="gallery-thumb '+(g.id===gallerySelected?'selected':'')+'" data-gallery="'+g.id+'" title="'+esc((galleryRestorable(g)?'Restore ':'View ')+(g.name||g.branch)+' · step '+g.spec.step)+'" aria-pressed="'+String(g.id===gallerySelected)+'" aria-label="'+esc((galleryRestorable(g)?'Restore ':'View ')+(g.name||'image')+' · step '+g.spec.step)+'"><img src="'+g.src+'" alt="">'+(g.checkpointId?'<span class="gallery-cp-mark" aria-hidden="true">◆</span>':'')+'</button>').join(''):'<span class="gallery-empty">No checkpoints or renders yet</span>';root.querySelectorAll('[data-gallery]').forEach(b=>b.onclick=()=>{if(running||liveLock)openGalleryImage(b.dataset.gallery);else restoreGalleryImage(b.dataset.gallery)});if(latest!==latestGalleryId){latestGalleryId=latest;root.scrollLeft=root.scrollWidth;}else root.scrollLeft=scroll;}

@@ -774,6 +774,19 @@ function testWorkflow(text=testSample){
  await run()
  if(gallery.length!==2||!gallery[0].spec.render||gallery[1].checkpointId!==savedPause.id||activeStep!==12)throw Error('Resume overwrote checkpoint or added ordinary thumbnail')
  console.log('New, preview-only pause, explicit checkpoint and final render passed')
+ // Save the actual displayed record, not a newer latent which may be sampling.
+ const shown=paintedPreviewSpec.record
+ const prevApi=apiLive
+ let favoriteRequest
+ apiLive=async data=>{favoriteRequest=data;return {filename:'tl-'+shown+'.png',format:'png'}}
+ $('#gallerySave').disabled=false
+ await $('#gallerySave').onclick()
+ if(favoriteRequest.action!=='saveFavorite'||favoriteRequest.id!==shown||$('#gallerySaveText').textContent!=='Saved'||!viewerSamples.some(x=>x.folder==='saved'&&x.file===shown))throw Error('Favorites save did not use displayed record')
+ clearTimeout(gallerySaveTimer)
+ $('#gallerySave').disabled=false
+ apiLive=prevApi
+ console.log('Favorites save uses active preview and waits for backend confirmation')
+
 
 
 })().catch(e=>{console.error(e);process.exitCode=1})

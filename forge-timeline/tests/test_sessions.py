@@ -12,6 +12,43 @@ C=dict(prompt='glass',negative_prompt='',steps=30,width=864,height=488,cfg_scale
 
 
 class Tests(unittest.TestCase):
+    def test_favorites_save_original_bytes_and_unique_names_while_sampling(self):
+        import tempfile, io
+        from unittest.mock import patch
+        from PIL import Image, PngImagePlugin
+        info=PngImagePlugin.PngInfo()
+        info.add_text('parameters','forest\nSteps: 21, Seed: 123')
+        out=io.BytesIO()
+        Image.new('RGB',(16,16),'red').save(out,'PNG',pnginfo=info)
+        original=out.getvalue()
+        uid='a'*32
+        sess=api['Sessions']()
+        sess.records[uid]=dict(image=original,format='png',display_png=b'preview',
+                               decoded_image=b'original-webp',decoded_format='webp',
+                               decoded_display_png=b'display')
+        sess.job=dict(state='running')
+        command=dict(action='saveFavorite',id=uid)
+        with tempfile.TemporaryDirectory() as tmp,patch.dict(api['copy_favorite'].__globals__,favorite_directory=lambda:Path(tmp)/'Favorites'):
+            folder=Path(tmp)/'Favorites'
+            result=sess.command(command)
+            name='tl-'+uid+'.png'
+            self.assertEqual(result['filename'],name)
+            self.assertEqual((folder/name).read_bytes(),original)
+            self.assertTrue(sess.command(command)['already_saved'])
+            self.assertEqual(len(list(folder.iterdir())),1)
+            (folder/name).write_bytes(b'other image')
+            collision=sess.command(command)
+            self.assertEqual(collision['filename'],'tl-'+uid+'-2.png')
+            self.assertEqual((folder/name).read_bytes(),b'other image')
+            # Image-only retained records and decoded variants remain saveable.
+            sess.images[uid]=sess.records.pop(uid)
+            latent=sess.command(dict(command,decoded=True))
+            self.assertEqual(latent['filename'],'tl-'+uid+'-latent.webp')
+            self.assertEqual((folder/latent['filename']).read_bytes(),b'original-webp')
+            for invalid in ('../escape','b'*32):
+                with self.assertRaises(ValueError):sess.command(dict(command,id=invalid))
+            with self.assertRaises(ValueError):sess.command(dict(command,decoded='yes'))
+
     def test_persistent_img_input(self):
         import base64, hashlib, io, tempfile
         from unittest.mock import patch

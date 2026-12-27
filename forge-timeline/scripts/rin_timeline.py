@@ -77,6 +77,47 @@ def image_response_data(record, decoded=False, display=False):
     return data, record.get(prefix+'format','png') if data is not None else 'png'
 
 
+
+def favorite_directory():
+    # The same setting used by Forge Neo's native gallery Save button.
+    from modules import shared
+    path = shared.opts.outdir_save
+    if not isinstance(path, (str, os.PathLike)) or not str(path).strip():
+        raise ValueError('Configure the manual Save directory in Forge Neo settings first.')
+    return Path(path)
+
+
+def copy_favorite(data, fmt, uid, decoded=False):
+    """Save the original encoded image, not its browser/display conversion."""
+    if not data or fmt not in IMAGE_TYPES:
+        raise ValueError('The selected image is unavailable.')
+    directory = favorite_directory()
+    stem = 'tl-'+uid+('-latent' if decoded else '')
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        for number in range(1, 1001):
+            name = stem+('' if number == 1 else '-'+str(number))+'.'+fmt
+            target = directory/name
+            try:
+                out = target.open('xb')
+            except FileExistsError:
+                # A repeat tap is idempotent; never overwrite a different image.
+                if not target.is_symlink() and target.is_file() and target.stat().st_size == len(data) and target.read_bytes() == data:
+                    return dict(filename=name, format=fmt, already_saved=True)
+                continue
+            try:
+                with out:
+                    out.write(data)
+            except BaseException:
+                # The handle is closed before removing a partial file on Windows.
+                target.unlink(missing_ok=True)
+                raise
+            return dict(filename=name, format=fmt, already_saved=False)
+        raise ValueError('Could not allocate a unique Favorites filename.')
+    except OSError as exc:
+        raise ValueError('Could not save to Forge Neo Favorites: '+str(exc)) from exc
+
+
 def config(data):
     if not isinstance(data, dict):
         raise ValueError('Missing generation settings')
@@ -1365,7 +1406,21 @@ class Sessions:
                 {k:v for k,v in r.items() if k not in ('png','decoded_png','image','decoded_image','source_png','display_png','decoded_display_png','infotext','x','schedule','rng','identity','history')}
                 for r in self.records.values()])
 
+    def save_favorite(self, d):
+        uid, decoded = d.get('id'), d.get('decoded', False)
+        if not isinstance(uid, str) or not re.fullmatch('[0-9a-f]{32}', uid) or type(decoded) is not bool:
+            raise ValueError('Invalid image reference')
+        # Capture immutable bytes while locked; disk I/O does not block the sampler.
+        with self.lock:
+            record = self.images.get(uid) or self.records.get(uid)
+            if not record:
+                raise ValueError('Image expired. Generate or select another image.')
+            data, fmt = image_response_data(record, decoded)
+        return copy_favorite(data, fmt, uid, decoded)
+
     def command(self, d):
+        if d.get('action') == 'saveFavorite':
+            return self.save_favorite(d)
         with self.lock:
             action = d.get('action')
             if action == 'pause':
@@ -1536,6 +1591,9 @@ def mount(demo, app):
             try:
                 payload=await request.json()
                 if isinstance(payload,dict):
+                    if payload.get('action') == 'saveFavorite':
+                        from starlette.concurrency import run_in_threadpool
+                        return await run_in_threadpool(sessions.save_favorite,payload)
                     return sessions.command(payload)
             except (ValueError,TypeError) as exc:
                 raise HTTPException(400,str(exc))

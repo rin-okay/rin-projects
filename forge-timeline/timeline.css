@@ -673,3 +673,12 @@ html{scrollbar-color:#5d3b62 var(--bg-soft)}
 .import-reference img{width:56px;height:56px;object-fit:contain;background:var(--bg-soft);border-radius:6px}
 .import-source-option input[type=checkbox]{width:22px;height:22px;margin:0;accent-color:var(--accent)}
 #importInputs small{color:var(--muted)}
+
+
+/* Concurrent editable gallery branches: a single PC worker, distinct queue/read state. */
+.generation-dock .gallery-thumb.unread{border:2px solid #e6b35a;box-shadow:inset 0 0 0 1px #e6b35a}
+.generation-dock .gallery-thumb.unread.selected{border-color:var(--accent)}
+.gallery-job-mark{position:absolute;right:2px;top:2px;display:grid;place-items:center;width:14px;height:14px;border-radius:50%;background:#142a23;color:#9ce4ba;font-size:12px;font-weight:bold;line-height:1;animation:tl-job-spin 1.4s linear infinite}
+.gallery-job-mark.queued{animation:none;background:#342813;color:#ffd185}
+@keyframes tl-job-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.gallery-job-mark{animation:none}}

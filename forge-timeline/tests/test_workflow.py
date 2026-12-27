@@ -178,3 +178,61 @@ class GalleryRetentionTests(unittest.TestCase):
         self.assertEqual([(c['nodeId'],c['recordId']) for c in captures],[('node0','1'),('node1','2')])
         self.assertEqual(set(records),{'1','2','3'})
         self.assertEqual(refs,{'1','2','3'})
+
+
+class QueueTests(unittest.TestCase):
+    def test_fifo_retains_prior_result_and_cancels_waiting_without_browser(self):
+        gate=threading.Event()
+        started=threading.Event()
+        records={}
+        calls=[]
+        retained=[]
+        def bridge(d=None):
+            if d is None:
+                if calls and len(records)<len(calls) and gate.is_set():
+                    key=str(len(calls))
+                    records[key]=dict(id=key,step=1,sigma=0)
+                return dict(protocol=2,retention=True,records=list(records.values()),
+                            job=dict(id=str(len(calls)),state='running',step=0))
+            if d['action']=='retain':
+                retained.append(set(d['ids']))
+                for key in list(records):
+                    if key not in d['ids']:
+                        records.pop(key)
+                return {}
+            if d['action']=='run':
+                calls.append(d)
+                started.set()
+                return dict(id=str(len(calls)))
+            if d['action']=='delete':
+                records.pop(d['id'],None)
+                return {}
+            raise AssertionError(d)
+        worker=Workflow(bridge)
+        def request_run(key, seed):
+            return dict(action='start',id=key,enqueue=True,
+                        base=dict(config=dict(seed=seed),activeStep=0,workspace='workspace1',branchID=key,protect=[]),
+                        ops=[dict(type='segment',config=dict(seed=seed),route=dict(points=[0,1]),local=0,**{'global':0}),
+                             dict(type='event',pin=True,render=True)])
+        a,b,c='run-original-123','run-copy-123456','run-cancel-1234'
+        self.assertEqual(worker.command(request_run(a,1))['status'],'running')
+        self.assertTrue(started.wait(1))
+        self.assertEqual(worker.command(request_run(b,2))['status'],'queued')
+        self.assertEqual(worker.command(request_run(b,2))['status'],'queued')
+        self.assertEqual(worker.command(request_run(c,3))['status'],'queued')
+        worker.command(dict(action='pause',id=c))
+        self.assertEqual(worker.command(dict(action='sync',id=c))['status'],'paused')
+        self.assertEqual(len(calls),1)
+        gate.set()
+        deadline=time.monotonic()+3
+        while time.monotonic()<deadline:
+            if worker.command(dict(action='sync',id=b))['status']=='complete':break
+            time.sleep(.01)
+        self.assertEqual(worker.command(dict(action='sync',id=a))['status'],'complete')
+        self.assertEqual(worker.command(dict(action='sync',id=b))['status'],'complete')
+        self.assertEqual([d['config']['seed'] for d in calls],[1,2])
+        self.assertEqual(set(records),{'1','2'})
+        self.assertEqual(retained[-1],{'1','2'})
+        self.assertEqual(len(worker.command(dict(action='list',workspace='workspace1'))['runs']),3)
+        worker.command(dict(action='ack',id=a,protect=['1','2']))
+        self.assertEqual(len(worker.command(dict(action='list',workspace='workspace1'))['runs']),2)

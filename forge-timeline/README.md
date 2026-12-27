@@ -88,6 +88,28 @@ For a phone on a trusted private network, run the companion on the Forge PC with
 
 The companion on port 7863 opens a blank workflow on first use. Paste a prompt or use Import metadata in the Prompt tab or generation settings. Upload image reads embedded Forge generation parameters from the original image (up to 32 MiB), fills the editable metadata box, and Convert to timeline applies it. Images without generation parameters leave the existing text intact. This imports settings only, without restoring a latent or attaching an img2img source. Imported schedules and reset tags produce timeline events. Pauses, checkpoints and intermediate previews only occur when requested through nodes or controls. The final render is automatic. Img2img requires an explicitly selected source image.
 
+### Editable branches and PC-owned queue
+
+Hold an existing restorable checkpoint/render thumbnail and choose Duplicate
+to create an independent gallery checkpoint and workspace tab. This works
+during sampling and does not pause the original run. The rotating arrow
+marks the running branch; a clock marks a queued branch. Selecting that
+branch keeps its generation controls locked (the Pause / Cancel queue
+button remains available). Select the copy to edit its future timeline or
+prompt, then Resume or New to submit its immutable recipe. Forge still runs
+one sampling job at a time; the PC companion owns a FIFO queue (up to 12
+waiting runs) and advances it at completion or an intentional pause, even
+if the browser disconnects. Existing latent constraints still apply to
+edits of a partially sampled image. Global model changes and manual latent
+decoding wait until the worker is idle.
+
+A render or scheduled checkpoint from the selected branch becomes its live
+preview. New gallery results from another branch get an unread outline and
+never replace the selected branch's editor or preview. Selecting or viewing
+them clears the outline. Branch links survive browser reloads while the
+PC companion is running; its in-memory queue and Forge latents do not
+survive a service restart.
+
 Pause finishes a sampler step. Enable Always pause before hiresfix in Settings to stop on the completed base latent before the hiresfix transition; Resume continues into the next pass. Wait until Sending… changes to Pause. The PC now runs every segment through the next intentional pause or completion. You can switch apps, lock your phone, or close the page. Reopening the same address or returning to Safari reconnects to the companion and catches up on progress, previews, renders and checkpoint events. Resume submits the edited remainder. Keep Forge and the companion running. The companion retains the latest run in memory, and the browser keeps its tabs and checkpoint list in local storage. A PC restart or service restart interrupts execution. The dock preview displays the latest decoded denoiser prediction. Render current performs a full VAE decode of a copy of the saved noisy latent and adds the result to the gallery without advancing the sampler or changing its RNG. Remove in the viewer removes only the selected gallery entry without deleting browser renders or manual checkpoints. Save copies the active preview’s original encoded image (including native metadata) to Forge Neo’s manual Save / Favorites directory (outdir_save). Timeline files have a tl- prefix and a full record ID, with -latent for full latent decodes. Repeated saves of identical bytes do not create duplicates; existing different files are never overwritten. JXL/HEIF use PNG display copies for browser compatibility while Favorites retains the selected format. WebP images in the preview, lightbox and original image link use the same file bytes, including Forge's configured metadata. On iPhone, press and hold the preview image to use Safari’s native image menu. Image endpoints support HEAD and byte ranges for native image clients. If Save to Photos fails, open the original image link in the image viewer header to access the original image directly, and use the native browser image menu. The browser contains session renders and is initially empty. It does not scan Forge's output directories.
 
 ## Verify with an actual model

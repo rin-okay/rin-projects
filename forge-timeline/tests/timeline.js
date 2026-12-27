@@ -787,6 +787,82 @@ function testWorkflow(text=testSample){
  apiLive=prevApi
  console.log('Favorites save uses active preview and waits for backend confirmation')
 
+ // Background run owns its own immutable recipe; a duplicate is an editable branch.
+ const source=gallery.find(g=>g.checkpointId===savedPause.id)
+ assert(source)
+ await restoreGalleryImage(source.id)
+ const originTab=branchID,originalPrompt=masterText('positive')
+ const requests=[],simulations=new Map(),priorWorkflow=workflowRequest
+ let completeQueue=false
+ workflowRequest=async d=>{
+  if(d.action==='start'){
+   requests.push(d)
+   return {id:d.id,status:requests.length===1?'running':'queued'}
+  }
+  if(d.action==='ack')return {}
+  if(d.action==='sync'){
+   if(completeQueue){
+    for(const request of requests){
+     if(simulations.has(request.id))continue
+     const sim=simulatePlan({request,jobs,records,grouped})
+     jobs=sim.jobs;records=sim.records;simulations.set(request.id,sim.state)
+    }
+    const state=simulations.get(d.id)
+    return state?{...state,log:state.log.slice(d.since||0)}:{status:'missing'}
+   }
+   const request=requests.find(r=>r.id===d.id)
+   return request?{id:d.id,status:request===requests[0]?'running':'queued',step:request.base.activeStep,stop:false,base:request.base,log:[],revision:0}:{status:'missing'}
+  }
+  return {}
+ }
+ document.visibilityState='hidden'
+ await run()
+ const originRun=remoteId
+ assert(running&&liveLock&&galleryRun(source)?.id===originRun)
+ const duplicate=duplicateGalleryImage(source.id)
+ assert(duplicate&&branchID!==originTab&&!running&&!liveLock&&backgroundRuns.has(originRun))
+ const copyTab=branchID
+ assert(duplicate.spec.record===source.spec.record)
+ setMaster('positive','branch edit')
+ draw()
+ assert(masterText('positive')==='branch edit'&&workspaceTabs.find(t=>t.id===originTab).state.config.master.positive===originalPrompt)
+ await run()
+ const copyRun=remoteId
+ assert(requests[1].enqueue&&remoteStatus==='queued'&&running&&liveLock&&galleryRun(duplicate)?.id===copyRun)
+ // Switching to the running branch and back must not alter either manifest.
+ await selectGallery(source.id)
+ assert(branchID===originTab&&running&&liveLock&&remoteId===originRun)
+ await selectGallery(duplicate.id)
+ assert(branchID===copyTab&&running&&liveLock&&remoteId===copyRun&&masterText('positive')==='branch edit')
+ // Simulate disconnect/reload: the detached run replays from its PC-owned base.
+ backgroundRuns.get(originRun).ready=false;backgroundRuns.get(originRun).offset=0
+ completeQueue=true;document.visibilityState='visible'
+ await syncRemote()
+ assert(branchID===copyTab&&!running&&!liveLock&&masterText('positive')==='branch edit')
+ const originalResult=gallery.find(g=>g.branchTab===originTab&&g.spec.render&&g.unread)
+ const copyResult=gallery.find(g=>g.branchTab===copyTab&&g.spec.render&&!g.unread)
+ assert(originalResult&&copyResult&&previewSpec.record===copyResult.spec.record&&originalResult.spec.record!==copyResult.spec.record)
+ assert($('#galleryList').innerHTML.includes('unread'))
+ await selectGallery(originalResult.id)
+ assert(branchID===originTab&&!originalResult.unread&&previewSpec.record===originalResult.spec.record)
+ assert(!backgroundRuns.size)
+ // New on another duplicate must enqueue a new seed, without destroying gallery history.
+ clearTimeout(watchTimer);requests.length=0;simulations.clear();completeQueue=false
+ await restoreGalleryImage(source.id)
+ document.visibilityState='hidden';await run()
+ const previousRun=remoteId,previousCount=gallery.length
+ const newCopy=duplicateGalleryImage(source.id)
+ const newTab=branchID
+ config.seedLocked=true;config.seed='9876';stages[0].nodes=stages[0].nodes.filter(n=>n.type!=='pause');draw()
+ await startNew()
+ assert(requests[1].enqueue&&requests[1].base.config.seed==='9876'&&!requests[1].base.config._live&&gallery.length>=previousCount)
+ assert(backgroundRuns.has(previousRun)&&galleryRun(newCopy)?.status==='queued')
+ completeQueue=true;document.visibilityState='visible';await syncRemote()
+ assert(branchID===newTab&&config.seed==='9876'&&!running&&gallery.some(g=>g.spec.seed==='9876'&&g.spec.render),JSON.stringify({branchID,newTab,seed:config.seed,running,paused,activeStep,gallery:gallery.map(g=>[g.spec.seed,g.spec.render,g.unread])}))
+ assert(gallery.some(g=>g.unread))
+ workflowRequest=priorWorkflow;clearTimeout(watchTimer)
+ console.log('Duplicate while running, independent edit, PC queue, branch selection, focus and unread result passed')
+
 
 
 })().catch(e=>{console.error(e);process.exitCode=1})

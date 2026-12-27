@@ -208,7 +208,7 @@ function addGalleryCheckpoint(src,spec){
  state.previewSpec=copyState(spec)
  state.paused=state.cursor<plan.length
  delete state.config.waitForPreview
- const item={id:uid(),src,spec:copyState(spec),branch:branchName,created:Date.now(),state}
+ const item={id:uid(),src,spec:copyState(spec),branch:branchName,created:Date.now(),state,unread:!!detachedReplay,branchTab:config.parallelGallery||detachedReplay?branchID:null}
  gallery.unshift(item);gallery=gallery.slice(0,96);storeGallery()
  return item
 }
@@ -224,7 +224,7 @@ function galleryFromCheckpoint(cp,{select=false}={}){
   const spec={...old,record:rec.id,step:state.activeStep,sigma:rec.sigma,width:rec.width,height:rec.height,seed:state.config.seed,latentKey:state.latentKey,lastNoiseSeed:state.lastNoiseSeed,render:false,decoded,format,folder:state.stages[0]?.img2img?'img2img':'txt2img',branch:state.branchName}
   state.previewSpec=copyState(spec)
   delete state.config.waitForPreview
-  item={id:'checkpoint-'+cp.id,checkpointId:cp.id,name:cp.name,src:imagePath(rec.id,decoded,format),spec,branch:state.branchName,created:cp.created,state}
+  item={id:'checkpoint-'+cp.id,checkpointId:cp.id,name:cp.name,src:imagePath(rec.id,decoded,format),spec,branch:state.branchName,created:cp.created,state,unread:!!detachedReplay,branchTab:state.config.parallelGallery||detachedReplay?state.branchID:null}
   gallery.unshift(item);gallery.sort((a,b)=>b.created-a.created);gallery=gallery.slice(0,96);storeGallery()
  }
  cp.galleryAdded=true
@@ -322,24 +322,23 @@ function loadTabState(tab,{skipPause=false}={}){if(liveLock)return;clearInterval
  if(preview&&checkpoint&&pause)stages[0].nodes=nodes.filter(x=>![preview.id,checkpoint.id,pause.id].includes(x.id));
  }syncTagNodes();compile();cursor=restoreCursor(next);if(cursor>=plan.length)paused=false;
  if(skipPause){paused=cursor<plan.length;while(plan[cursor]?.type==='pause'&&plan[cursor].global===activeStep&&plan[cursor].stage===activeStage){doneEvents.add(plan[cursor].node.id);cursor++}}
- draw();if(previewSpec)repaint(previewSpec.render,previewSpec);else repaint();syncActiveTab();persistSaves();renderWorkspaceTabs();renderSaves()}
-function chooseTab(id){if(liveLock)return failLive(Error('Pause before switching tabs.'));if(id===branchID)return;let tab=workspaceTabs.find(t=>t.id===id);if(!tab)return;freezeCurrent();loadTabState(tab)}
+ draw();if(previewSpec)repaint(previewSpec.render,previewSpec);else repaint();syncActiveTab();persistSaves();renderWorkspaceTabs();renderSaves();if([...backgroundRuns.values()].some(j=>j.branchID===tab.id)){attachBranchRun(tab.id);scheduleRemotePoll()}}
+function chooseTab(id){if(id===branchID)return;let tab=workspaceTabs.find(t=>t.id===id);if(!tab||!leaveEditor())return;gallerySelected=gallery.find(g=>g.checkpointId===tab.checkpointId||g.branchTab===id&&g.spec.record===tab.state.previewSpec?.record)?.id??null;loadTabState(tab);attachBranchRun(id);scheduleRemotePoll()}
 function nextTabName(base){let n=2,name=base+' '+n;while(workspaceTabs.some(t=>t.name===name)){n++;name=base+' '+n}return name}
-function duplicateTabById(sourceId){if(liveLock)return failLive(Error('Pause before changing tabs.'));
- freezeCurrent();let idx=workspaceTabs.findIndex(t=>t.id===sourceId);if(idx<0)return;
+function duplicateTabById(sourceId){const job=runForBranch(sourceId);if(job){if(job.anchor)return duplicateGalleryImage(job.anchor);return failLive(Error('Wait for a checkpoint or render before duplicating this run.'))}if(!leaveEditor())return;let idx=workspaceTabs.findIndex(t=>t.id===sourceId);if(idx<0)return;
  let source=workspaceTabs[idx],state=copyState(source.state),id=uid(),name=nextTabName(source.name.replace(/ · copy \d+$/,'')+' · copy');
  state.branchID=id;state.branchName=name;state.paused=!!state.paused||(state.activeStep>0&&state.activeStep<state.total);
- let checkpointId=copyTabCheckpoints(source.id,id,name,source.checkpointId);let tab={id,name,state,checkpointId};workspaceTabs.splice(idx+1,0,tab);loadTabState(tab)
+ let checkpointId=copyTabCheckpoints(source.id,id,name,source.checkpointId);let tab={id,name,state,checkpointId};state.config.parallelGallery=true;workspaceTabs.splice(idx+1,0,tab);loadTabState(tab);scheduleRemotePoll()
 }
-function closeWorkspaceTab(id){if(liveLock)return failLive(Error('Pause before changing tabs.'));if(workspaceTabs.length<=1)return;freezeCurrent();let idx=workspaceTabs.findIndex(t=>t.id===id);if(idx<0)return;let tab=workspaceTabs[idx];branches.unshift({id:uid(),name:tab.name+' · step '+tab.state.activeStep,created:Date.now(),state:copyState(tab.state),checkpointId:tab.checkpointId||null});workspaceTabs.splice(idx,1);if(id===branchID){loadTabState(workspaceTabs[Math.min(idx,workspaceTabs.length-1)])}else{persistSaves();renderWorkspaceTabs();renderSaves();uiState()}}
+function closeWorkspaceTab(id){if(liveLock||runForBranch(id))return failLive(Error('Pause or cancel that generation before closing its tab.'));if(workspaceTabs.length<=1)return;freezeCurrent();let idx=workspaceTabs.findIndex(t=>t.id===id);if(idx<0)return;let tab=workspaceTabs[idx];branches.unshift({id:uid(),name:tab.name+' · step '+tab.state.activeStep,created:Date.now(),state:copyState(tab.state),checkpointId:tab.checkpointId||null});workspaceTabs.splice(idx,1);if(id===branchID){loadTabState(workspaceTabs[Math.min(idx,workspaceTabs.length-1)])}else{persistSaves();renderWorkspaceTabs();renderSaves();uiState()}}
 function requestTabClosure(id){
  let t=workspaceTabs.find(x=>x.id===id);if(!t||workspaceTabs.length<=1)return;
  if(!uiSettings.confirmTab){closeWorkspaceTab(id);return}
  dialog('<div class="sectionhead"><h2>Close tab?</h2><button id="cancel" class="ghost">Cancel</button></div><p>'+esc(t.name)+'</p><p class="muted">The generation state will be archived and can be restored later.</p><div class="actions"><button id="confirmTabClose" type="button" class="danger">Close tab</button></div>',{confirmation:true});
  $('#confirmTabClose').onclick=()=>{$('#dialog').close();closeWorkspaceTab(id)};
 }
-function tabDisplayState(t){let active=t.id===branchID;return active?{activeStep,total,sigma:stateAt().to,paused,running,finished:cursor>=plan.length}:t.state}
-function tabStatus(q){return q.running?'Running':q.finished||q.activeStep>=q.total&&!q.paused?'Complete':q.paused||q.activeStep>0?'Paused':'Ready'}
+function tabDisplayState(t){let active=t.id===branchID,job=runForBranch(t.id);return active?{activeStep,total,sigma:stateAt().to,paused,running,queued:remoteStatus==='queued',finished:cursor>=plan.length}:{...t.state,running:!!job,queued:job?.status==='queued'}}
+function tabStatus(q){return q.queued?'Queued':q.running?'Running':q.finished||q.activeStep>=q.total&&!q.paused?'Complete':q.paused||q.activeStep>0?'Paused':'Ready'}
 function badgeValues(q){return q.activeStep+' · '+Number(q.sigma).toFixed(2)}
 function tabBadgeTitle(t,q){return t.name+' · '+tabStatus(q)+' · step '+q.activeStep+'/'+q.total+' · σ '+Number(q.sigma).toFixed(2)}
 function renderWorkspaceTabs(){
@@ -1524,7 +1523,7 @@ async function loadPanels(extra={}){
   panelInputs($('#forgeQuick'),quick,values,false,()=>{quickValues=Object.fromEntries(quick.map((f,i)=>[f.key,values[i]]))})
   $('#stylePicker').innerHTML='<option value="">Apply style…</option>'+data.styles.map((s,i)=>'<option value="'+i+'">'+esc(s.name)+'</option>').join('')
   $('#panelMessage').textContent=extra.apply?'Applied to Forge.':''
-  $('#panelModel').disabled=running||liveLock
+  $('#panelModel').disabled=running||liveLock||backgroundRuns.size>0
   showPanel(selectedPanels[mode])
  }catch(error){if(request===panelRequest)$('#panelMessage').textContent=error.message}
  finally{if(request===panelRequest){panelsBusy=false;$('#panelRefresh').disabled=false}}
@@ -1540,7 +1539,7 @@ $('#panelPicker').onchange=e=>{
 $('#forge_preset').onchange=e=>modelFields(panelData.presets[e.target.value])
 $('#panelRefresh').onclick=()=>loadPanels({refresh:true})
 $('#panelApply').onclick=()=>{
- if(panelsBusy||running||liveLock)return
+ if(panelsBusy||running||liveLock||backgroundRuns.size)return
  const apply={quick:quickValues,preset:$('#forge_preset').value,checkpoint:$('#forge_checkpoint').value,
   modules:Array.from($('#forge_modules').selectedOptions,o=>o.value),dtype:$('#forge_dtype').value}
  if(!apply.checkpoint||!apply.dtype){$('#panelMessage').textContent='Choose a checkpoint and diffusion type.';return}
@@ -1762,15 +1761,15 @@ function uiState(){
  if(appView==='settings'){
   $('#nativePanel').disabled=running||liveLock
   $('#panelExtension').disabled=running||liveLock||panelsBusy
-  $('#panelModel').disabled=running||liveLock||panelsBusy||!panelData
+  $('#panelModel').disabled=running||liveLock||backgroundRuns.size>0||panelsBusy||!panelData
   if(!running&&!liveLock&&(panelBranch!==branchID||panelMode!==panelModeKey()))loadPanels()
  }
- syncImg2imgLocks();syncViewerLocks();let e=stateAt();$('#stepMetric').textContent=activeStep+' / '+total;$('#sigmaMetric').textContent=(running?e.to:(config._live?.sigma??e.to)).toFixed(2);$('#cfgMetric').textContent=(running?reportedCfg:null)??liveCfg??cfgEvents(stages[activeStage],plan.filter(x=>x.type==='step'&&x.stage===activeStage).length)[0]?.value??stages[activeStage].cfg;$('#progressBar').style.width=(total?activeStep/total*100:0)+'%';let finished=cursor>=plan.length&&plan.length;$('#stateTitle').textContent=pauseRequested?'Pausing':running?'Generating':paused?'Paused':finished?'Complete':'Ready';for(let b of [$('#runBtn'),$('#collapsedRunBtn')]){b.textContent=remoteSubmitting?'Sending…':pauseRequested?'Pausing…':running?'Pause':'Resume';b.disabled=remoteSubmitting||pauseRequested||decodingNow||(!running&&!!finished);b.classList.toggle('is-running',running);b.classList.toggle('is-pending',pauseRequested);b.title=running?'Pause after the current step completes.':paused?'Resume from the current step.':'Start the generation.';}$('#lastCheckpointBtn').disabled=running||!tabCheckpoints().length;$('#addBtn').disabled=running;
+ syncImg2imgLocks();syncViewerLocks();let e=stateAt();$('#stepMetric').textContent=activeStep+' / '+total;$('#sigmaMetric').textContent=(running?e.to:(config._live?.sigma??e.to)).toFixed(2);$('#cfgMetric').textContent=(running?reportedCfg:null)??liveCfg??cfgEvents(stages[activeStage],plan.filter(x=>x.type==='step'&&x.stage===activeStage).length)[0]?.value??stages[activeStage].cfg;$('#progressBar').style.width=(total?activeStep/total*100:0)+'%';let finished=cursor>=plan.length&&plan.length;$('#stateTitle').textContent=pauseRequested?'Pausing':running?(remoteStatus==='queued'?'Queued':'Generating'):paused?'Paused':finished?'Complete':'Ready';for(let b of [$('#runBtn'),$('#collapsedRunBtn')]){b.textContent=remoteSubmitting?'Sending…':pauseRequested?'Pausing…':running?(remoteStatus==='queued'?'Cancel queue':'Pause'):'Resume';b.disabled=remoteSubmitting||pauseRequested||decodingNow||(!running&&!!finished);b.classList.toggle('is-running',running);b.classList.toggle('is-pending',pauseRequested);b.title=running?'Pause after the current step completes.':paused?'Resume from the current step.':'Start the generation.';}$('#lastCheckpointBtn').disabled=running||!tabCheckpoints().length;$('#addBtn').disabled=running;
  $('#newBtn').disabled=running||decodingNow
  $('#extendBtn').disabled=running||decodingNow||config._live?.sigma!==0||!finished
  $('#hiresNow').disabled=!canHiresNow()
  $('#seedDisplay').textContent='Seed '+config.seed
- $('#hiresEnabled').disabled=!canToggleHires();$('#hiresFields').querySelectorAll('input,select').forEach(el=>el.disabled=!canEditHires());$('#renderBtn').disabled=running||decodingNow||!config._live;$('#createCheckpointBtn').disabled=!canSaveDockCheckpoint();$('#resetBtn').disabled=running||decodingNow;$('#importBtn').disabled=running;$('#checkpointBtn').disabled=!canSaveDockCheckpoint();updateActiveTabLabel();updateDockControls();scheduleWorkspaceSave()}
+ $('#hiresEnabled').disabled=!canToggleHires();$('#hiresFields').querySelectorAll('input,select').forEach(el=>el.disabled=!canEditHires());$('#renderBtn').disabled=running||decodingNow||backgroundRuns.size>0||!config._live;$('#createCheckpointBtn').disabled=!canSaveDockCheckpoint();$('#resetBtn').disabled=running||decodingNow;$('#importBtn').disabled=running;$('#checkpointBtn').disabled=!canSaveDockCheckpoint();updateActiveTabLabel();updateDockControls();scheduleWorkspaceSave()}
 function draw(){syncHiresTags();compile();renderTimeline();renderPackages();configUI();uiState();renderSaves();if(workspaceReady){syncActiveTab();renderWorkspaceTabs();scheduleWorkspaceSave()}}
 let sourcePreviewCache=new Map(),paintRevision=0,paintedPreviewBranch=null,paintedPreviewSpec=null;
 function previewMatchesSnapshot(snap){return !!snap.config._live&&paintedPreviewSpec?.record===snap.config._live.id&&paintedPreviewBranch===snap.branchID}
@@ -1893,7 +1892,7 @@ async function decodeLive(){
  return paintLive(true,null,true,true)
 }
 async function manualDecode(){
- if(running||liveLock||decodingNow)return
+ if(running||liveLock||decodingNow||backgroundRuns.size)return
  decodingNow=liveLock=true
  $('#renderBtn').textContent='Decoding…';uiState()
  try{await decodeLive()}catch(e){failLive(e)}
@@ -1914,7 +1913,7 @@ async function paintLive(render=false,saved=null,record=false,decoded=false){
  previewSpec=copyState(spec);paintedPreviewBranch=branchID;paintedPreviewSpec=copyState(spec)
  lastPreview=spec.step
  const matches=g=>g.spec.record===id&&!!g.spec.decoded===decoded
- gallerySelected=(gallery.find(g=>g.id===gallerySelected&&matches(g))||gallery.find(matches))?.id??null
+ gallerySelected=(gallery.find(g=>g.id===gallerySelected&&matches(g))||gallery.find(g=>g.branchTab===branchID&&matches(g))||gallery.find(matches))?.id??null
  if(record&&id){
   const item=addGalleryCheckpoint(src,spec)
   if(item)gallerySelected=item.id
@@ -1937,8 +1936,103 @@ function resetRun(){if(config)$('#liveMessage').hidden=true;
  clearInterval(timer);pauseRequested=false;running=false;paused=false;cursor=0;activeStep=0;activeStage=0;doneEvents=new Set();overrides={};liveCfg=null;latentKey=0;lastNoiseSeed=null;previewSpec=null;paintedPreviewBranch=null;paintedPreviewSpec=null
  clearPassNodes();delete config._live;delete config._reset;delete config._baseImage;delete config._pending
 }
-const RUN_KEY='forge-timeline-active-v1'
+const RUN_KEY='forge-timeline-active-v1',RUN_LINKS='forge-timeline-run-links-v2'
 let reportedCfg=null,remoteId=null,remoteOffset=0,remoteReady=false,watchVersion=0,watchTimer=null,remoteSubmitting=false,firstSync=true
+let backgroundRuns=new Map(),remoteStatus='running',remoteAnchor=null,detachedReplay=false
+function saveRunLinks(){
+ try{
+  const links=[...backgroundRuns.values()].map(j=>({id:j.id,branchID:j.branchID,anchor:j.anchor,status:j.status}))
+  if(remoteId)links.push({id:remoteId,branchID,anchor:remoteAnchor,status:remoteStatus})
+  localStorage.setItem(RUN_LINKS,JSON.stringify(links))
+ }catch{}
+}
+function runForBranch(id){
+ if(remoteId&&branchID===id)return {id:remoteId,branchID:id,anchor:remoteAnchor,status:remoteStatus}
+ return [...backgroundRuns.values()].find(j=>j.branchID===id)
+}
+function scheduleRemotePoll(){clearTimeout(watchTimer);watchTimer=setTimeout(syncRemote,0)}
+function leaveEditor(){
+ if(remoteSubmitting||decodingNow)return failLive(Error('Wait for the current request to finish.')),false
+ if(liveLock&&remoteId){
+  config.parallelGallery=true
+  syncActiveTab()
+  const anchorItem=gallery.find(g=>g.id===remoteAnchor);if(anchorItem){anchorItem.branchTab=branchID;storeGallery()}
+  backgroundRuns.set(remoteId,{id:remoteId,branchID,state:takeSnapshot(),offset:remoteOffset,ready:remoteReady,status:remoteStatus,anchor:remoteAnchor,cfg:reportedCfg,stop:pauseRequested})
+  ++watchVersion;clearTimeout(watchTimer);rememberRun(null)
+  remoteId=null;remoteOffset=0;remoteReady=false;remoteAnchor=null;reportedCfg=null
+  liveLock=running=pauseRequested=false;saveRunLinks()
+ }else if(liveLock)return false
+ else freezeCurrent()
+ return true
+}
+function attachBranchRun(id){
+ const j=[...backgroundRuns.values()].find(x=>x.branchID===id)
+ if(!j)return
+ backgroundRuns.delete(j.id)
+ remoteId=j.id;remoteOffset=j.offset||0;remoteReady=!!j.ready;remoteStatus=j.status||'running';remoteAnchor=j.anchor||null
+ reportedCfg=j.cfg;pauseRequested=!!j.stop;liveLock=running=true;paused=false
+ rememberRun(remoteId);saveRunLinks();draw();renderGallery()
+}
+function acknowledgeRun(id){
+ // The PC keeps unreviewed results pinned until the browser has recorded them.
+ workflowRequest({action:'ack',id,protect:protectedRecords()}).catch(()=>{})
+}
+function editorBindings(){
+ return {config,stages,packages,raw,imported,cursor,activeStep,activeStage,overrides,liveCfg,latentKey,lastNoiseSeed,previewSpec,doneEvents,branchID,branchName,plan,rows,total,running,paused,liveLock,pauseRequested,remoteId,remoteAnchor,reportedCfg,gallerySelected}
+}
+function setEditorBindings(s){
+ ({config,stages,packages,raw,imported,cursor,activeStep,activeStage,overrides,liveCfg,latentKey,lastNoiseSeed,previewSpec,doneEvents,branchID,branchName,plan,rows,total,running,paused,liveLock,pauseRequested,remoteId,remoteAnchor,reportedCfg,gallerySelected}=s)
+}
+function replayBackground(job,result){
+ const original=editorBindings()
+ detachedReplay=true
+ try{
+  const base=copyState(job.ready?job.state:result.base)
+  if(!base)throw Error('Missing queued generation state')
+  setEditorBindings({...base,branchID:job.branchID,branchName:base.branchName,doneEvents:new Set(base.doneEvents||[]),plan:[],rows:[],total:0,running:true,paused:false,liveLock:true,pauseRequested:false,remoteId:job.id,remoteAnchor:job.anchor,reportedCfg:job.cfg,gallerySelected:null})
+  compile();cursor=restoreCursor(base)
+  replayEntries(result.log)
+  activeStep=result.step;reportedCfg=result.cfg;pauseRequested=result.stop
+  if(!['queued','running'].includes(result.status)){
+   if(config._live&&!(previewSpec?.decoded&&previewSpec.record===config._live.id)&&result.log.length)captureRemote(cursor>=plan.length)
+   running=liveLock=false;paused=cursor<plan.length&&(cursor>0||!!config._live)
+  }
+  job.state=takeSnapshot();job.offset=result.revision??((job.offset||0)+result.log.length);job.ready=true
+  job.status=result.status;job.anchor=remoteAnchor;job.cfg=result.cfg;job.stop=result.stop
+  const idx=workspaceTabs.findIndex(t=>t.id===job.branchID),tab={id:job.branchID,name:branchName,state:job.state,checkpointId:workspaceTabs[idx]?.checkpointId||null}
+  if(idx>=0)workspaceTabs[idx]=tab;else workspaceTabs.push(tab)
+ }finally{setEditorBindings(original);detachedReplay=false}
+}
+function replayEntries(log){
+ for(const entry of log){
+  if(entry.record)applyRecord(entry.record,entry.count)
+  else if(entry.advance){
+   const e=plan[cursor+entry.advance-1]
+   cursor+=entry.advance;activeStep=e.global;activeStage=e.stage
+   delete config._reseed;delete config._reset
+  }else applyRemoteEvent(entry)
+ }
+}
+async function pollBackground(token){
+ for(const job of [...backgroundRuns.values()]){
+  let result
+  try{result=await workflowRequest({action:'sync',id:job.id,since:job.offset||0,restore:!job.ready})}
+  catch(e){continue}
+  if(token!==watchVersion||!backgroundRuns.has(job.id))return
+  if(result.status==='missing'){
+   backgroundRuns.delete(job.id);saveRunLinks();renderGallery();renderWorkspaceTabs();failLive(Error('A queued or background run is no longer available on the PC.'));continue
+  }
+  try{replayBackground(job,result)}
+  catch(e){job.ready=false;job.offset=0;failLive(e);continue}
+  if(!['queued','running'].includes(result.status)){
+   backgroundRuns.delete(job.id)
+   persistSaves();acknowledgeRun(job.id)
+   if(result.error)failLive(Error(result.error))
+  }
+  persistSaves();saveRunLinks();renderGallery();renderWorkspaceTabs();uiState()
+ }
+}
+
 function rememberRun(id){
  try{if(id)localStorage.setItem(RUN_KEY,id);else if(localStorage.getItem(RUN_KEY)===remoteId)localStorage.removeItem(RUN_KEY)}catch{}
 }
@@ -2025,7 +2119,7 @@ async function buildWorkflow(forceHires=false){
  return {base,ops}
 }
 function applyRecord(rec,count){
- if(prefs.performance&&Number.isFinite(rec.processing_ms)&&!timings.some(t=>t.id===rec.id)){
+ if(!detachedReplay&&prefs.performance&&Number.isFinite(rec.processing_ms)&&!timings.some(t=>t.id===rec.id)){
   timings.unshift({id:rec.id,text:rec.width+'×'+rec.height+' · '+rec.processing_ms+' ms processing'})
   timings.length=Math.min(20,timings.length)
   $('#performanceLog').textContent=timings.map(t=>t.text).join('\n')
@@ -2041,8 +2135,7 @@ function applyRecord(rec,count){
  config.model=rec.model;delete config._reseed;delete config._reset
  st.grid=rec.grid;st.gridKey=gridKey(st);latentKey=rec.id
  if(rec.sigma===0){
-  if(lastDigest)$('#compareLive').textContent=lastDigest===rec.digest?'Last two passes match':'Last two passes differ'
-  lastDigest=rec.digest;$('#digestLive').textContent=rec.digest
+  if(!detachedReplay){if(lastDigest)$('#compareLive').textContent=lastDigest===rec.digest?'Last two passes match':'Last two passes differ';lastDigest=rec.digest;$('#digestLive').textContent=rec.digest}
   // Save the completed pass even if execution pauses before the hires event.
   const nextSampling=plan.slice(cursor).find(event=>event.type==='step'||event.type==='hires')
   if(nextSampling?.type==='hires')captureRemote(true)
@@ -2056,14 +2149,15 @@ function captureRemote(render=false,decoded=false){
  const rollover=config.waitForPreview
  if(rollover){
   delete config.waitForPreview
-  if(!gallery.some(g=>galleryState(g)?.config.generationId===config.generationId)){
+  if(!detachedReplay&&!config.parallelGallery&&!backgroundRuns.size&&!gallery.some(g=>galleryState(g)?.config.generationId===config.generationId)){
    gallery=[];gallerySelected=null;storeGallery()
   }
  }
  // Ordinary previews and pauses only update the large preview. A new seed
  // still clears the previous gallery at its first actual image.
  if(render){
-  addGalleryCheckpoint(imagePath(id,decoded,fmt),previewSpec)
+  const item=addGalleryCheckpoint(imagePath(id,decoded,fmt),previewSpec)
+  if(item)remoteAnchor=item.id
   addToBrowser(id,previewSpec.folder,decoded)
  }
 }
@@ -2087,7 +2181,7 @@ function applyRemoteEvent(entry){
   const oldId=remoteId+'-'+cursor
   if(!checkpoints.some(cp=>cp.id===id||cp.id===oldId&&cp.state.config._live?.id===config._live.id)){
    const cp={id,ownerTabId:branchID,name:e.node.name||'Checkpoint '+activeStep,nodeId:e.node.id,created:Date.now(),state:takeSnapshot()}
-   checkpoints.unshift(cp);galleryFromCheckpoint(cp);persistSaves();renderGallery()
+   checkpoints.unshift(cp);const item=galleryFromCheckpoint(cp,{select:!detachedReplay});if(item)remoteAnchor=item.id;if(!detachedReplay){persistSaves();renderGallery()}
   }
  }
  if(e.type==='render'&&config._live){
@@ -2096,15 +2190,17 @@ function applyRemoteEvent(entry){
  }
 }
 function endRemote(){
+ const completedId=remoteId
  ++watchVersion;clearTimeout(watchTimer);rememberRun(null)
- reportedCfg=null;remoteId=null;remoteReady=false;remoteSubmitting=false;remoteOffset=0
+ reportedCfg=null;remoteId=null;remoteReady=false;remoteSubmitting=false;remoteOffset=0;remoteAnchor=null;remoteStatus='running'
  liveLock=running=pauseRequested=false;paused=cursor<plan.length&&(cursor>0||!!config._live)
- draw();renderSaves();persistSaves()
+ draw();renderSaves();persistSaves();saveRunLinks();if(completedId)acknowledgeRun(completedId);if(backgroundRuns.size)scheduleRemotePoll()
 }
 async function syncRemote(){
  if(remoteSubmitting||document.visibilityState==='hidden')return
  clearTimeout(watchTimer)
  const token=++watchVersion
+ if(backgroundRuns.size){await pollBackground(token);if(token!==watchVersion)return;if(!remoteId){if(backgroundRuns.size)watchTimer=setTimeout(syncRemote,350);return}}
  let result
  try{
   result=await workflowRequest({action:'sync',id:remoteId,since:remoteOffset,restore:!remoteReady,fresh:firstSync&&!savedTabId})
@@ -2128,7 +2224,7 @@ async function syncRemote(){
   }
   return
  }
- if(!remoteId&&result.status!=='running'&&!fresh)return
+ if(!remoteId&&!['queued','running'].includes(result.status)&&!fresh)return
  if(!remoteReady){
   const b=result.base
   if(!b)return
@@ -2140,23 +2236,16 @@ async function syncRemote(){
  $('#liveMessage').hidden=true
  const before=previewSpec
  try{
-  for(const entry of result.log){
-   if(entry.record)applyRecord(entry.record,entry.count)
-   else if(entry.advance){
-    const e=plan[cursor+entry.advance-1]
-    cursor+=entry.advance;activeStep=e.global;activeStage=e.stage
-    delete config._reseed;delete config._reset
-   }else applyRemoteEvent(entry)
-   remoteOffset++
-  }
+  replayEntries(result.log);remoteOffset+=result.log.length
+  remoteStatus=result.status
   activeStep=result.step;reportedCfg=result.cfg;pauseRequested=result.stop
-  if(result.status!=='running'){
+  if(!['queued','running'].includes(result.status)){
    if(config._live&&!(previewSpec?.decoded&&previewSpec.record===config._live.id))captureRemote(cursor>=plan.length)
    endRemote()
    if(result.error)failLive(Error(result.error))
   }else{
    if(result.log.length){renderTimeline();renderSaves();persistSaves()}
-   refreshProgress();uiState()
+   refreshProgress();uiState();saveRunLinks();renderGallery()
    watchTimer=setTimeout(syncRemote,350)
   }
   if(previewSpec&&(before!==previewSpec||!running))await repaint(previewSpec.render,previewSpec)
@@ -2171,6 +2260,7 @@ async function startNew(){
  archiveCurrent()
  resetRun()
  config.generationId=uid()+uid()
+ if(backgroundRuns.size)config.parallelGallery=true
  config.seed=newGenerationSeed(config)
  config.waitForPreview=true
  draw();persistSaves()
@@ -2215,9 +2305,9 @@ async function run(forceHires=false){
    if(/<(?:hr\d*)?seed:/i.test(remaining))throw Error('Use <seed:123:0.5> or <hrseed:123:10> with a seed from 0 to 4294967295.')
   }
   const payload=await buildWorkflow(forceHires===true)
-  remoteId=uid()+uid()+uid();remoteOffset=0;remoteReady=true;paused=false
-  rememberRun(remoteId);persistSaves()
-  await workflowRequest({action:'start',id:remoteId,...payload})
+  remoteId=uid()+uid()+uid();remoteOffset=0;remoteReady=true;paused=false;remoteAnchor=gallerySelected;remoteStatus=backgroundRuns.size?'queued':'running'
+  rememberRun(remoteId);saveRunLinks();persistSaves()
+  const submitted=await workflowRequest({action:'start',id:remoteId,enqueue:backgroundRuns.size>0,...payload});remoteStatus=submitted.status||remoteStatus
  }catch(e){
   if(!remoteId||e.rejected){endRemote();if(e.rejected)watchTimer=setTimeout(syncRemote,250);failLive(e);return}
   // Lost acknowledgement: query this exact ID. Never resubmit generation.
@@ -2227,7 +2317,7 @@ async function run(forceHires=false){
  await syncRemote()
 }
 function reconnectTimeline(){
- if(!remoteId&&!remoteSubmitting){
+ if(!remoteId&&!remoteSubmitting&&!backgroundRuns.size){
   try{remoteId=localStorage.getItem(RUN_KEY)}catch{}
  }
  if(document.visibilityState!=='hidden'&&!remoteSubmitting&&!decodingNow)syncRemote().catch(failLive)
@@ -2798,8 +2888,7 @@ function setDockMode(mode){
  $('#dockTabAdd').hidden=mode!=='tabs';
  if(mode==='tabs')renderWorkspaceTabs();updateDockControls()
 }
-function newBlankTab(){if(liveLock)return failLive(Error('Pause before changing tabs.'));
- freezeCurrent();branchID=uid();branchName=nextTabName('New');
+function newBlankTab(){if(!leaveEditor())return;branchID=uid();branchName=nextTabName('New');
  importMeta(blankMetadata);
  repaint();syncActiveTab();persistSaves();renderWorkspaceTabs();renderSaves();
 }
@@ -2956,6 +3045,7 @@ function openLightbox(mode,index){
 function paintLightbox({preserveZoom=false}={}){
  let list=lightboxItems(),item=list[lightboxIndex];if(!item)return;
  let img=$('#viewerImage'),isBrowser=lightboxMode==='browser';
+ if(!isBrowser&&item.unread){item.unread=false;storeGallery();renderGallery()}
  viewerItem=isBrowser?item:null;
  const galleryEntry=!isBrowser&&!item.transient?gallery.find(g=>g.id===item.id):null
  $('#lightboxBottom').hidden=!isBrowser;$('#viewerRemoveGallery').hidden=!galleryEntry;
@@ -3017,6 +3107,7 @@ async function restoreGalleryImage(id,{keepViewer=false,transient=null}={}){
   const tab={id:idBefore,name:nameBefore,state:next,checkpointId:tabCheckpoints().some(c=>c.id===item.checkpointId)?item.checkpointId:null},index=workspaceTabs.findIndex(t=>t.id===idBefore)
   if(index>=0)workspaceTabs[index]=tab;else workspaceTabs.push(tab)
   if(!keepViewer&&!$('#browserDetail').hidden)browserCloseDetail()
+  if(item.unread){item.unread=false;storeGallery()}
   gallerySelected=transient?null:item.id;loadTabState(tab,{skipPause:true})
   renderGallery()
   return true
@@ -3026,7 +3117,7 @@ async function reconcileGalleryRetention(){
  if(liveLock||running||decodingNow)return
  try{
   const state=await apiLive()
-  if(state.retention&&!liveLock&&!running&&!decodingNow)await apiLive({action:'retain',workspace:workspaceKey,ids:protectedRecords()})
+  if(state.retention&&!liveLock&&!running&&!decodingNow&&!backgroundRuns.size)await apiLive({action:'retain',workspace:workspaceKey,ids:protectedRecords()})
  }catch{} // A concurrent run will reconcile references at its start.
 }
 function removeGalleryImage(id){
@@ -3064,6 +3155,7 @@ function moveLightbox(delta){
  // A swipe or arrow is a checkpoint selection, not merely an image change.
  // Ignore obsolete asynchronous responses during quick navigation.
  const item=lightboxGallery[index]
+ if(!item.transient&&(item.branchTab||galleryRun(item)))return selectGallery(item.id,{keepViewer:true})
  if(running||liveLock||decodingNow||!galleryRestorable(item)){galleryRestoreRevision++;return}
  return restoreGalleryImage(item.id,{keepViewer:true,transient:item.transient?item:null})
 }
@@ -3276,8 +3368,66 @@ $('#gallerySave').onclick=async()=>{
   gallerySaveTimer=setTimeout(()=>{b.classList.remove('is-saved');label.textContent='Save';status.textContent='';b.disabled=false},1100)
  }catch(e){label.textContent='Save';status.textContent='Save failed.';b.disabled=false;failLive(e)}
 };
-let latestGalleryId=null;
-function renderGallery(){let root=$('#galleryList'),latest=gallery[0]?.id??null,scroll=root.scrollLeft;root.innerHTML=gallery.length?gallery.slice().reverse().map(g=>'<button class="gallery-thumb '+(g.id===gallerySelected?'selected':'')+'" data-gallery="'+g.id+'" title="'+esc((galleryRestorable(g)?'Restore ':'View ')+(g.name||g.branch)+' · step '+g.spec.step)+'" aria-pressed="'+String(g.id===gallerySelected)+'" aria-label="'+esc((galleryRestorable(g)?'Restore ':'View ')+(g.name||'image')+' · step '+g.spec.step)+'"><img src="'+g.src+'" alt="">'+(g.checkpointId?'<span class="gallery-cp-mark" aria-hidden="true">◆</span>':'')+'</button>').join(''):'<span class="gallery-empty">No checkpoints or renders yet</span>';root.querySelectorAll('[data-gallery]').forEach(b=>b.onclick=()=>{if(running||liveLock)openGalleryImage(b.dataset.gallery);else restoreGalleryImage(b.dataset.gallery)});if(latest!==latestGalleryId){latestGalleryId=latest;root.scrollLeft=root.scrollWidth;}else root.scrollLeft=scroll;}
+
+function galleryRun(item){
+ if(remoteId&&remoteAnchor===item.id)return {id:remoteId,branchID,status:remoteStatus}
+ return [...backgroundRuns.values()].find(j=>j.anchor===item.id)
+}
+function duplicateGalleryImage(id){
+ const item=gallery.find(g=>g.id===id)
+ if(!galleryRestorable(item))return failLive(Error('This preview has no restorable checkpoint.'))
+ if(!leaveEditor())return
+ const state=copyState(item.state),branch=uid(),name=nextTabName((item.name||state.branchName||'Checkpoint')+' · copy')
+ state.branchID=branch;state.branchName=name;state.config.parallelGallery=true
+ state.paused=state.activeStep<state.total||!!state.paused
+ state.previewSpec=copyState(item.spec)
+ const cp={id:uid(),ownerTabId:branch,name,created:Date.now(),state}
+ checkpoints.unshift(cp)
+ const tab={id:branch,name,state,checkpointId:cp.id}
+ workspaceTabs.push(tab)
+ const duplicate=galleryFromCheckpoint(cp,{select:true})
+ if(duplicate){duplicate.branchTab=branch;duplicate.unread=false;storeGallery()}
+ loadTabState(tab,{skipPause:true})
+ scheduleRemotePoll()
+ return duplicate
+}
+function openGalleryMenu(anchor,id){
+ const item=gallery.find(g=>g.id===id)
+ if(!item)return
+ closeDockMenu();const menu=$('#dockMenu');dockMenuAnchor=anchor;anchor.setAttribute('aria-expanded','true')
+ menu.innerHTML='<div class="dock-menu-caption">'+esc(item.name||item.branch||'Checkpoint')+'</div><button type="button" role="menuitem" data-gallery-duplicate '+(galleryRestorable(item)?'':'disabled')+'>Duplicate</button>'
+ positionDockMenu(anchor,'above')
+ menu.querySelector('[data-gallery-duplicate]').onclick=()=>{closeDockMenu();duplicateGalleryImage(id)}
+}
+async function selectGallery(id,{keepViewer=false}={}){
+ const item=gallery.find(g=>g.id===id)
+ if(!item)return
+ const job=galleryRun(item),owner=job?.branchID||item.branchTab
+ if(owner&&workspaceTabs.some(t=>t.id===owner)){
+  if(owner!==branchID)chooseTab(owner)
+  if(owner!==branchID)return
+  if(item.unread){item.unread=false;storeGallery()}
+  if(job||running||liveLock){gallerySelected=item.id;renderGallery();return}
+  return restoreGalleryImage(id,{keepViewer})
+ }
+ if(running||liveLock)return keepViewer?null:openGalleryImage(id)
+ if(item.unread){item.unread=false;storeGallery()}
+ return restoreGalleryImage(id,{keepViewer})
+}
+let latestGalleryId=null,renderedGallery=''
+function renderGallery(){
+ const root=$('#galleryList'),latest=gallery[0]?.id??null,scroll=root.scrollLeft,atEnd=root.scrollWidth-root.clientWidth-scroll<8
+ const html=gallery.length?gallery.slice().reverse().map(g=>{
+  const job=galleryRun(g),status=job?.status==='queued'?'Queued':job?'Generating':'',title=(galleryRestorable(g)?'Restore ':'View ')+(g.name||g.branch)+' · step '+g.spec.step+(status?' · '+status:'')+(g.unread?' · Unread':'')
+  return '<button class="gallery-thumb '+(g.id===gallerySelected?'selected ':'')+(g.unread?'unread ':'')+(job?'job-active':'')+'" data-gallery="'+esc(g.id)+'" title="'+esc(title)+'" aria-pressed="'+String(g.id===gallerySelected)+'" aria-label="'+esc(title)+'" aria-haspopup="menu" aria-expanded="false"><img src="'+esc(g.src)+'" alt="">'+(g.checkpointId?'<span class="gallery-cp-mark" aria-hidden="true">◆</span>':'')+(job?'<span class="gallery-job-mark '+(job.status==='queued'?'queued':'')+'" aria-hidden="true">'+(job.status==='queued'?'◷':'↻')+'</span>':'')+'</button>'
+ }).join(''):'<span class="gallery-empty">No checkpoints or renders yet</span>'
+ if(html!==renderedGallery){
+  renderedGallery=html;root.innerHTML=html
+  root.querySelectorAll('[data-gallery]').forEach(b=>bindDockHold(b,()=>selectGallery(b.dataset.gallery),()=>openGalleryMenu(b,b.dataset.gallery),'horizontal'))
+ }
+ if(latest!==latestGalleryId){latestGalleryId=latest;if(!gallery[0]?.unread||atEnd)root.scrollLeft=root.scrollWidth;else root.scrollLeft=scroll}
+ else root.scrollLeft=scroll
+}
 
 $('#lastCheckpointBtn').onclick=()=>{let cp=tabCheckpoints()[0];if(!running&&cp)restoreSnapshot(cp)};
 
@@ -3415,7 +3565,7 @@ $('#checkpointBtn').onclick=checkpointDialog;$('#addBtn').onclick=()=>nodeDialog
 async function refreshMemory(){
  const revision=galleryRevision
  const {records,images=[]}=await apiLive(),list=$('#memoryList')
- if(!running&&!liveLock&&revision===galleryRevision)reconcileImages(records,images)
+ if(!running&&!liveLock&&!backgroundRuns.size&&revision===galleryRevision)reconcileImages(records,images)
  $('#memoryCount').textContent='Forge memory · '+records.length+'/96'
  list.replaceChildren()
  for(const r of records.slice().reverse()){
@@ -3423,7 +3573,7 @@ async function refreshMemory(){
   link.href=imagePath(r.id,false,r.format,true);link.download=r.id+'.'+imageFormat(r.format)
   link.textContent='Step '+r.step+' · σ '+r.sigma.toFixed(3)+' · '+r.id.slice(0,6)
   del.textContent='Delete'
-  del.disabled=running||protectedRecords().includes(r.id)
+  del.disabled=running||backgroundRuns.size>0||protectedRecords().includes(r.id)
   del.onclick=async()=>{
    if(!confirm('Remove this state from Forge memory? Any checkpoints or tabs using it will expire.'))return
    try{
@@ -3451,9 +3601,14 @@ function reconcileImages(records,images=[]){
 $('#parsePrompt').onclick=()=>$('#importBtn').click()
 applyPanelPrefs()
 const initialGalleryRevision=galleryRevision
-apiLive().then(s=>{if(!running&&!liveLock&&galleryRevision===initialGalleryRevision)reconcileImages(s.records,s.images||[])}).catch(failLive)
+apiLive().then(s=>{if(!running&&!liveLock&&!backgroundRuns.size&&galleryRevision===initialGalleryRevision)reconcileImages(s.records,s.images||[])}).catch(failLive)
 
-try{remoteId=localStorage.getItem(RUN_KEY)}catch{}
+try{
+ const links=JSON.parse(localStorage.getItem(RUN_LINKS)||'[]')
+ for(const j of links){if(j.id&&j.branchID)backgroundRuns.set(j.id,{...j,offset:0,ready:false})}
+ if(backgroundRuns.size){attachBranchRun(branchID);if(!remoteId)rememberRun(null)}
+ else remoteId=localStorage.getItem(RUN_KEY)
+}catch{}
 if(remoteId){liveLock=running=true;uiState()}
 window.addEventListener('pageshow',reconnectTimeline)
 window.addEventListener('online',reconnectTimeline)

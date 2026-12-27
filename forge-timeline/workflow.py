@@ -48,21 +48,66 @@ class Workflow:
         self.lock = threading.RLock()
         self.current = None
         self.seen = set()
+        self.runs = {}
+        self.pending = []
+        self.active = None
+        self.protected = {}
+
+    def start_next(self):
+        # Called with the worker lock held. Only the PC advances the FIFO.
+        if self.active is not None or not self.pending:
+            return
+        run = self.pending.pop(0)
+        self.current = self.active = run
+        run['status'] = 'running'
+        ops=run.pop('ops')
+        def work():
+            try:
+                self.execute(run, ops)
+            finally:
+                with self.lock:
+                    self.active = None
+                    self.start_next()
+        threading.Thread(target=work,daemon=True).start()
+
+    def protection(self, run):
+        workspace = run['base'].get('workspace')
+        refs = set(run['base'].get('protect',[]))
+        with self.lock:
+            refs.update(self.protected.get(workspace, set()))
+            for other in self.runs.values():
+                if other['base'].get('workspace') != workspace or other is run:
+                    continue
+                if other['status'] in ('queued','running'):
+                    refs.update(other['base'].get('protect',[]))
+                if not other.get('acknowledged'):
+                    refs.update(other['refs'])
+        return refs
 
     def command(self, data):
         with self.lock:
             action = data.get('action')
-            run = self.current
             key = data.get('id')
+            run = self.runs.get(key) if key else self.current
             if action == 'start':
                 if not isinstance(key, str) or not re.fullmatch('[a-zA-Z0-9_-]{12,80}',key):
                     raise ValueError('Invalid run ID')
                 if run and run['id'] == key:
-                    return dict(id=key)
+                    return dict(id=key,status=run['status'])
                 if key in self.seen:
                     raise ValueError('Run already submitted')
-                if run and run['status'] == 'running':
+                if self.active and self.active['status']=='running' and not data.get('enqueue'):
                     raise ValueError('A Timeline run is already active')
+                if len(self.pending)>=12:
+                    raise ValueError('Timeline queue is full (12 waiting runs)')
+                # Retain unreplayed completed runs; bound acknowledged history.
+                for old_id,old in list(self.runs.items()):
+                    if len(self.runs)<64:
+                        break
+                    if old.get('acknowledged') or (not old['base'].get('workspace') and old is not self.active and old['status'] not in ('queued','running')):
+                        self.runs.pop(old_id)
+                if len(self.runs)>=64:
+                    raise ValueError('Reconnect to review completed Timeline runs before adding more.')
                 ops = data.get('ops')
                 base = data.get('base')
                 if not isinstance(ops,list) or len(ops)>10000 or not isinstance(base,dict):
@@ -72,10 +117,27 @@ class Workflow:
                 if not isinstance(base.get('config'),dict) or type(base.get('activeStep'))!=int:
                     raise ValueError('Invalid starting state')
                 self.seen.add(key)
-                self.current = run = dict(id=key, status='running', base=base, log=[],
+                run = dict(id=key, status='queued', base=base, log=[],ops=ops,refs=set(),
                     step=base['activeStep'], stop=False, wake=threading.Event(), error=None)
-                threading.Thread(target=self.execute,args=(run,ops),daemon=True).start()
-                return dict(id=key)
+                self.runs[key] = run
+                self.pending.append(run)
+                self.start_next()
+                return dict(id=key,status=run['status'])
+            if action == 'list':
+                workspace=data.get('workspace')
+                if not isinstance(workspace,str):
+                    raise ValueError('Missing workspace')
+                return dict(runs=[dict(id=r['id'],branchID=r['base'].get('branchID'),status=r['status'])
+                    for r in self.runs.values() if r['base'].get('workspace')==workspace and not r.get('acknowledged')])
+            if action == 'ack':
+                if not run or run['status'] in ('queued','running'):
+                    return {}
+                refs=data.get('protect',[])
+                if not isinstance(refs,list) or not all(isinstance(x,str) for x in refs):
+                    raise ValueError('Invalid workspace references')
+                self.protected[run['base'].get('workspace')]=set(refs)
+                run['acknowledged']=True
+                return {}
             if action not in ('pause','sync'):
                 raise ValueError('Unknown timeline command')
             if not run or (key and key != run['id']):
@@ -83,7 +145,12 @@ class Workflow:
             if action=='pause':
                 if key != run['id']:
                     raise ValueError('Missing run ID')
-                if run['status']=='running':
+                if run['status']=='queued':
+                    self.pending.remove(run)
+                    run.pop('ops',None)
+                    run['status']='paused'
+                    run['stop']=True
+                elif run['status']=='running':
                     run['stop']=True
                     run['wake'].set()
                 return dict(id=key)
@@ -108,7 +175,7 @@ class Workflow:
                 raise ValueError('Restart Forge to load scheduled noise seeds.')
             workspace=run['base'].get('workspace') if state.get('retention') else None
             if workspace:
-                self.bridge(dict(action='retain',workspace=workspace,ids=run['base'].get('protect',[])))
+                self.bridge(dict(action='retain',workspace=workspace,ids=sorted(self.protection(run))))
             cfg=run['base']['config']
             parent=(cfg.get('_live') or {}).get('id')
             source=cfg.get('_baseImage')
@@ -122,7 +189,7 @@ class Workflow:
                 raise ValueError('Checkpoint expired. Reset this tab.')
             preview=None
             def release(uid):
-                if not uid or uid in keep or uid==parent or uid==preview:
+                if not uid or uid in keep or uid==parent or uid==preview or uid in self.protection(run):
                     return
                 try:
                     self.bridge(dict(action='delete',id=uid))
@@ -141,6 +208,7 @@ class Workflow:
                         release(previous)
                     if (op.get('pin') or op.get('checkpoint')) and parent:
                         keep.add(parent)
+                        run['refs'].add(parent)
                     if op.get('checkpoint'):
                         # Bind this event to the actual latent on the PC before
                         # later sampling can replace the active parent.
@@ -215,13 +283,17 @@ class Workflow:
             if workspace:
                 # Keep pinned results referenced even if a phone disconnects.
                 # The next run reconciles the exact browser gallery/checkpoint list.
-                refs=set(run['base'].get('protect',[]))|keep
+                refs=self.protection(run)|keep
                 refs.update(uid for uid in (parent,preview) if uid)
+                run['refs'].update(keep)
+                run['refs'].update(uid for uid in (parent,preview) if uid)
                 self.bridge(dict(action='retain',workspace=workspace,ids=sorted(refs)))
             with self.lock:
                 run['status']='paused' if run['stop'] or len(run['log'])<len(ops) or (ops and ops[-1].get('pause')) else 'complete'
         except Exception as exc:
             with self.lock:
+                if locals().get('parent'):
+                    run['refs'].add(parent)
                 run.update(status='error',error=str(exc) or type(exc).__name__,
                            step=run['base']['activeStep']+sum(e.get('count',0) for e in run['log']))
 

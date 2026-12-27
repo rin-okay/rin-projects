@@ -110,11 +110,11 @@
 <section class="footer generation-dock" aria-label="Generation controls">
 <div class="dock-collapse-row"><button type="button" class="dock-collapse-handle" id="dockCollapseHandle" aria-label="Hide generation controls" aria-expanded="true" aria-controls="dockInner" title="Swipe down to hide controls; swipe up to show"></button><button type="button" id="collapsedRunBtn" class="primary" title="Start the generation.">Start</button></div>
 <div class="dock-inner" id="dockInner">
+ <nav class="dock-nav" aria-label="Workspace navigation">
+  <div class="dock-nav-items tab-scroll" id="tabStrip" role="tablist" aria-label="Starting seed collections"></div>
+ </nav>
  <div id="remoteScroll" role="scrollbar" tabindex="0" aria-label="Scroll upper pane" aria-controls="editorScroll" aria-orientation="vertical" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-disabled="false" title="Swipe to scroll the upper pane; press and hold to jump, then drag to scrub"><span id="remoteScrollGrip" aria-hidden="true"></span><span id="remoteScrollTrack" aria-hidden="true"><span id="remoteScrollThumb"></span></span></div>
  <div class="dock-grid">
-  <nav class="dock-nav" aria-label="Workspace navigation">
-   <div class="dock-nav-items tab-scroll" id="tabStrip" role="tablist" aria-label="Starting seed collections"></div>
-  </nav>
   <div class="dock-preview">
    <div class="preview" id="dockPreviewOpen" role="button" tabindex="0" aria-label="Open preview and browse gallery"><canvas id="canvas" width="480" height="270" hidden aria-hidden="true"></canvas><img id="dockImage" alt="Image preview" hidden draggable="false"></div>
    <div class="dock-status"><span id="seedDisplay"></span><div class="dock-status-line"><b id="stateTitle" role="status">Ready</b><span id="stepMetric">0 / 70</span><span>σ <b id="sigmaMetric">14.61</b></span><span>CFG <b id="cfgMetric">6</b></span></div><div class="progress"><i id="progressBar" style="width:0%"></i></div></div>

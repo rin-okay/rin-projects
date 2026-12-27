@@ -280,15 +280,15 @@ input.setting-slider{width:100%;min-width:0;padding:0;accent-color:var(--slider)
 /* Generation controls pane */
 .generation-dock{z-index:10;padding:5px max(10px,env(safe-area-inset-right)) calc(5px + env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left));background:var(--panel);box-shadow:0 -3px 16px #0005}
 .generation-dock>.dock-inner{max-width:1004px;display:grid;grid-template-columns:44px minmax(0,1fr);column-gap:5px;row-gap:0;margin:auto}
-/* Give the strip and its gap to the preview and seed tabs. Keep actions the same width. */
+/* Give the strip and its gap to the preview. Keep actions the same width. */
 .generation-dock>.dock-inner.no-ez-scroll{grid-template-columns:0 minmax(0,1fr);column-gap:0;--action-offset:0px}
-/* Seed tabs and Hiresfix share the top row. Keep the preview aligned with the action pairs. */
-.generation-dock .dock-gallery{grid-column:1/-1;grid-row:2}
-.dock-grid{grid-column:2;grid-row:1;--dock-hires-row:35px;--dock-action-row:45px;display:grid;grid-template-columns:minmax(0,1fr) minmax(144px,calc(29% + var(--action-offset,14.21px)));grid-template-rows:var(--dock-hires-row) minmax(0,1fr);gap:3px 5px;height:176px;min-height:0;min-width:0}
-.dock-grid>.dock-nav{grid-column:1;grid-row:1}
-.dock-grid>.dock-preview{grid-column:1;grid-row:2}
+/* Full-width seed tabs above the preview, EZ Scroll and generation controls. */
+.dock-inner>.dock-nav{grid-column:1/-1;grid-row:1;margin-bottom:3px}
+.generation-dock .dock-gallery{grid-column:1/-1;grid-row:3}
+.dock-grid{grid-column:2;grid-row:2;--dock-hires-row:35px;--dock-action-row:45px;display:grid;grid-template-columns:minmax(0,1fr) minmax(144px,calc(29% + var(--action-offset,14.21px)));grid-template-rows:minmax(0,1fr);gap:5px;height:176px;min-height:0;min-width:0}
+.dock-grid>.dock-preview{grid-column:1;grid-row:1}
 /* Remote touch-scroll strip: moves the upper editor, never the preview pane. */
-#remoteScroll{position:relative;grid-column:1;grid-row:1;align-self:stretch;min-width:0;min-height:0;overflow:hidden;border:1px solid var(--line);border-radius:7px;background:var(--bg);cursor:ns-resize}
+#remoteScroll{position:relative;grid-column:1;grid-row:2;align-self:stretch;min-width:0;min-height:0;overflow:hidden;border:1px solid var(--line);border-radius:7px;background:var(--bg);cursor:ns-resize}
 #remoteScroll:focus-visible{outline:1px solid var(--accent);outline-offset:-2px}
 #remoteScrollTrack{position:absolute;inset:3px 3px 3px auto;width:6px;border-radius:4px;background:var(--line);pointer-events:none}
 #remoteScrollThumb{position:absolute;left:0;right:0;top:0;height:100%;border-radius:4px;background:var(--muted);pointer-events:auto;cursor:grab}
@@ -310,7 +310,7 @@ input.setting-slider{width:100%;min-width:0;padding:0;accent-color:var(--slider)
 #seedDisplay{position:absolute;top:4px;right:4px;padding:1px 5px;border-radius:5px;background:#09070ba8;font-size:11px;line-height:1.4}
 .dock-status-line{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:1px 3px;font-size:11px;line-height:1.2;white-space:nowrap}
 .dock-status-line b{font-weight:600}
-.dock-actions{grid-column:2;grid-row:1/3;display:grid;grid-template-rows:var(--dock-hires-row) var(--dock-action-row) minmax(0,1fr);gap:3px;min-width:0;min-height:0}
+.dock-actions{grid-column:2;grid-row:1;display:grid;grid-template-rows:var(--dock-hires-row) var(--dock-action-row) minmax(0,1fr);gap:3px;min-width:0;min-height:0}
 .generation-dock .dock-actions button{min-width:0;min-height:0;padding:3px 4px;font-size:12px;line-height:1.1;border-radius:6px;white-space:normal}
 .dock-action-pair{display:grid;grid-template-columns:.7fr 1.3fr;gap:3px;min-width:0}
 .generation-dock #runBtn{font-size:16px;min-width:0;font-weight:700}
@@ -328,7 +328,7 @@ input.setting-slider{width:100%;min-width:0;padding:0;accent-color:var(--slider)
 @media(max-height:480px){.dock-grid{height:126px;--dock-action-row:32px}.dock-gallery{margin-top:2px}.gallery-list{min-height:23px}.generation-dock .gallery-thumb{height:22px;width:39px}}
 
 /* Mode strip shares the preview pane. */
- .dock-nav{display:flex;align-items:center;gap:4px;min-width:0;height:var(--dock-hires-row);padding:3px 4px;border:1px solid var(--line);border-radius:6px;background:var(--surface);overflow:hidden}
+ .dock-nav{display:flex;align-items:center;gap:4px;min-width:0;height:35px;padding:3px 4px;border:1px solid var(--line);border-radius:6px;background:var(--surface);overflow:hidden}
 .dock-nav>[hidden],#dockMenu[hidden]{display:none!important}
 .generation-dock .dock-nav button{min-height:0;height:27px;min-width:0;padding:2px 7px;font-size:14px;line-height:1.1;border-radius:4px;white-space:nowrap;background:var(--panel2)}
 .dock-nav-items{display:flex;align-items:center;flex:1;min-width:0;gap:3px;overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain}

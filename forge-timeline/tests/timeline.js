@@ -21,7 +21,7 @@ Steps: 34, Sampler: Euler a, Schedule type: Automatic, CFG scale: 6, Seed: 26771
 
 const markup=fs.readFileSync('index.html','utf8')
 assert(/id="createCheckpointBtn"[^>]*hidden[^>]*disabled><\/button>/.test(markup))
-assert(/class="dock-grid">\s*<nav class="dock-nav"/.test(markup))
+assert(/id="dockInner">\s*<nav class="dock-nav"/.test(markup))
 assert(markup.includes('>New checkpoint</button>')&&!markup.includes('lastCheckpointBtn'))
 const script=fs.readFileSync('app.js','utf8')
 vm.runInThisContext(script,{filename:'app.js'})

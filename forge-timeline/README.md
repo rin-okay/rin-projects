@@ -100,7 +100,7 @@ another active run in the same collection.
 The five most recently created seed collections survive page reloads within
 browser storage limits. Reusing a seed does not change its age. The sixth
 distinct seed evicts the oldest unpinned idle collection. Hold a seed tab
-to **Pin** or **Unpin** it. Pins survive reloads and count toward the five
+to **Pin** or **Unpin** it. Pinned tabs stay on the left, in creation order. Pins survive reloads and count toward the five
 slots. If all slots are pinned or busy, unpin a tab or wait for a job to finish.
 Hold and select **Delete tab** to remove an idle collection after confirmation,
 including its checkpoints and timelines. Saved files are unaffected. Forge restarts still invalidate in-memory

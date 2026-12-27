@@ -481,9 +481,13 @@ function seedTabMarkup(seed){
  (queued?'<span class="gallery-job-mark queued" aria-hidden="true">◷</span>':'')+'</button></div>'
 }
 let seedMarkup='',shownSeed=null
+// Display pins first without modifying the chronological eviction order.
+function displayedSeedOrder(){
+ return [...seedOrder.filter(k=>pinnedSeeds.has(k)),...seedOrder.filter(k=>!pinnedSeeds.has(k))]
+}
 function renderWorkspaceTabs(){
  const strip=$('#tabStrip');if(!strip||!workspaceReady||detachedReplay)return
- const html=seedOrder.map(seedTabMarkup).join(''),key=seedKey(config.seed)
+ const html=displayedSeedOrder().map(seedTabMarkup).join(''),key=seedKey(config.seed)
  if(html!==seedMarkup){
   seedMarkup=html;strip.innerHTML=html
   strip.querySelectorAll('[data-seed-tab]').forEach(b=>bindDockHold(b,()=>chooseSeed(b.dataset.seedTab),()=>openSeedMenu(b,b.dataset.seedTab),'horizontal'))

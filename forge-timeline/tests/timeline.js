@@ -889,6 +889,17 @@ function testWorkflow(text=testSample){
  backgroundRuns.clear()
  console.log('Seed tab covers, gallery isolation, switching, persistence, eviction and busy protection passed')
 
+ // Pinning newer tabs moves them to the left without changing retention age.
+ const chronological=seedOrder.join(',')
+ toggleSeedPin('104');toggleSeedPin('102')
+ assert(displayedSeedOrder().join(',')==='102,104,9876,103,105')
+ assert(seedOrder.join(',')===chronological)
+ renderWorkspaceTabs()
+ assert($('#tabStrip').innerHTML.indexOf('data-seed-tab="102"')<$('#tabStrip').innerHTML.indexOf('data-seed-tab="9876"'))
+ pinnedSeeds.clear();loadSaves();migrateSeedTabs()
+ assert(displayedSeedOrder().join(',')==='102,104,9876,103,105')
+ toggleSeedPin('102');toggleSeedPin('104')
+ assert(displayedSeedOrder().join(',')===chronological)
  toggleSeedPin(coverSeed)
  pinnedSeeds.clear();loadSaves();migrateSeedTabs()
  assert(pinnedSeeds.has(coverSeed)&&seedTabMarkup(coverSeed).includes('seed-pin'))

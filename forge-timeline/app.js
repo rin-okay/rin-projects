@@ -1937,6 +1937,7 @@ function stateAt(){
   if(current?.type==='step'&&current.global===activeStep)return current
  }
  return plan[cursor-1]||{stage:0,global:0,local:0,to:stages[0].img2img?0:sigma(stages[0],0),width:config.width,height:config.height}}
+function canResumeMany(){return many?.status==='paused'&&many.generation===config.generationId}
 function uiState(){
  if(appView==='settings'){
   $('#nativePanel').disabled=running||liveLock
@@ -1944,7 +1945,7 @@ function uiState(){
   $('#panelModel').disabled=running||liveLock||backgroundRuns.size>0||panelsBusy||!panelData
   if(!running&&!liveLock&&(panelBranch!==branchID||panelMode!==panelModeKey()))loadPanels()
  }
- syncImg2imgLocks();syncViewerLocks();let e=stateAt();$('#stepMetric').textContent=activeStep+' / '+total;$('#sigmaMetric').textContent=(running?e.to:(config._live?.sigma??e.to)).toFixed(2);$('#cfgMetric').textContent=(running?reportedCfg:null)??liveCfg??cfgEvents(stages[activeStage],plan.filter(x=>x.type==='step'&&x.stage===activeStage).length)[0]?.value??stages[activeStage].cfg;$('#progressBar').style.width=(total?activeStep/total*100:0)+'%';let finished=cursor>=plan.length&&plan.length;$('#stateTitle').textContent=pauseRequested?'Pausing':running?(remoteStatus==='queued'?'Queued':'Generating'):paused?'Paused':finished?'Complete':'Ready';for(let b of [$('#runBtn'),$('#collapsedRunBtn')]){b.textContent=remoteSubmitting?'Sending…':pauseRequested?'Pausing…':running?(remoteStatus==='queued'?'Cancel queue':'Pause'):'Resume';b.disabled=remoteSubmitting||pauseRequested||decodingNow||(!running&&!!finished);b.classList.toggle('is-running',running);b.classList.toggle('is-pending',pauseRequested);b.title=running?'Pause after the current step completes.':paused?'Resume from the current step.':'Start the generation.';}$('#addBtn').disabled=running;
+ syncImg2imgLocks();syncViewerLocks();let e=stateAt();$('#stepMetric').textContent=activeStep+' / '+total;$('#sigmaMetric').textContent=(running?e.to:(config._live?.sigma??e.to)).toFixed(2);$('#cfgMetric').textContent=(running?reportedCfg:null)??liveCfg??cfgEvents(stages[activeStage],plan.filter(x=>x.type==='step'&&x.stage===activeStage).length)[0]?.value??stages[activeStage].cfg;$('#progressBar').style.width=(total?activeStep/total*100:0)+'%';let finished=cursor>=plan.length&&plan.length,batchPaused=canResumeMany();$('#stateTitle').textContent=pauseRequested?'Pausing':running?(remoteStatus==='queued'?'Queued':'Generating'):paused||batchPaused?'Paused':finished?'Complete':'Ready';for(let b of [$('#runBtn'),$('#collapsedRunBtn')]){b.textContent=remoteSubmitting?'Sending…':pauseRequested?'Pausing…':running?(remoteStatus==='queued'?'Cancel queue':'Pause'):'Resume';b.disabled=remoteSubmitting||pauseRequested||decodingNow||(!running&&!!finished&&!batchPaused);b.classList.toggle('is-running',running);b.classList.toggle('is-pending',pauseRequested);b.title=running?'Pause after the current step completes.':paused||batchPaused?'Resume from the current step.':'Start the generation.';}$('#addBtn').disabled=running;
  if(!running&&expiredSelection()){
   $('#stateTitle').textContent='Image only'
   $('#runBtn').disabled=$('#collapsedRunBtn').disabled=true
@@ -2486,7 +2487,7 @@ async function stopMany(){
  try{
   const result=await workflowRequest({action:'stopMany',workspace:workspaceKey,id:many.id})
   ++manyVersion;many=result.batch;manyCatchingUp=!!result.runs?.length
-  renderManyButton();scheduleMany(0);scheduleRemotePoll()
+  uiState();scheduleMany(0);scheduleRemotePoll()
  }catch(e){failLive(e)}
 }
 const seenMany=new Set()
@@ -2500,8 +2501,10 @@ async function pollMany(){
   const state=await workflowRequest({action:'many',workspace:workspaceKey})
   if(version!==manyVersion)return
   if(!Array.isArray(state.runs)||remoteSubmitting){pending=remoteSubmitting;return}
+  const wasResumable=canResumeMany()
   many=state.batch
-  renderManyButton()
+  if(wasResumable!==canResumeMany())uiState()
+  else renderManyButton()
   // Reconcile one automatic run at a time, including results produced offline.
   const next=state.runs.find(r=>!seenMany.has(r.id)&&r.id!==remoteId&&!backgroundRuns.has(r.id))
   manyCatchingUp=!!next
@@ -2596,7 +2599,9 @@ async function run(forceHires=false,sourceBranch=null,count=0){
  if(expiredSelection())return failLive(Error('This image is viewable only. Start a new generation or reset to replay.'))
  ++watchVersion;clearTimeout(watchTimer)
  $('#liveMessage').hidden=true
- if(cursor>=plan.length)return
+ // The final event may be a scheduled pause. Complete that batch member
+ // with an empty continuation so the PC can move to the next seed.
+ if(cursor>=plan.length&&!canResumeMany())return
  syncHiresTags();
   config.generationId??=uid()+uid()
  if(stages[0].img2img&&!config.img2imgImage&&!config._live&&activeStage===0)return failLive(Error('Choose an img2img source image first.'))
@@ -2625,7 +2630,7 @@ async function run(forceHires=false,sourceBranch=null,count=0){
    ++manyVersion;payload.many=count;payload.avoidSeeds=seedOrder.slice()
    many={id:remoteId,current:remoteId,generation:config.generationId,index:1,total:count}
    manyFollow=branchID
-  }else if(many?.status==='paused'&&many.generation===config.generationId){
+  }else if(canResumeMany()){
    ++manyVersion;payload.resumeMany=many.id;manyFollow=branchID
   }
   const submitted=await workflowRequest({action:'start',id:remoteId,enqueue:backgroundRuns.size>0,...payload});remoteStatus=submitted.status||remoteStatus

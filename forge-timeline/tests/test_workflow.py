@@ -327,10 +327,14 @@ class GenerateManyTests(unittest.TestCase):
         self.idle()
         self.assertEqual(self.state()['batch']['status'],'paused')
         self.assertEqual(len(self.calls),1)
-        resume=dict(self.start,id='resume-many-1234',resumeMany=self.start['id'],ops=[])
+        base=dict(self.start['base'],activeStep=2,
+                  config=dict(self.start['base']['config'],_live=dict(id='1')))
+        resume=dict(self.start,id='resume-many-1234',resumeMany=self.start['id'],base=base,ops=[])
         del resume['many']
         self.worker.command(resume)
         self.idle()
+        completed=self.worker.command(dict(action='sync',id=resume['id']))
+        self.assertEqual((completed['status'],completed['step'],completed['log']),('complete',2,[]))
         self.assertEqual(self.state()['batch']['index'],2)
         self.assertEqual(self.state()['batch']['status'],'paused')
         self.assertEqual(len(self.calls),2)

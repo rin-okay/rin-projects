@@ -1088,11 +1088,40 @@ function testWorkflow(text=testSample){
  assert.equal(branchID,savedBranch)
  assert.deepEqual(seedGallery().map(g=>g.id),savedGalleryIds,'duplicate or orphaned starting slot after reconnect')
  console.log('Repeated automatic replay reuses saved branch and gallery passed')
- many={id:'paused-many',index:10,total:15,status:'paused'}
+ // A scheduled Pause can be the last event in the complete image plan.
+ // The PC still needs a resume request (with no sampling operations) to
+ // proceed to the next automatic seed.
+ const previousManyWorkflow=workflowRequest
+ const terminalBatch={id:'terminal-many',current:'terminal-run',generation:config.generationId,index:2,total:3,status:'paused'}
+ many=null
+ assert(cursor===plan.length)
+ uiState()
+ assert($('#runBtn').disabled&&$('#collapsedRunBtn').disabled)
+ let terminalResume
+ workflowRequest=async d=>{
+  if(d.action==='many')return {batch:terminalBatch,runs:[]}
+  if(d.action==='start'){terminalResume=d;return {id:d.id,status:'running'}}
+  if(d.action==='sync')return {id:d.id,status:'complete',step:total,log:[],revision:0}
+  return {}
+ }
+ // Tab hydration can finish before the paused batch status arrives.
+ await pollMany();clearTimeout(manyTimer)
+ assert(!$('#runBtn').disabled&&!$('#collapsedRunBtn').disabled,'terminal batch pause must be resumable')
+ assert.equal($('#stateTitle').textContent,'Paused')
+ await run()
+ assert.equal(terminalResume.resumeMany,'terminal-many')
+ assert.deepEqual(terminalResume.ops,[])
+ assert.equal(terminalResume.base.activeStep,total)
+ clearTimeout(manyTimer);clearTimeout(watchTimer)
+ workflowRequest=previousManyWorkflow
+ console.log('Generate many can resume a pause at the terminal event without sampling again')
+ many={id:'paused-many',current:'paused-run',generation:config.generationId,index:10,total:15,status:'paused'}
  uiState()
  assert(!$('#newBtn').disabled&&$('#newBtn').textContent==='10/15\\nStop')
+ assert(!$('#runBtn').disabled)
  await $('#newBtn').onclick()
  assert(!many&&$('#newBtn').textContent==='New')
+ assert($('#runBtn').disabled&&$('#collapsedRunBtn').disabled)
  clearTimeout(watchTimer);clearTimeout(manyTimer)
  workflowRequest=priorWorkflow
  for(const key of [...seedOrder])deleteSeed(key)

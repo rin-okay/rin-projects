@@ -95,7 +95,10 @@ Its folders are separate from Forge's configured output directories.
 - `txt2img` and `img2img` keep completed passes and explicit latent decodes.
   Each Hiresfix pass follows the original input mode. The final step at sigma
   zero already returns the final latent to Forge for decoding. No extra decode
-  node is necessary. Original encoded bytes and generation metadata are kept.
+  node is necessary. Imports and repeated Hiresfix passes no longer append
+  one. Decoding a completed pass reuses its existing output. Explicit
+  intermediate decodes still produce a separate file. Browser-only PNG
+  copies for JXL and HEIF outputs live in `display` outside the image folders.
 - `checkpoints` holds temporary previews by workspace. Timeline releases
   them when the last checkpoint, gallery entry, branch or active state using
   them is removed and retention is reconciled. Removing a seed never deletes

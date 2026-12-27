@@ -707,7 +707,8 @@ if(isImg2img){config.img2imgImage=source;config.img2imgResize=f['Timeline Resize
 let base=stage('Base pass',config.steps,config.cfg,isImg2img?clamp(Number(imgStrength),.01,1):1);base.img2img=isImg2img;stages=[base];importMasters({pos,negative,fields:f});rebuildPackages();
 if(f['Hires upscale']||f['Hires steps']){let hs=stage('Hiresfix',number(f['Hires steps'],config.steps)||config.steps,number(f['Hires CFG Scale'],config.cfg),number(f['Denoising strength'],.35),number(f['Hires upscale'],1.5));hs.upscaler=f['Hires upscaler']||'Latent';hs.reported=number(f['Hires sigma reset steps'],0);stages.push(hs)}applyHiresTags(masterText('positive'),{initial:true});syncHiresTags();syncTagNodes();
 controls.forEach((u,i)=>{if(u&&stages[i])stages[i].control=u})
-stages.at(-1).nodes.push({id:uid(),type:'render',clock:'scheduler',at:stages.at(-1).steps});resetRun();draw()}
+// Forge already decodes the final sampling step of each pass.
+resetRun();draw()}
 function sigma(st,p){
  if(st.grid?.length===st.steps+1&&st.gridKey===gridKey(st)){
   let u=clamp((1-st.strength)*st.steps+st.strength*p,0,st.steps),i=Math.floor(u)
@@ -1253,20 +1254,15 @@ function hiresDraft(){
  if(!config.disabledHires?.length){let hs=stage('Hiresfix',24,5,.25,1.5);hs.upscaler='Latent';config.disabledHires=[hs]}
  return config.disabledHires[0];
 }
-function terminalRender(st){return st.nodes.find(n=>n.type==='render'&&n.clock==='scheduler'&&n.at===st.steps)}
 function setHiresEnabled(enabled){
  if(!canToggleHires()||enabled===(stages.length>1))return false;
  let base=stages[0];
  if(enabled){
   hiresDraft();let passes=config.disabledHires;delete config.disabledHires;
   if(config.hiresFallbackRender){base.nodes=base.nodes.filter(n=>n.id!==config.hiresFallbackRender);delete config.hiresFallbackRender}
-  let last=passes.at(-1),baseRender=terminalRender(base);
-  if(!terminalRender(last)&&baseRender&&!doneEvents.has(baseRender.id)){base.nodes=base.nodes.filter(n=>n.id!==baseRender.id);last.nodes.push({...baseRender,at:last.steps})}
   stages.push(...passes);syncTagNodes();
  }else{
-  let last=stages.at(-1),hasRender=terminalRender(last);
   config.disabledHires=stages.splice(1);
-  if(hasRender&&!terminalRender(base)){let temporary={id:uid(),type:'render',clock:'scheduler',at:base.steps};base.nodes.push(temporary);config.hiresFallbackRender=temporary.id}
  }
  recompileFuture();scheduleWorkspaceSave();return true;
 }
@@ -2035,6 +2031,7 @@ function imagePath(id,decoded=false,fmt='png',original=false){
 async function decodeLive(){
  const rec=config._live
  if(!rec)throw Error('Generate a latent first.')
+ if(rec.sigma===0)return paintLive(true,null,true,false)
  // Keep decode results separate from the ordinary denoiser preview.
  const status=await apiLive()
  if(!status.latent_decode)throw Error('Restart Forge to load the latent decoder.')
@@ -2439,7 +2436,6 @@ async function hiresNow(){
    hs.upscaler=draft.upscaler
    const width=Math.round(config._live.width*hs.scale/8)*8,height=Math.round(config._live.height*hs.scale/8)*8
    if(width>2048||height>2048)return failLive(Error('Hiresfix exceeds 2048 pixels. Reduce the next pass upscale in Params.'))
-   hs.nodes.push({id:uid(),type:'render',clock:'scheduler',at:hs.steps})
    stages.push(hs);delete config.nextHires
    recompileFuture();scheduleWorkspaceSave()
   }

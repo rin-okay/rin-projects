@@ -1396,7 +1396,7 @@ class TimelineOutputs:
         self.paths = {}
         self.temporary = {}
         self.lock = threading.RLock()
-        for name in ('txt2img', 'img2img', 'checkpoints'):
+        for name in ('txt2img', 'img2img', 'checkpoints', 'display'):
             folder = self.root/name
             folder.mkdir(parents=True, exist_ok=True)
             for path in folder.glob('*/tl-*' if name == 'checkpoints' else 'tl-*'):
@@ -1425,7 +1425,9 @@ class TimelineOutputs:
         for display, data, ext in [(False, original, fmt), (True, fallback, 'png')]:
             if data is None:
                 continue
-            path = folder/(stem+('-display' if display else '')+'.'+ext)
+            # Browser fallback PNGs are not additional finished outputs.
+            destination = self.root/'display' if display and permanent else folder
+            path = destination/(stem+('-display' if display else '')+'.'+ext)
             with tempfile.NamedTemporaryFile(dir=folder, delete=False) as f:
                 tmp = Path(f.name)
             try:
@@ -1550,6 +1552,10 @@ class Sessions:
                 record=self.records.get(uid)
                 if not record:
                     raise ValueError('Checkpoint expired')
+                # The sampler returned the actual latent at sigma zero. Its
+                # encoded output already exists, including for Hiresfix.
+                if record.get('sigma') == 0 and image_response_data(record)[0] is not None:
+                    return dict(id=uid,state='complete',format=record.get('format','png'),reuse_original=True)
                 if image_response_data(record,True)[0] is not None:
                     return dict(id=uid,state='complete',format=record.get('decoded_format','png'))
                 self.decode_job=dict(id=uid,state='running')

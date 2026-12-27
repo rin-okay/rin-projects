@@ -225,6 +225,7 @@ class Tests(unittest.TestCase):
                                   image=b'hires', format='jxl', display_png=b'fallback'), owner)
             self.assertEqual((root/'txt2img'/('tl-'+base+'.webp')).read_bytes(), b'base')
             self.assertEqual((root/'img2img'/('tl-'+hires+'.jxl')).read_bytes(), b'hires')
+            self.assertEqual(len(list((root/'img2img').iterdir())),1)
             restarted = api['Sessions'](outputs=api['TimelineOutputs'](root))
             self.assertEqual(restarted.status()['records'], [])
             saved = restarted.command(dict(action='savedImages',ids=[temp,base,hires]))
@@ -267,12 +268,45 @@ class Tests(unittest.TestCase):
             s.command(dict(action='decode',id=partial))
             final=s.command(dict(action='run',config=C,parent=partial,workspace='workspace1'))['id']
             wait('job')
+            self.assertTrue(s.command(dict(action='decode',id=final))['reuse_original'])
+            self.assertIsNone(s.outputs.lookup(final,True)[0])
             self.assertEqual(s.outputs.lookup(final),(b'original metadata','webp'))
             self.assertEqual(s.outputs.lookup(partial,True),(b'decoded','png'))
             self.assertEqual(len(list((root/'txt2img').iterdir())),2)
             s.command(dict(action='delete',id=partial))
             self.assertIsNone(s.outputs.lookup(partial)[0])
             self.assertEqual(s.outputs.lookup(partial,True)[0],b'decoded')
+
+    def test_hires_worker_writes_exactly_one_file_per_pass(self):
+        import tempfile
+        from workflow import Workflow
+        def runner(c,parent,stop,pause,progress,route):
+            data = b'hires' if route.get('source') else b'base'
+            return dict(step=stop,sigma=0,image=data,format='webp')
+        def segment(steps,width,height,start):
+            return dict(type='segment',local=0,hires=bool(start),
+                        config=dict(C,steps=steps,width=width,height=height,seed=3744956773,cfg_scale=5),
+                        route=dict(points=list(range(steps+1)),strength=.25 if start else 1,
+                                   upscaler='4xUltrasharp_4xUltrasharpV10'), **{'global':start})
+        for legacy in (False,True):
+            with self.subTest(legacy=legacy), tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp)
+                session=api['Sessions'](runner,outputs=api['TimelineOutputs'](root))
+                worker=Workflow(lambda d=None:session.command(d) if d else session.status())
+                ops=[segment(32,856,576,0),dict(type='event',hires=True,pin=True),
+                     segment(24,1288,864,32)]
+                if legacy:
+                    ops.append(dict(type='event',render=True,pin=True,preview=True))
+                worker.command(dict(action='start',id='test-hires-pass',
+                                    base=dict(activeStep=0,config={},workspace='workspace1'),ops=ops))
+                for _ in range(300):
+                    if worker.current['status'] not in ('running','queued'):
+                        break
+                    time.sleep(.01)
+                self.assertEqual(worker.current['status'],'complete',worker.current['error'])
+                self.assertCountEqual([p.read_bytes() for p in (root/'txt2img').iterdir()],
+                                      [b'base',b'hires'])
+                self.assertEqual(session.decode_job['state'],'idle')
 
     def test_session(self):
         gate=threading.Event()

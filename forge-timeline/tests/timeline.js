@@ -953,6 +953,17 @@ function testWorkflow(text=testSample){
  assert(!seedOrder.length&&!config._live&&seedKey(config.seed)===null&&!previewSpec)
  console.log('Seed pin persistence, capacity, unpin, protected jobs and deleting inactive, selected and last tabs passed')
 
+ // Native fields and a numbered tag describe one and the same pass.
+ importMeta('forest <hr1fix:1.5:0.25:24:5:upscaler=4xUltrasharp_4xUltrasharpV10>\\nNegative prompt: fog\\nSteps: 32, CFG scale: 5, Seed: 3744956773, Size: 856x576, Sampler: Euler a, Schedule type: Automatic, Hires upscale: 1.5, Hires steps: 24, Hires CFG Scale: 5, Denoising strength: 0.25, Hires upscaler: 4xUltrasharp_4xUltrasharpV10')
+ assert(stages.length===2&&stages[1].steps===24&&!plan.some(e=>e.type==='render'))
+ assert(plan.filter(e=>e.type==='hires').length===1)
+ const hrStart=jobs.length
+ await run()
+ assert(jobs.length===hrStart+2&&cursor===plan.length)
+ assert(seedGallery().length===2&&seedGallery().every(g=>!g.spec.decoded&&g.spec.render))
+ await manualDecode()
+ assert(seedGallery().length===2&&!previewSpec.decoded)
+ console.log('32 + 24 imported steps yield one base and one hires result without an extra decode')
  const diskId='a'.repeat(32),savedDiskApi=apiLive
  const diskSpec={record:diskId,decoded:false,render:false,seed:'101',step:3}
  const diskState={config:{seed:'101',_live:{id:diskId}},stages:[{}]}

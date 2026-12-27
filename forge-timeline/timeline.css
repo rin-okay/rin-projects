@@ -281,11 +281,13 @@ input.setting-slider{width:100%;min-width:0;padding:0;accent-color:var(--slider)
 /* Generation controls pane */
 .generation-dock{z-index:10;padding:5px max(10px,env(safe-area-inset-right)) calc(5px + env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left));background:var(--panel);box-shadow:0 -3px 16px #0005}
 .generation-dock>.dock-inner{max-width:1004px;display:grid;grid-template-columns:44px minmax(0,1fr);column-gap:5px;row-gap:0;margin:auto}
+/* Give the strip and its gap to the preview and seed tabs. Keep actions the same width. */
+.generation-dock>.dock-inner.no-ez-scroll{grid-template-columns:0 minmax(0,1fr);column-gap:0;--action-offset:0px}
 .generation-dock .dock-nav{grid-column:2;grid-row:1}
 .generation-dock .dock-grid{grid-column:2;grid-row:2}
 .generation-dock .dock-gallery{grid-column:1/-1;grid-row:3}
 /* Compact only the Hiresfix row; give the same height back to the editor. */
-.dock-grid{--dock-original-height:232px;--dock-action-row:calc((var(--dock-original-height) - 9px) / 5);--dock-hires-row:30px;display:grid;grid-template-columns:minmax(0,1fr) minmax(144px,calc(29% + 14.21px));gap:5px;height:calc(var(--dock-original-height) - var(--dock-action-row) + var(--dock-hires-row));min-height:0;grid-template-rows:minmax(0,1fr)}
+.dock-grid{--dock-original-height:232px;--dock-action-row:calc((var(--dock-original-height) - 9px) / 5);--dock-hires-row:30px;display:grid;grid-template-columns:minmax(0,1fr) minmax(144px,calc(29% + var(--action-offset,14.21px)));gap:5px;height:calc(var(--dock-original-height) - var(--dock-action-row) + var(--dock-hires-row));min-height:0;grid-template-rows:minmax(0,1fr)}
 /* Remote touch-scroll strip: moves the upper editor, never the preview pane. */
 #remoteScroll{position:relative;grid-column:1;grid-row:1/3;align-self:stretch;min-width:0;min-height:0;overflow:hidden;border:1px solid var(--line);border-radius:7px;background:var(--bg);cursor:ns-resize}
 #remoteScroll:focus-visible{outline:1px solid var(--accent);outline-offset:-2px}
@@ -321,7 +323,7 @@ input.setting-slider{width:100%;min-width:0;padding:0;accent-color:var(--slider)
 .generation-dock .gallery-thumb{flex:none;min-height:0;min-width:0;padding:0;width:48px;height:28px;border-radius:4px;overflow:hidden;background:var(--bg)}
 .gallery-thumb img{display:block;width:100%;height:100%;object-fit:cover}
 .gallery-thumb.selected{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
-@media(max-width:720px){.dock-grid{grid-template-columns:minmax(0,1fr) minmax(137px,calc(43% + 21.07px));--dock-original-height:220px}.generation-dock .dock-actions button{font-size:11px}.generation-dock #runBtn{font-size:15px}.dock-status-line{font-size:10px}.generation-dock{padding-top:4px}}
+@media(max-width:720px){.dock-grid{grid-template-columns:minmax(0,1fr) minmax(137px,calc(43% + var(--action-offset,21.07px)));--dock-original-height:220px}.generation-dock .dock-actions button{font-size:11px}.generation-dock #runBtn{font-size:15px}.dock-status-line{font-size:10px}.generation-dock{padding-top:4px}}
 @media(max-height:480px){.dock-grid{height:126px}.dock-actions{grid-template-rows:repeat(3,24px) 40px}.dock-gallery{margin-top:2px}.gallery-list{min-height:23px}.generation-dock .gallery-thumb{height:22px;width:39px}}
 
 /* Mode strip shares the preview pane. */

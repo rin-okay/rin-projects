@@ -1294,7 +1294,7 @@ const uiSettingsKey='forge-timeline-ui-settings-v1';
 let uiSettings={confirmCheckpoint:false,confirmTab:false,pauseBeforeHires:false};try{let x=JSON.parse(localStorage.getItem(uiSettingsKey)||'{}');uiSettings.segmented=x?.segmented===true;uiSettings.promptButtonsCollapsed=x?.promptButtonsCollapsed===true;uiSettings.confirmCheckpoint=x?.confirmCheckpoint===true;uiSettings.confirmTab=x?.confirmTab===true;uiSettings.pauseBeforeHires=x?.pauseBeforeHires===true}catch{}
 function renderUiSettings(){$("#segmentedOption").checked=!!uiSettings.segmented;refreshMemory().catch(failLive);$('#confirmCheckpointOption').checked=uiSettings.confirmCheckpoint;$('#confirmTabOption').checked=uiSettings.confirmTab;$('#pauseBeforeHiresOption').checked=uiSettings.pauseBeforeHires}
 for(let [id,key] of [['confirmCheckpointOption','confirmCheckpoint'],['confirmTabOption','confirmTab'],['pauseBeforeHiresOption','pauseBeforeHires'],['segmentedOption','segmented']])$('#'+id).onchange=e=>{uiSettings[key]=e.target.checked;try{localStorage.setItem(uiSettingsKey,JSON.stringify(uiSettings))}catch{}};
-const panelDefaults={scale:100,loraMin:-1,loraMax:2,showStyles:false,promptExtras:false,enableHiresPrompt:true,hiresInParams:true,lockedGenerate:true,performance:false}
+const panelDefaults={scale:100,loraMin:-1,loraMax:2,showStyles:false,promptExtras:false,enableHiresPrompt:true,hiresInParams:true,lockedGenerate:true,ezScroll:true,performance:false}
 function panelPreferences(input){
  const result={}
  for(const [key,value] of Object.entries(panelDefaults))result[key]=typeof input?.[key]===typeof value?input[key]:value
@@ -1729,6 +1729,8 @@ function applyPanelPrefs(){
  $('#hiresMode').hidden=!prefs.enableHiresPrompt
  if(!prefs.enableHiresPrompt&&isHiresKey(currentMasterKey()))changePromptMode('hires')
  document.body.classList.toggle('hide-collapsed-run',!prefs.lockedGenerate)
+ $('#remoteScroll').hidden=!prefs.ezScroll
+ $('#dockInner').classList.toggle('no-ez-scroll',!prefs.ezScroll)
  $('#performanceLog').hidden=!prefs.performance
  const hires=$('#hiresSettings')
  if(prefs.hiresInParams) $('.config').after(hires)

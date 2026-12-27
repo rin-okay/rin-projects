@@ -708,6 +708,12 @@ function testWorkflow(text=testSample){
  const timelineMarkup=$('#timeline').innerHTML
  if(!timelineMarkup.includes('class="passhead ')||timelineMarkup.includes('data-pass-toggle')||timelineMarkup.includes(' hidden'))throw Error('Passes must be expanded')
  setPromptButtonsCollapsed(true)
+ assert(panelPreferences({}).ezScroll&&!$('#remoteScroll').hidden)
+ for(const checked of [false,true]){
+  $('#pref_ezScroll').onchange({target:{checked}})
+  assert($('#remoteScroll').hidden===!checked)
+  assert(uiSettings.panels.ezScroll===checked)
+ }
  if(!$('#promptGroups').hidden||!uiSettings.promptButtonsCollapsed)throw Error('Collapse prompt buttons')
  setPromptButtonsCollapsed(false)
  if($('#promptGroups').hidden||uiSettings.promptButtonsCollapsed)throw Error('Expand prompt buttons')

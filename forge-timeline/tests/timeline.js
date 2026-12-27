@@ -117,8 +117,18 @@ function testWorkflow(text=testSample){
  assert.equal(imageOp.route.imageKey,imgKey)
  assert(!imageOp.config.prompt.includes('tlimg2img'))
  assert(currentMetadata().includes(sourceTag))
- const viewerText=viewerMetadataText({fields:metadata(portableText).fields,prompt:metadata(portableText).pos,negative:'',strength:.4},'txt2img')
- assert(!viewerText.includes('tlimg2img'))
+ const viewerItemWithSource={fields:{...metadata(portableText).fields,'Timeline Img2img':imgKey,'Timeline Resize':'fit'},prompt:metadata(portableText).pos,negative:'',strength:.4}
+ const displayed=viewerMetadataText(viewerItemWithSource)
+ assert(displayed.includes(sourceTag),'viewer must retain the literal portable source')
+ assert.equal(metadata(displayed).fields['Timeline Img2img'],imgKey)
+ assert.equal(metadata(displayed).fields['Timeline Resize'],'fit')
+ for(const mode of ['txt2img','img2img']){
+  const viewerText=viewerMetadataText(viewerItemWithSource,mode)
+  assert(!viewerText.includes('tlimg2img'))
+  assert(!metadata(viewerText).fields['Timeline Img2img'])
+  assert(!metadata(viewerText).fields['Timeline Resize'])
+ }
+ assert.equal(metadata(viewerMetadataText(viewerItemWithSource,'img2img')).fields['Img2img denoising strength'],'0.4')
 
  importedOutput=async f=>({name:'Imported render',data:'data:image/png;base64,AA',width:500,height:300})
  option.children[0].checked=false

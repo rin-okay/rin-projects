@@ -3691,10 +3691,10 @@ if(typeof ResizeObserver!=='undefined')new ResizeObserver(()=>{if(appView==='vie
 document.addEventListener('keydown',e=>{if($('#browserDetail').hidden)return;if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();moveLightbox(e.key==='ArrowLeft'?-1:1)}});
 function viewerMetadataText(item,mode){
  let f={...item.fields},hasHires=!!(f['Hires upscale']||f['Hires steps']);
- delete f['Timeline Img2img'];delete f['Timeline Resize'];
+ if(mode==='txt2img'||mode==='img2img'){delete f['Timeline Img2img'];delete f['Timeline Resize']}
  if(mode==='txt2img'){delete f['Img2img denoising strength'];if(!hasHires)delete f['Denoising strength']}
  if(mode==='img2img'){if(hasHires)f['Img2img denoising strength']=item.strength;else f['Denoising strength']=item.strength}
- return stripImgSource(item.prompt)+'\nNegative prompt: '+item.negative+'\n'+Object.entries(f).map(([k,v])=>k+': '+(/[,"\n\\]/.test(String(v))?JSON.stringify(String(v)):v)).join(', ');
+ return (mode==='txt2img'||mode==='img2img'?stripImgSource(item.prompt):item.prompt)+'\nNegative prompt: '+item.negative+'\n'+Object.entries(f).map(([k,v])=>k+': '+(/[,"\n\\]/.test(String(v))?JSON.stringify(String(v)):v)).join(', ');
 }
 function syncViewerLocks(){
  for(let id of ['viewerToTxt','viewerToImg','viewerRemoveGallery'])$('#'+id).disabled=running||liveLock||decodingNow;

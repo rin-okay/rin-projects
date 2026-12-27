@@ -13,6 +13,7 @@ ROOT=Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:sys.path.insert(0,str(ROOT))
 from multi_hires_core import compile_recipe, portable_prompt, tags, img_source, mask
 import multi_hires_sampler as sampler
+from multi_hires_native import native_options, control_fields
 
 _LOCAL=threading.local()
 MARKER='_rin_multi_hiresfix'
@@ -123,6 +124,7 @@ def run_tagged(p):
     native_first=None if data is not None or any(si==1 and kind=='fix' for si,kind,_,_ in tags(prompt)) else first_hires(p)
     passes=compile_recipe(base,prompt,negative,hrprompt,hrnegative,native_first,base_strength=strength,base_img=data is not None)
     hires=[st for st,_ in passes[1:]]
+    controls,panels=native_options(p,len(passes),Script)
     if data is None and not hires and not tagged(p):raise ValueError('Add a portable Timeline tag or select an img2img source')
     base_total=passes[0][1][0]['route']['total']
     previous=None;completed=None
@@ -133,6 +135,9 @@ def run_tagged(p):
             if shared.state.interrupted or shared.state.skipped:raise RuntimeError('Multi-Hiresfix interrupted')
             first=group[0];c=sampler.config(first['config'])
             raw=dict(first['route'],recipe=recipe_info(base,prompt,negative,hrprompt,hrnegative,hires,si,base_total,strength if data is not None else None))
+            raw['recipe']['fields'].update(control_fields(controls[:si+1]))
+            if controls[si]:raw['control']=controls[si]
+            if panels:raw['panels']=dict(scripts=panels,img2img=is_img2img(p))
             if si==0 and parent is None and data is not None:
                 raw.update(image=base64.b64encode(data).decode('ascii'),resize=resize,upscaler='Latent' if mode=='latent' else '')
             route=sampler.route_options({'route':raw},c,parent)

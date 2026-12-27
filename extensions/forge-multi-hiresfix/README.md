@@ -52,6 +52,29 @@ extensions for recipes using their tags. Other extensions that wrap Forge's
 processing or modify sample conditioning may be incompatible. Untagged jobs
 and basic native reset/luminance recipes retain their existing processing path.
 
+### Native extensions with portable tags
+
+Ordinary untagged Forge requests still use the native processing path. For
+intercepted recipes, standard single-image ControlNet units are adapted to
+Timeline's existing ControlNet sampler, including native percentage guidance,
+first-pass/hires scope, and ControlNet Seed Tools settings. One enabled unit
+per pass is supported. Attach the reference image in native ControlNet.
+Multiple units on the same pass, masked/advanced ControlNet input modes,
+and incompatible selectable scripts are rejected before sampling. Supported
+scalar extension panels are carried over through the Timeline panel adapter;
+other active, non-default script arguments are rejected rather than dropped.
+Extensions that operate through global settings or hooks without script
+arguments still require individual compatibility testing.
+
+The native ControlNet fields use native percentage timing. If a caller
+supplies the full Timeline ControlNet supplement as extra generation
+parameters, the saved reference and exact scheduler gate are retained.
+Forge's regular PNG Info UI may discard that custom supplement: native
+percentage timing is not a promise of exact replay of a Timeline step-gated
+ControlNet image. Reattach the original reference and use Timeline for an
+exact-gated replay if that supplement is unavailable.
+
+
 ### Img2img metadata
 
 A new Timeline result includes a `tlimg2img` tag recording source hashes,

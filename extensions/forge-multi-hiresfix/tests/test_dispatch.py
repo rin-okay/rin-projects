@@ -63,6 +63,100 @@ class NativeDispatch(TestCase):
                 self.assertEqual(calls[0][3]['parts'][0][0]['reseed'],0)
                 calls.clear()
                 from PIL import Image
+                import numpy as np
+                from tempfile import TemporaryDirectory
+                from pathlib import Path
+                class ControlNetUnit:
+                    def __init__(self,**kw):
+                        self.__dict__.update(dict(enabled=False,image=None,image_fg=None,
+                            model='test',module='shuffle',weight=.7,guidance_start=.25,
+                            guidance_end=.75,hr_option='Both',input_mode='simple'))
+                        self.__dict__.update(kw)
+                Control=type('ControlNetForForgeOfficial',(),{})
+                control=Control();control.args_from=1;control.args_to=7;control._seedtools_patched=True
+                unit=ControlNetUnit(enabled=True,image=np.zeros((64,64,3),dtype=np.uint8))
+                disabled=ControlNetUnit()
+                seed.scripts=NS(alwayson_scripts=[control],selectable_scripts=[])
+                seed.script_args=[0,unit,disabled,True,42,False,-1]
+                seed.prompt='forest <seed:0:2> <reset:3:1:seed=123:steps=2>'
+                catalog=dict(models=['test'],modules=['shuffle'],modes=['Balanced'],
+                             resize=['Crop and Resize'],types=['All'],seeds=True)
+                with TemporaryDirectory() as folder, patch.dict(sys.modules,{'lib_controlnet.external_code':NS(ControlNetUnit=ControlNetUnit)}), patch.object(script.sampler,'CONTROL_DIR',Path(folder)), patch.object(script.sampler,'control_catalog',return_value=catalog):
+                    out=processing.process_images(seed)
+                    route=calls[0][3]
+                    self.assertEqual(route['control']['seed'],42)
+                    self.assertTrue(route['control']['vary_seed'])
+                    self.assertEqual(route['control']['guidance_start'],.25)
+                    self.assertEqual(route['control']['guidance_end'],.75)
+                    self.assertFalse(route['control']['exact'])
+                    self.assertTrue((Path(folder)/(route['control']['key']+'.png')).is_file())
+                    self.assertIn('ControlNet 0:',out.info)
+                    self.assertIn('Timeline ControlNet:',out.info)
+                    self.assertIn('CN Seed Tools 0 Base: 42',out.info)
+                    self.assertTrue(any(r['reset'] for r,_ in route['parts']))
+                    native_unit,vary,preseed=script.sampler.control_args(route['control'])
+                    self.assertEqual((vary,preseed),(True,42))
+                    self.assertEqual(native_unit.image.shape,(64,64,3))
+                    # An API replay retaining the saved supplement gets the
+                    # exact scheduler gate, with no need for the UI upload.
+                    from multi_hires_native import control_fields
+                    exact=dict(route['control'],exact=True)
+                    seed.extra_generation_params=control_fields([exact])
+                    seed.script_args=[0,ControlNetUnit(enabled=True),disabled,True,42,False,-1]
+                    calls.clear()
+                    processing.process_images(seed)
+                    self.assertEqual(calls[0][3]['control'],exact)
+                    del seed.extra_generation_params
+                    calls.clear()
+                    seed.script_args=[0,unit,ControlNetUnit(enabled=True,image=unit.image),True,42,False,-1]
+                    with self.assertRaisesRegex(ValueError,'one ControlNet unit per pass'):
+                        processing.process_images(seed)
+                    self.assertFalse(calls)
+                    seed.script_args=[0,ControlNetUnit(enabled=True),disabled,True,42,False,-1]
+                    with self.assertRaisesRegex(ValueError,'original ControlNet reference'):
+                        processing.process_images(seed)
+                    self.assertFalse(calls)
+                    seed.script_args=[0,unit,disabled,True,42,False,-1]
+                    seed.prompt='forest <seed:0:2> <hr1fix:1:0.25:2:5>'
+                    unit.hr_option='High res only'
+                    processing.process_images(seed)
+                    self.assertIsNone(calls[0][3]['control'])
+                    self.assertEqual(calls[-1][3]['control']['seed'],42)
+                    calls.clear()
+                # Unknown active script arguments must not vanish into a new
+                # processing object; an untagged job retains its original path.
+                other=NS(name='unsupported',args_from=1,args_to=2,controls=[])
+                seed.scripts=NS(alwayson_scripts=[other],selectable_scripts=[])
+                seed.script_args=[0,True]
+                with self.assertRaisesRegex(ValueError,'Unsupported active Forge extension'):
+                    processing.process_images(seed)
+                self.assertFalse(calls)
+                seed.prompt='ordinary'
+                self.assertEqual(processing.process_images(seed),'native')
+                seed.prompt='forest <seed:0:2>'
+                seed.script_args=[1,False]
+                with self.assertRaisesRegex(ValueError,'another selectable Forge script'):
+                    processing.process_images(seed)
+                self.assertFalse(calls)
+                seed.script_args=[0,False]
+                processing.process_images(seed)
+                calls.clear()
+                checkbox=type('Checkbox',(),dict(label='Enable Example',value=False))()
+                slider=type('Slider',(),dict(label='Strength',value=.4,minimum=0,maximum=1))()
+                simple=NS(name='example',title=lambda:'Example',args_from=1,args_to=3,controls=[checkbox,slider])
+                seed.scripts=NS(alwayson_scripts=[simple],selectable_scripts=[])
+                seed.script_args=[0,True,.65]
+                processing.process_images(seed)
+                self.assertEqual(calls[0][3]['panels']['scripts'],{'example':[True,.65]})
+                calls.clear()
+                simple.process_before_every_sampling=lambda *args:None
+                with self.assertRaisesRegex(ValueError,'Unsupported sampling hook'):
+                    processing.process_images(seed)
+                self.assertFalse(calls)
+                seed.script_args=[0,False,.65]
+                processing.process_images(seed)
+                self.assertIsNone(calls[0][3]['panels'])
+                calls.clear()
                 original=Image.new('RGB',(64,64),'red')
                 buf=io.BytesIO();original.save(buf,'PNG');raw=buf.getvalue()
                 pixel=script.sampler.input_pixel_key(raw)

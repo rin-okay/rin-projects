@@ -157,6 +157,7 @@ class App:
         self.lock = threading.RLock()
         self.restart_helper = restart_helper if not demo and sys.platform == 'win32' else None
         self.restart_pending_until = 0
+        self.reset_state = dict(running=False, message='', error='')
         self.station = 'DEMO — process launch disabled' if demo else winjob.isolation()
 
     def service_action(self, name, action):
@@ -178,7 +179,78 @@ class App:
                 companion.update_status = 'Restart Timeline manually · '+str(exc)
         return result
 
+    def request_reset_all(self):
+        """Snapshot managed processes and run the whole reset on the PC."""
+        with self.lock:
+            if self.demo:
+                raise ValueError('Demo mode cannot launch processes')
+            if self.reset_state['running'] or time.monotonic() < self.restart_pending_until:
+                raise FileExistsError('A reset or controller restart is already pending.')
+            # Other registered services follow Forge, Mobile and Timeline.
+            order = [name for name in ('forge','mobile','timeline') if name in self.services]
+            order += [name for name in self.services if name not in order]
+            selected = [name for name in order if self.services[name].health()['running']]
+            if not selected:
+                self.reset_state = dict(running=False, message='No managed services running.', error='')
+                return self.reset_state.copy()
+            self.reset_state = dict(running=True, message='Preparing reset…', error='')
+            threading.Thread(target=self.reset_all, args=(selected,), daemon=True).start()
+            return self.reset_state.copy()
+
+    def reset_progress(self, **changes):
+        with self.lock:
+            self.reset_state.update(changes)
+
+    def wait_ready(self, service, timeout):
+        """Do not start the next companion until this managed listener is up."""
+        deadline = time.monotonic()+timeout
+        while True:
+            health = service.health()
+            if not health['running']:
+                raise RuntimeError('Process exited before its port became ready')
+            if health['listening']:
+                return
+            if time.monotonic() >= deadline:
+                raise RuntimeError('Timed out waiting for its port to become ready')
+            time.sleep(.5)
+
+    def reset_all(self, selected):
+        errors = []
+        started = []
+        current = ''
+        try:
+            # Stop dependents before Forge so its extension updater never
+            # replaces Timeline files while the companion is still running.
+            for name in reversed(selected):
+                current = name
+                self.reset_progress(message='Stopping '+name+'…')
+                state = self.services[name].action('stop')
+                if state['running'] or state['listening']:
+                    raise RuntimeError('Service did not stop; unmanaged listeners are not terminated')
+            for name in selected:
+                current = name
+                self.reset_progress(message='Starting '+name+'…')
+                try:
+                    service = self.services[name]
+                    # Use the direct action rather than service_action, since
+                    # the reset already owns the companion restart sequence.
+                    service.action('start')
+                    self.reset_progress(message='Waiting for '+name+'…')
+                    self.wait_ready(service, 180 if name=='forge' else 90)
+                    started.append(name)
+                except (OSError, ValueError, RuntimeError) as exc:
+                    errors.append(name+': '+str(exc))
+                    if name == 'forge':
+                        errors.append('Remaining companions were left stopped because Forge is not ready.')
+                        break
+            message = ('Reset complete · '+', '.join(started)) if not errors else 'Reset incomplete · check service logs'
+            self.reset_progress(running=False, message=message, error='; '.join(errors))
+        except Exception as exc:
+            self.reset_progress(running=False, message='Reset stopped · check service status', error=current+': '+str(exc))
+
     def request_restart(self):
+        if self.reset_state['running']:
+            raise FileExistsError('Reset All is already running.')
         if not self.restart_helper:
             raise ValueError('Restart helper unavailable. Run Install-Background.ps1 on the PC.')
         if time.monotonic() < self.restart_pending_until:
@@ -267,6 +339,8 @@ class Handler(BaseHTTPRequestHandler):
                 if post and not hmac.compare_digest(self.headers.get('X-CSRF-Token',''), self.app.csrf):
                     return self.reply(403, {'error':'Invalid CSRF token'})
                 b = self.body() if post else q
+                if post and self.app.reset_state['running']:
+                    raise FileExistsError('Reset All is running. Wait for the cycle to finish.')
                 if post:
                     self.app.audit(self.client_address[0], dict(endpoint=path, root=b.get('root'), path=b.get('path'), action=b.get('action')))
                 store = self.app.store
@@ -274,7 +348,7 @@ class Handler(BaseHTTPRequestHandler):
                     result = dict(csrf=self.app.csrf, station=self.app.station, demo=self.app.demo,
                         services=[s.health() for s in self.app.services.values()], roots=list(store.roots),
                         can_restart_controller=bool(self.app.restart_helper), controller_update=self_update.status,
-                        restarting=time.monotonic() < self.app.restart_pending_until)
+                        restarting=time.monotonic() < self.app.restart_pending_until, reset_all=self.app.reset_state.copy())
                 elif path == '/api/config' and not post:
                     result = {k:v for k,v in self.app.config.items() if k != 'auth'}
                 elif path == '/api/controller/restart' and post:
@@ -282,6 +356,10 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError('Controller restart accepts an empty request body only.')
                     self.app.request_restart()
                     return self.reply(202, {'restarting': True})
+                elif path == '/api/services/reset-all' and post:
+                    if b != {}:
+                        raise ValueError('Reset All accepts an empty request body only.')
+                    return self.reply(202,self.app.request_reset_all())
                 elif path == '/api/service' and post:
                     if self.app.demo:
                         raise ValueError('Demo mode cannot launch processes')

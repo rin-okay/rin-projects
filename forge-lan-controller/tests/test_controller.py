@@ -82,6 +82,95 @@ class ServiceRestartTests(unittest.TestCase):
         timeline.action.assert_not_called()
 
 
+
+class ResetAllTests(unittest.TestCase):
+    def make_app(self, states):
+        app=App.__new__(App)
+        app.demo=False
+        app.lock=threading.RLock()
+        app.restart_pending_until=0
+        app.reset_state=dict(running=False,message='',error='')
+        calls=[]
+        app.services={}
+        for name,(running,listening) in states.items():
+            svc=Mock()
+            state={'running':running,'listening':listening}
+            def health(state=state):
+                return state.copy()
+            def action(action, name=name, state=state):
+                calls.append((name,action))
+                state.update(running=action=='start',listening=action=='start')
+                return state.copy()
+            svc.health.side_effect=health
+            svc.action.side_effect=action
+            app.services[name]=svc
+        return app,calls
+
+    def wait_done(self, app):
+        import time
+        deadline=time.monotonic()+2
+        while time.monotonic()<deadline:
+            with app.lock:
+                if not app.reset_state['running']:
+                    return app.reset_state.copy()
+            time.sleep(.005)
+        self.fail('Reset worker did not finish')
+
+    def test_reset_all_order_snapshot_and_readiness(self):
+        app,calls=self.make_app({'timeline':(True,True),'mobile':(True,True),
+                                 'forge':(True,True),'extra':(False,False),
+                                 'external':(False,True)})
+        original=app.wait_ready
+        def ready(svc, timeout):
+            name=next(n for n,s in app.services.items() if s is svc)
+            calls.append((name,'ready'))
+            original(svc,timeout)
+        app.wait_ready=ready
+        app.request_reset_all()
+        result=self.wait_done(app)
+        self.assertEqual(calls,[('timeline','stop'),('mobile','stop'),('forge','stop'),
+                                ('forge','start'),('forge','ready'),('mobile','start'),
+                                ('mobile','ready'),('timeline','start'),('timeline','ready')])
+        self.assertFalse(result['error'])
+        app.services['external'].action.assert_not_called()
+        app.services['extra'].action.assert_not_called()
+
+    def test_reset_leaves_stopped_forge_and_other_companions_stopped(self):
+        app,calls=self.make_app({'forge':(False,False),'mobile':(True,True),'timeline':(False,False)})
+        app.request_reset_all()
+        self.wait_done(app)
+        self.assertEqual(calls,[('mobile','stop'),('mobile','start')])
+
+    def test_reset_does_not_start_companions_after_forge_failure(self):
+        app,calls=self.make_app({'forge':(True,True),'mobile':(True,True),'timeline':(True,True)})
+        app.wait_ready=Mock(side_effect=RuntimeError('timeout'))
+        app.request_reset_all()
+        result=self.wait_done(app)
+        self.assertEqual(calls,[('timeline','stop'),('mobile','stop'),('forge','stop'),('forge','start')])
+        self.assertIn('Remaining companions',result['error'])
+
+    def test_reset_continue_when_one_companion_fails(self):
+        app,calls=self.make_app({'forge':(True,True),'mobile':(True,True),'timeline':(True,True)})
+        original=app.wait_ready
+        def ready(svc,timeout):
+            if svc is app.services['mobile']:
+                raise RuntimeError('timeout')
+            original(svc,timeout)
+        app.wait_ready=ready
+        app.request_reset_all()
+        result=self.wait_done(app)
+        self.assertIn(('timeline','start'),calls)
+        self.assertIn('mobile: timeout',result['error'])
+
+    def test_no_managed_processes_and_duplicate_request(self):
+        app,calls=self.make_app({'forge':(False,True),'mobile':(False,False),'timeline':(False,False)})
+        self.assertFalse(app.request_reset_all()['running'])
+        self.assertEqual(calls,[])
+        app.reset_state['running']=True
+        with self.assertRaises(FileExistsError):app.request_reset_all()
+        with self.assertRaises(FileExistsError):app.request_restart()
+
+
 class HTTPTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -124,6 +213,14 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.request(path, {}, self.client_headers())[0], 400)
         _, data, _ = self.request('/api/status')
         self.assertFalse(json.loads(data)['can_restart_controller'])
+
+    def test_reset_all_rejects_demo_and_bad_token(self):
+        path='/api/services/reset-all'
+        self.assertEqual(self.request(path,{})[0],403)
+        self.assertEqual(self.request(path,{},self.client_headers())[0],400)
+        self.assertEqual(self.request(path,{'services':['forge']},self.client_headers())[0],400)
+        _,data,_=self.request('/api/status')
+        self.assertFalse(json.loads(data)['reset_all']['running'])
 
     def test_restart_starts_only_registered_helper(self):
         path = '/api/controller/restart'

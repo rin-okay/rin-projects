@@ -87,6 +87,19 @@ Forge/mobile are third-party software. The default Forge skip flags avoid enviro
 
 Restart Controller asks for confirmation, then uses the separate on-demand S4U task registered by `Install-Background.ps1`. The page waits for a new controller session and reconnects automatically. Any Forge or Mobile process launched by the controller stops. Services with `autostart` enabled start again. For changes to just one service, its own Restart button keeps the controller available.
 
+### Reset All
+
+Reset All snapshots only controller-managed services that are currently running,
+stops them in reverse dependency order, then starts Forge Neo, Mobile and
+Timeline in that order (followed by other configured services). Each starts
+only after the preceding service is listening on its configured port.
+Stopped services stay stopped; unmanaged listeners are never killed. The
+controller remains available and reports progress while the PC performs the
+cycle, even if the phone disconnects. This runs the normal Forge update check
+and does not restart the controller itself. Active generation and in-memory
+checkpoints are lost when Forge restarts. A failure or readiness timeout is
+reported; if Forge fails, the remaining companions stay stopped.
+
 ### Automatic controller updates
 
 Every normal Windows controller startup (including Restart Controller and

@@ -238,7 +238,8 @@ function migrateGalleryCheckpoints(){
  }
  if(changed){gallery.sort((a,b)=>b.created-a.created);storeGallery();persistSaves();renderGallery()}
 }
-let dockMode='shortcuts';try{let savedMode=localStorage.getItem('forge-dock-mode');if(['shortcuts','tabs'].includes(savedMode))dockMode=savedMode}catch{};let dockMenuAnchor=null;
+let seedOrder=[],seedFocus={}
+let dockMenuAnchor=null;
 let archive=[], workspaceKey=uid()+uid()
 function archiveCurrent(){
  const old=tabCheckpoints()
@@ -288,8 +289,8 @@ function migrateCheckpointOwners(activeId){
   let clone=copyState(original);clone.id=uid();clone.ownerTabId=tab.id;clone.state.branchID=tab.id;clone.state.branchName=tab.name;checkpoints.push(clone);tab.checkpointId=clone.id;
  }
 }
-function loadSaves(){try{let x=JSON.parse(localStorage.getItem(CP_STORAGE)||'{}');workspaceKey=x.workspaceKey||workspaceKey;archive=Array.isArray(x.archive)?x.archive.slice(0,10):[];checkpoints=Array.isArray(x.checkpoints)?x.checkpoints:[];branches=Array.isArray(x.branches)?x.branches:[];workspaceTabs=Array.isArray(x.tabs)?x.tabs.filter(t=>t.id&&t.state?.config&&t.state?.stages?.length):[];migrateCheckpointOwners(x.activeTab);return x.activeTab}catch{return null}}
-function persistSaves(){try{if(workspaceReady)syncActiveTab();localStorage.setItem(CP_STORAGE,JSON.stringify({archive,workspaceKey,checkpoints,branches,tabs:workspaceTabs,activeTab:branchID}));$('#cpNotice').textContent='Tabs are saved here. Checkpoints expire when Forge restarts.'}catch(e){$('#cpNotice').textContent='Local storage unavailable or full. Saves are available until you close this page.'}}
+function loadSaves(){try{let x=JSON.parse(localStorage.getItem(CP_STORAGE)||'{}');workspaceKey=x.workspaceKey||workspaceKey;seedOrder=Array.isArray(x.seedOrder)?x.seedOrder.map(seedKey).filter(k=>k!==null):[];seedFocus=x.seedFocus||{};archive=Array.isArray(x.archive)?x.archive.slice(0,10):[];checkpoints=Array.isArray(x.checkpoints)?x.checkpoints:[];branches=Array.isArray(x.branches)?x.branches:[];workspaceTabs=Array.isArray(x.tabs)?x.tabs.filter(t=>t.id&&t.state?.config&&t.state?.stages?.length):[];migrateCheckpointOwners(x.activeTab);return x.activeTab}catch{return null}}
+function persistSaves(){try{if(workspaceReady)syncActiveTab();localStorage.setItem(CP_STORAGE,JSON.stringify({archive,workspaceKey,seedOrder,seedFocus,checkpoints,branches,tabs:workspaceTabs,activeTab:branchID}));$('#cpNotice').textContent='Tabs are saved here. Checkpoints expire when Forge restarts.'}catch(e){$('#cpNotice').textContent='Local storage unavailable or full. Saves are available until you close this page.'}}
 function cursorAnchor(e){return e?{type:e.type,stage:e.stage,local:e.local,key:previewEventKey(e)}:null}
 function restoreCursor(snap){
  const a=snap.cursorAnchor
@@ -310,7 +311,7 @@ function saveCheckpoint(name,nodeId=null){
  if(tab)tab.checkpointId=cp.id
  galleryFromCheckpoint(cp,{select:true});persistSaves();renderSaves();renderGallery();return cp
 }
-function syncActiveTab(){if(!workspaceReady||!config||!stages?.length)return;let at=workspaceTabs.findIndex(t=>t.id===branchID);let item={id:branchID,name:branchName,state:takeSnapshot(),checkpointId:workspaceTabs[at]?.checkpointId||null};if(at<0)workspaceTabs.push(item);else workspaceTabs[at]=item}
+function syncActiveTab(){if(!workspaceReady||!config||!stages?.length)return;const key=seedKey(config.seed);if(key!==null&&seedOrder.includes(key))seedFocus[key]=branchID;let at=workspaceTabs.findIndex(t=>t.id===branchID);let item={id:branchID,name:branchName,state:takeSnapshot(),checkpointId:workspaceTabs[at]?.checkpointId||null};if(at<0)workspaceTabs.push(item);else workspaceTabs[at]=item}
 function scheduleWorkspaceSave(){if(!workspaceReady)return;if(saveTimer!==null)return;saveTimer=setTimeout(()=>{saveTimer=null;persistSaves()},750)}
 function freezeCurrent(){pauseRequested=false;if(running){clearInterval(timer);running=false;paused=cursor<plan.length;if(paused)ensureCurrentPreview()}syncActiveTab()}
 function loadTabState(tab,{skipPause=false}={}){if(liveLock)return;clearInterval(timer);pauseRequested=false;let next=copyState(tab.state);({config,stages,packages,raw,imported,cursor,activeStep,activeStage,overrides,liveCfg,latentKey,lastNoiseSeed}=next);previewSpec=next.previewSpec||null;doneEvents=new Set(next.doneEvents||[]);branchID=tab.id;branchName=tab.name;running=false;paused=!!next.paused;ensureMasters();if(!activeStep&&!cursor&&!config._live&&!config._pending){
@@ -323,7 +324,7 @@ function loadTabState(tab,{skipPause=false}={}){if(liveLock)return;clearInterval
  }syncTagNodes();compile();cursor=restoreCursor(next);if(cursor>=plan.length)paused=false;
  if(skipPause){paused=cursor<plan.length;while(plan[cursor]?.type==='pause'&&plan[cursor].global===activeStep&&plan[cursor].stage===activeStage){doneEvents.add(plan[cursor].node.id);cursor++}}
  draw();if(previewSpec)repaint(previewSpec.render,previewSpec);else repaint();syncActiveTab();persistSaves();renderWorkspaceTabs();renderSaves();if([...backgroundRuns.values()].some(j=>j.branchID===tab.id)){attachBranchRun(tab.id);scheduleRemotePoll()}}
-function chooseTab(id){if(id===branchID)return;let tab=workspaceTabs.find(t=>t.id===id);if(!tab||!leaveEditor())return;gallerySelected=gallery.find(g=>g.checkpointId===tab.checkpointId||g.branchTab===id&&g.spec.record===tab.state.previewSpec?.record)?.id??null;loadTabState(tab);attachBranchRun(id);scheduleRemotePoll()}
+function chooseTab(id){if(id===branchID)return;let tab=workspaceTabs.find(t=>t.id===id);if(!tab||!leaveEditor())return;galleryRestoreRevision++;gallerySelected=gallery.find(g=>itemSeed(g)===tabSeed(tab)&&((tab.checkpointId&&g.checkpointId===tab.checkpointId)||g.branchTab===id&&g.spec.record===tab.state.previewSpec?.record))?.id??null;loadTabState(tab);attachBranchRun(id);if(remoteId||backgroundRuns.size)scheduleRemotePoll()}
 function nextTabName(base){let n=2,name=base+' '+n;while(workspaceTabs.some(t=>t.name===name)){n++;name=base+' '+n}return name}
 function duplicateTabById(sourceId){const job=runForBranch(sourceId);if(job){if(job.anchor)return duplicateGalleryImage(job.anchor);return failLive(Error('Wait for a checkpoint or render before duplicating this run.'))}if(!leaveEditor())return;let idx=workspaceTabs.findIndex(t=>t.id===sourceId);if(idx<0)return;
  let source=workspaceTabs[idx],state=copyState(source.state),id=uid(),name=nextTabName(source.name.replace(/ · copy \d+$/,'')+' · copy');
@@ -337,23 +338,102 @@ function requestTabClosure(id){
  dialog('<div class="sectionhead"><h2>Close tab?</h2><button id="cancel" class="ghost">Cancel</button></div><p>'+esc(t.name)+'</p><p class="muted">The generation state will be archived and can be restored later.</p><div class="actions"><button id="confirmTabClose" type="button" class="danger">Close tab</button></div>',{confirmation:true});
  $('#confirmTabClose').onclick=()=>{$('#dialog').close();closeWorkspaceTab(id)};
 }
-function tabDisplayState(t){let active=t.id===branchID,job=runForBranch(t.id);return active?{activeStep,total,sigma:stateAt().to,paused,running,queued:remoteStatus==='queued',finished:cursor>=plan.length}:{...t.state,running:!!job,queued:job?.status==='queued'}}
-function tabStatus(q){return q.queued?'Queued':q.running?'Running':q.finished||q.activeStep>=q.total&&!q.paused?'Complete':q.paused||q.activeStep>0?'Paused':'Ready'}
-function badgeValues(q){return q.activeStep+' · '+Number(q.sigma).toFixed(2)}
-function tabBadgeTitle(t,q){return t.name+' · '+tabStatus(q)+' · step '+q.activeStep+'/'+q.total+' · σ '+Number(q.sigma).toFixed(2)}
+// The five visible collections group independent editor branches by their base
+// seed. Scheduled reseeds and per-pass noise never affect this key.
+function seedKey(value){
+ const raw=String(value??'').trim()
+ return /^\d+$/.test(raw)&&Number(raw)<2**32?String(Number(raw)):null
+}
+function itemSeed(g){return seedKey(g.state?.config?.seed??g.spec?.seed)}
+function tabSeed(t){return seedKey(t.state?.config?.seed)}
+function seedGallery(seed=seedKey(config.seed)){
+ return gallery.filter(g=>itemSeed(g)===seed||itemSeed(g)===null&&!g.state)
+}
+function seedJobs(seed){
+ return workspaceTabs.filter(t=>tabSeed(t)===seed).map(t=>runForBranch(t.id)).filter(Boolean)
+}
+function dropSeed(seed){
+ seedOrder=seedOrder.filter(k=>k!==seed)
+ gallery=gallery.filter(g=>itemSeed(g)!==seed)
+ const belongs=x=>seedKey(x.state?.config?.seed)===seed
+ workspaceTabs=workspaceTabs.filter(t=>t.id===branchID||!belongs(t))
+ checkpoints=checkpoints.filter(c=>!belongs(c))
+ branches=branches.filter(c=>!belongs(c))
+ archive=archive.filter(c=>!belongs(c))
+ delete seedFocus[seed]
+ if(!gallery.some(g=>g.id===gallerySelected))gallerySelected=null
+ storeGallery()
+}
+function registerSeed(seed){
+ if(seed===null||seedOrder.includes(seed))return
+ if(seedOrder.length>=5){
+  const oldest=seedOrder.find(k=>!seedJobs(k).length)
+  if(oldest===undefined)throw Error('All five seed tabs are busy. Wait for one to finish before starting another seed.')
+  dropSeed(oldest)
+ }
+ seedOrder.push(seed)
+}
+function migrateSeedTabs(){
+ const seeds=[...seedOrder,...gallery.slice().reverse().map(itemSeed),...workspaceTabs.filter(t=>t.state.config._live).map(tabSeed)]
+ seedOrder=[...new Set(seeds.filter(k=>k!==null))]
+ while(seedOrder.length>5){
+  const old=seedOrder.find(k=>k!==seedKey(config.seed)&&!seedJobs(k).length)
+  if(old===undefined)break
+  dropSeed(old)
+ }
+}
+function chooseSeed(seed){
+ const items=seedGallery(seed)
+ const members=workspaceTabs.filter(t=>tabSeed(t)===seed)
+ const jobs=seedJobs(seed)
+ const job=jobs.find(j=>j.status==='running')||jobs[0]
+ // A second tap can reach a busy sibling even before it has its first image.
+ const cycle=seedKey(config.seed)===seed&&jobs.length?jobs[(jobs.findIndex(j=>j.branchID===branchID)+1)%jobs.length]:null
+ const target=members.find(t=>t.id===cycle?.branchID)||members.find(t=>t.id===seedFocus[seed])||members.find(t=>t.id===job?.branchID)||members.at(-1)
+ if(target){
+  if(target.id!==branchID)chooseTab(target.id)
+  if(target.id!==branchID)return
+  const viewed=items.find(g=>g.id===gallerySelected&&g.spec.record===previewSpec?.record)||items.find(g=>g.spec.record===previewSpec?.record&&!!g.spec.decoded===!!previewSpec?.decoded)
+  if(viewed?.unread){viewed.unread=false;storeGallery()}
+  renderGallery();return
+ }
+ const item=items.find(g=>galleryRestorable(g))
+ if(!item){if(items.length){lightboxGallery=items.slice().reverse();openLightbox('gallery',items.length-1)}return}
+ if(!leaveEditor())return
+ const state=copyState(item.state),id=uid()
+ state.branchID=id;state.branchName='Seed '+seed;state.previewSpec=copyState(item.spec)
+ const tab={id,name:state.branchName,state}
+ workspaceTabs.push(tab);gallerySelected=item.id;item.unread=false;storeGallery()
+ loadTabState(tab,{skipPause:true});if(backgroundRuns.size)scheduleRemotePoll()
+}
+function seedTabMarkup(seed){
+ const items=seedGallery(seed),jobs=seedJobs(seed),selected=seed===seedKey(config.seed)
+ const generating=jobs.some(j=>j.status==='running'),queued=jobs.some(j=>j.status==='queued')
+ const unread=items.some(g=>g.unread)
+ // Manual copies of older checkpoints must never change the cover image.
+ const last=workspaceTabs.filter(t=>tabSeed(t)===seed).map(t=>t.state.previewSpec).filter(p=>p?.record).at(-1)
+ const cover=items.find(g=>g.spec.render&&!g.checkpointId)||items.find(g=>g.src)||(last?{src:imagePath(last.record,!!last.decoded,last.format)}:null)
+ const title='Seed '+seed+' · '+items.length+' images'+(generating?' · Generating':'')+(queued?' · Queued':'')+(unread?' · Unread':'')
+ return '<div class="workspace-tab seed-tab'+(selected?' active':'')+(unread?' unread':'')+'"><button type="button" class="tab-select" role="tab" aria-selected="'+selected+'" data-seed-tab="'+seed+'" title="'+esc(title)+'" aria-label="'+esc(title)+'">'+
+ (cover?'<img src="'+esc(cover.src)+'" alt="" draggable="false">':'<span class="seed-wait">'+seed.slice(-4)+'</span>')+
+ (generating?'<span class="gallery-job-mark" aria-hidden="true">↻</span>':'')+
+ (queued?'<span class="gallery-job-mark queued" aria-hidden="true">◷</span>':'')+'</button></div>'
+}
+let seedMarkup='',shownSeed=null
 function renderWorkspaceTabs(){
- let strip=$('#tabStrip');if(!strip||!workspaceReady)return;
- strip.innerHTML=workspaceTabs.map(t=>{let active=t.id===branchID,q=tabDisplayState(t),title=tabBadgeTitle(t,q);
- return '<div class="workspace-tab '+(active?'active':'')+'"><button class="tab-select dock-hold-badge" type="button" role="tab" aria-selected="'+active+'" aria-haspopup="menu" aria-expanded="false" data-tab="'+esc(t.id)+'" title="'+esc(title)+'" aria-label="'+esc(title)+'"><span class="dock-badge-name">'+esc(t.name)+'</span><span class="dock-badge-values">'+badgeValues(q)+'</span></button></div>'
- }).join('');
- strip.querySelectorAll('[data-tab]').forEach(b=>bindDockHold(b,()=>chooseTab(b.dataset.tab),()=>openDockMenu(b,'workspace-tab'),'horizontal'));
- const selected=strip.querySelector('.active');if(selected&&strip.clientWidth){let r=selected.getBoundingClientRect(),v=strip.getBoundingClientRect();if(r.left<v.left)strip.scrollLeft-=v.left-r.left;else if(r.right>v.right)strip.scrollLeft+=r.right-v.right}
+ const strip=$('#tabStrip');if(!strip||!workspaceReady||detachedReplay)return
+ const html=seedOrder.map(seedTabMarkup).join(''),key=seedKey(config.seed)
+ if(html!==seedMarkup){
+  seedMarkup=html;strip.innerHTML=html
+  strip.querySelectorAll('[data-seed-tab]').forEach(b=>b.onclick=()=>chooseSeed(b.dataset.seedTab))
+ }
+ if(shownSeed!==key&&strip.clientWidth){
+  shownSeed=key
+  const selected=strip.querySelector('.active')
+  if(selected){const r=selected.getBoundingClientRect(),v=strip.getBoundingClientRect();if(r.left<v.left)strip.scrollLeft-=v.left-r.left;else if(r.right>v.right)strip.scrollLeft+=r.right-v.right}
+ }
 }
-function updateActiveTabLabel(){
- let el=$('#tabStrip')?.querySelector('.workspace-tab.active .tab-select');if(!el)return;
- let t={id:branchID,name:branchName},q=tabDisplayState(t),title=tabBadgeTitle(t,q);
- el.querySelector('.dock-badge-values').textContent=badgeValues(q);el.title=title;el.setAttribute('aria-label',title)
-}
+function updateActiveTabLabel(){renderWorkspaceTabs()}
 function renameWorkspaceTab(id=branchID){
  if(typeof id!=='string')id=branchID;
  let t=workspaceTabs.find(x=>x.id===id);if(!t)return;
@@ -554,7 +634,7 @@ function metadata(s){let match=s.match(/(?:^|\n)Steps:\s*/i);if(!match)throw Err
 const number=(v,d)=>Number.isFinite(Number(v))&&v!==''&&v!=null?Number(v):d;
 function stage(label,n,cfg,strength=1,scale=1){return {id:uid(),label,steps:clamp(Math.round(n),1,300),cfg,strength,scale,nodes:[]}}
 function posOf(v,n){let f=Number(v);if(!Number.isFinite(f))return 0;return clamp(Math.round(String(v).includes('.')&&f<=1?f*n:f),0,n)}
-function importMeta(s,source=null){if(liveLock)return;let {pos,negative,fields:f}=metadata(s);const tags=hiresTags(pos),passCount=Math.max(f['Hires upscale']||f['Hires steps']?2:1,...tags.map(t=>t.index+1)),controls=importControlMetadata(f,passCount);if(workspaceReady)archiveCurrent();raw=s;imported=f;packages=[];let sz=(f.Size||'864x488').split('x').map(Number);config={generationId:uid()+uid(),steps:number(f.Steps,30),sampler:f.Sampler||'Euler a',scheduler:f['Schedule type']||'Automatic',cfg:number(f['CFG scale'],6),seed:f.Seed||'-1',width:sz[0]||864,height:sz[1]||488,model:f.Model||'',rng:f.RNG||'CPU'};
+function importMeta(s,source=null){if(liveLock)return;let {pos,negative,fields:f}=metadata(s);const tags=hiresTags(pos),passCount=Math.max(f['Hires upscale']||f['Hires steps']?2:1,...tags.map(t=>t.index+1)),controls=importControlMetadata(f,passCount);if(workspaceReady){if(config._live||config._baseImage){syncActiveTab();branchID=uid();branchName='Original';gallerySelected=null}else archiveCurrent()}raw=s;imported=f;packages=[];let sz=(f.Size||'864x488').split('x').map(Number);config={generationId:uid()+uid(),steps:number(f.Steps,30),sampler:f.Sampler||'Euler a',scheduler:f['Schedule type']||'Automatic',cfg:number(f['CFG scale'],6),seed:f.Seed||'-1',width:sz[0]||864,height:sz[1]||488,model:f.Model||'',rng:f.RNG||'CPU'};
 let hasHires=!!(f['Hires upscale']||f['Hires steps']),imgStrength=f['Img2img denoising strength']??(!hasHires?f['Denoising strength']:null);
 let isImg2img=imgStrength!=null&&imgStrength!==''&&Number.isFinite(Number(imgStrength));
 if(isImg2img){config.img2imgImage=source;config.img2imgResize=f['Timeline Resize']||'crop'}
@@ -1989,6 +2069,7 @@ function replayBackground(job,result){
  try{
   const base=copyState(job.ready?job.state:result.base)
   if(!base)throw Error('Missing queued generation state')
+  registerSeed(seedKey(base.config.seed))
   setEditorBindings({...base,branchID:job.branchID,branchName:base.branchName,doneEvents:new Set(base.doneEvents||[]),plan:[],rows:[],total:0,running:true,paused:false,liveLock:true,pauseRequested:false,remoteId:job.id,remoteAnchor:job.anchor,reportedCfg:job.cfg,gallerySelected:null})
   compile();cursor=restoreCursor(base)
   replayEntries(result.log)
@@ -2146,15 +2227,8 @@ function captureRemote(render=false,decoded=false){
  if(!rec)return
  const id=rec.id,fmt=imageFormat(decoded?rec.decoded_format:rec.format)
  previewSpec={step:activeStep,sigma:rec.sigma,width:rec.width,height:rec.height,seed:config.seed,latentKey,lastNoiseSeed,record:id,render,decoded,format:fmt,metadata:currentMetadata(activeStage),folder:stages[0].img2img?'img2img':'txt2img',branch:branchName}
- const rollover=config.waitForPreview
- if(rollover){
-  delete config.waitForPreview
-  if(!detachedReplay&&!config.parallelGallery&&!backgroundRuns.size&&!gallery.some(g=>galleryState(g)?.config.generationId===config.generationId)){
-   gallery=[];gallerySelected=null;storeGallery()
-  }
- }
- // Ordinary previews and pauses only update the large preview. A new seed
- // still clears the previous gallery at its first actual image.
+ delete config.waitForPreview
+ // Each new seed has its own gallery. Never clear a different seed's history.
  if(render){
   const item=addGalleryCheckpoint(imagePath(id,decoded,fmt),previewSpec)
   if(item)remoteAnchor=item.id
@@ -2229,6 +2303,7 @@ async function syncRemote(){
   const b=result.base
   if(!b)return
   remoteId=result.id;rememberRun(remoteId)
+  registerSeed(seedKey(b.config.seed))
   liveLock=false;loadTabState({id:b.branchID,name:b.branchName,state:b})
   liveLock=running=true;paused=false;remoteReady=true
   renderTimeline();renderPackages();configUI();renderSaves()
@@ -2236,6 +2311,7 @@ async function syncRemote(){
  $('#liveMessage').hidden=true
  const before=previewSpec
  try{
+  registerSeed(seedKey(config.seed))
   replayEntries(result.log);remoteOffset+=result.log.length
   remoteStatus=result.status
   activeStep=result.step;reportedCfg=result.cfg;pauseRequested=result.stop
@@ -2257,11 +2333,16 @@ async function syncRemote(){
 async function startNew(){
  if(liveLock||decodingNow)return
  if(stages[0].img2img&&!config.img2imgImage)return failLive(Error('Choose an img2img source image first.'))
- archiveCurrent()
+ const nextSeed=newGenerationSeed(config)
+ if(!seedOrder.includes(seedKey(nextSeed))&&seedOrder.length>=5&&seedOrder.every(k=>seedJobs(k).length))return failLive(Error('All five seed tabs are busy. Wait for one to finish.'))
+ const different=seedKey(nextSeed)!==seedKey(config.seed)
+ if(different&&(config._live||config._baseImage)){
+  syncActiveTab();branchID=uid();branchName='Original';gallerySelected=null
+ }else archiveCurrent()
  resetRun()
  config.generationId=uid()+uid()
  if(backgroundRuns.size)config.parallelGallery=true
- config.seed=newGenerationSeed(config)
+ config.seed=nextSeed
  config.waitForPreview=true
  draw();persistSaves()
  return run()
@@ -2305,9 +2386,14 @@ async function run(forceHires=false){
    if(/<(?:hr\d*)?seed:/i.test(remaining))throw Error('Use <seed:123:0.5> or <hrseed:123:10> with a seed from 0 to 4294967295.')
   }
   const payload=await buildWorkflow(forceHires===true)
+  const key=seedKey(config.seed)
+  if(key===null)throw Error('Choose a valid starting seed.')
+  if(!seedOrder.includes(key)&&seedOrder.length>=5&&seedOrder.every(k=>seedJobs(k).length))throw Error('All five seed tabs are busy. Wait for one to finish.')
+  if(!gallery.some(g=>g.id===gallerySelected&&itemSeed(g)===key))gallerySelected=null
   remoteId=uid()+uid()+uid();remoteOffset=0;remoteReady=true;paused=false;remoteAnchor=gallerySelected;remoteStatus=backgroundRuns.size?'queued':'running'
   rememberRun(remoteId);saveRunLinks();persistSaves()
   const submitted=await workflowRequest({action:'start',id:remoteId,enqueue:backgroundRuns.size>0,...payload});remoteStatus=submitted.status||remoteStatus
+  registerSeed(key);persistSaves();renderGallery()
  }catch(e){
   if(!remoteId||e.rejected){endRemote();if(e.rejected)watchTimer=setTimeout(syncRemote,250);failLive(e);return}
   // Lost acknowledgement: query this exact ID. Never resubmit generation.
@@ -2866,8 +2952,6 @@ function bindPromptChipGesture(root,selector='.subbuttons button'){
  root.addEventListener('click',e=>{if(e.isTrusted&&e.detail!==0&&Date.now()<ignoreClickUntil){e.preventDefault();e.stopImmediatePropagation()}},true);
 }
 bindPromptChipGesture($('.promptgroups'));bindPromptChipGesture($('.dock-actions'),'.dock-actions button');bindPromptChipGesture($('.dock-collapse-row'),'#collapsedRunBtn');bindPromptChipGesture($('.gallery-save-box'),'.gallery-save-box button');bindPromptChipGesture($('#totalSummary'),'.quick-step');
-function jumpWorkspace(which){setAppView(which==='timeline'?'timeline':which==='settings'?'params':'generate');let selector={timeline:'#timelinePanel',packages:'#promptDeck',settings:'.config'}[which],el=$(selector);if(el?.tagName==='DETAILS')el.open=true;el?.scrollIntoView({block:'start',behavior:'smooth'})}
-document.querySelectorAll('[data-jump]').forEach(b=>b.onclick=()=>jumpWorkspace(b.dataset.jump));
 
 function canSaveDockCheckpoint(){return !running&&!liveLock&&!decodingNow&&!!config._live}
 function createCheckpoint(){
@@ -2879,14 +2963,6 @@ function createCheckpoint(){
 }
 function updateDockControls(){
  $('#galleryContext3').disabled=!nextPromptPosition()
-}
-function setDockMode(mode){
- if(!['shortcuts','tabs'].includes(mode))return;
- dockMode=mode;try{localStorage.setItem('forge-dock-mode',mode)}catch{}
- $('#dockMode').innerHTML=({shortcuts:'Shortcuts',tabs:'Tabs'})[mode]+'<span aria-hidden="true">⌄</span>';
- $('#dockShortcuts').hidden=mode!=='shortcuts';$('#tabStrip').hidden=mode!=='tabs';
- $('#dockTabAdd').hidden=mode!=='tabs';
- if(mode==='tabs')renderWorkspaceTabs();updateDockControls()
 }
 function newBlankTab(){if(!leaveEditor())return;branchID=uid();branchName=nextTabName('New');
  importMeta(blankMetadata);
@@ -2980,25 +3056,6 @@ function openTimelineMenu(anchor){
  positionDockMenu(anchor,'below');
  menu.querySelectorAll('[data-timeline-choice]').forEach(b=>b.onclick=()=>{let v=b.dataset.timelineChoice;closeDockMenu();if(v==='remove')removeTimelineEvent(e);else addBesideTimeline(e,v)});
 }
-function openDockMenu(anchor,kind){
- closeDockMenu();
- let menu=$('#dockMenu');dockMenuAnchor=anchor;anchor.setAttribute('aria-expanded','true');
- let t=kind==='workspace-tab'?workspaceTabs.find(x=>x.id===anchor.dataset.tab):null;
- let choices=kind==='mode'?[['Shortcuts','shortcuts'],['Tabs','tabs']]:t?[['Rename tab','rename-tab'],['Duplicate tab','duplicate-tab'],['Delete tab','delete-tab']]:[['New blank configuration','new'],['Duplicate current','duplicate']];
- let caption=t?t.name:'';
- menu.innerHTML=(caption?'<div class="dock-menu-caption">'+esc(caption)+'</div>':'')+choices.map(([label,value])=>'<button type="button" role="'+(kind==='mode'?'menuitemradio':'menuitem')+'" '+(kind==='mode'?'aria-checked="'+(value===dockMode)+'"':'')+' '+(value==='delete-tab'&&workspaceTabs.length<=1?'disabled':'')+' data-dock-choice="'+value+'">'+label+'</button>').join('');
- positionDockMenu(anchor,'above');
- menu.querySelectorAll('[data-dock-choice]').forEach(b=>b.onclick=()=>{
-  let v=b.dataset.dockChoice;closeDockMenu();
-  if(v==='new')newBlankTab();
-  else if(v==='duplicate')duplicateTabById(branchID);
-  else if(v==='duplicate-tab'&&t)duplicateTabById(t.id);
-  else if(v==='rename-tab'&&t)renameWorkspaceTab(t.id);
-  else if(v==='delete-tab'&&t)requestTabClosure(t.id);
-  else setDockMode(v)
- })
-
-}
 function bindDockHold(button,onTap,onHold,mode='drag'){
  let timer=null,start=null,held=false;
  registerHoldControl(button,mode,null,()=>{clear();held=true;onHold()});
@@ -3009,8 +3066,7 @@ function bindDockHold(button,onTap,onHold,mode='drag'){
  button.addEventListener('click',e=>{if(held){held=false;e.preventDefault();return}onTap()});
  button.addEventListener('keydown',e=>{if(e.key==='ContextMenu'||e.shiftKey&&e.key==='F10'){e.preventDefault();onHold();$('#dockMenu button')?.focus()}})
 }
-bindDockHold($('#dockMode'),()=>{if(dockMenuAnchor===$('#dockMode'))closeDockMenu();else openDockMenu($('#dockMode'),'mode')},()=>openDockMenu($('#dockMode'),'mode'));
-bindDockHold($('#dockTabAdd'),newBlankTab,()=>openDockMenu($('#dockTabAdd'),'tab'));
+
 document.addEventListener('pointerdown',e=>{if(dockMenuAnchor&&!$('#dockMenu').contains(e.target)&&!dockMenuAnchor.contains(e.target))closeDockMenu()});
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeDockMenu(true)});
 window.addEventListener('resize',closeDockMenu);
@@ -3078,7 +3134,7 @@ function paintLightbox({preserveZoom=false}={}){
  $('#viewerImports').hidden=!isBrowser;syncViewerLocks();browserRendered='';scheduleBrowserWindow();
 }
 function selectBrowserItem(item){if(!item)return;let index=browserItems.findIndex(i=>i.id===item.id);if(index>=0)openLightbox('browser',index)}
-function openGalleryImage(id){lightboxGallery=gallery.slice().reverse();let index=lightboxGallery.findIndex(g=>g.id===id);if(index>=0)openLightbox('gallery',index)}
+function openGalleryImage(id){lightboxGallery=seedGallery().slice().reverse();let index=lightboxGallery.findIndex(g=>g.id===id);if(index>=0)openLightbox('gallery',index)}
 let galleryRestoreRevision=0
 async function restoreGalleryImage(id,{keepViewer=false,transient=null}={}){
  const revision=++galleryRestoreRevision
@@ -3126,10 +3182,10 @@ function removeGalleryImage(id){
  storeGallery();renderGallery();browserCloseDetail();reconcileGalleryRetention()
 }
 function openDockPreview(){
- if(!previewSpec&&!gallery.length)return;
- if(!previewSpec){openGalleryImage(gallery[0].id);return}
+ if(!previewSpec&&!seedGallery().length)return;
+ if(!previewSpec){openGalleryImage(seedGallery()[0].id);return}
  let src=previewSpec.record?imagePath(previewSpec.record,!!previewSpec.decoded,previewSpec.format):$('#dockImage').getAttribute('src');if(!src)return;
- lightboxGallery=gallery.slice().reverse();
+ lightboxGallery=seedGallery().slice().reverse();
  let match=lightboxGallery.findIndex(g=>g.id===gallerySelected&&g.src===src);
  if(match<0)match=lightboxGallery.findIndex(g=>g.src===src);
  if(match>=0){openLightbox('gallery',match);return}
@@ -3402,12 +3458,13 @@ function openGalleryMenu(anchor,id){
 async function selectGallery(id,{keepViewer=false}={}){
  const item=gallery.find(g=>g.id===id)
  if(!item)return
- const job=galleryRun(item),owner=job?.branchID||item.branchTab
- if(owner&&workspaceTabs.some(t=>t.id===owner)){
+ const job=galleryRun(item),owner=job?.branchID||item.branchTab||item.state?.branchID
+ if(owner&&workspaceTabs.some(t=>t.id===owner&&tabSeed(t)===itemSeed(item))){
   if(owner!==branchID)chooseTab(owner)
   if(owner!==branchID)return
   if(item.unread){item.unread=false;storeGallery()}
-  if(job||running||liveLock){gallerySelected=item.id;renderGallery();return}
+  if(job){gallerySelected=item.id;renderGallery();return}
+  if(running||liveLock)return keepViewer?null:openGalleryImage(id)
   return restoreGalleryImage(id,{keepViewer})
  }
  if(running||liveLock)return keepViewer?null:openGalleryImage(id)
@@ -3416,8 +3473,9 @@ async function selectGallery(id,{keepViewer=false}={}){
 }
 let latestGalleryId=null,renderedGallery=''
 function renderGallery(){
- const root=$('#galleryList'),latest=gallery[0]?.id??null,scroll=root.scrollLeft,atEnd=root.scrollWidth-root.clientWidth-scroll<8
- const html=gallery.length?gallery.slice().reverse().map(g=>{
+ renderWorkspaceTabs()
+ const items=seedGallery(),root=$('#galleryList'),latest=items[0]?.id??null,scroll=root.scrollLeft,atEnd=root.scrollWidth-root.clientWidth-scroll<8
+ const html=items.length?items.slice().reverse().map(g=>{
   const job=galleryRun(g),status=job?.status==='queued'?'Queued':job?'Generating':'',title=(galleryRestorable(g)?'Restore ':'View ')+(g.name||g.branch)+' · step '+g.spec.step+(status?' · '+status:'')+(g.unread?' · Unread':'')
   return '<button class="gallery-thumb '+(g.id===gallerySelected?'selected ':'')+(g.unread?'unread ':'')+(job?'job-active':'')+'" data-gallery="'+esc(g.id)+'" title="'+esc(title)+'" aria-pressed="'+String(g.id===gallerySelected)+'" aria-label="'+esc(title)+'" aria-haspopup="menu" aria-expanded="false"><img src="'+esc(g.src)+'" alt="">'+(g.checkpointId?'<span class="gallery-cp-mark" aria-hidden="true">◆</span>':'')+(job?'<span class="gallery-job-mark '+(job.status==='queued'?'queued':'')+'" aria-hidden="true">'+(job.status==='queued'?'◷':'↻')+'</span>':'')+'</button>'
  }).join(''):'<span class="gallery-empty">No checkpoints or renders yet</span>'
@@ -3425,7 +3483,7 @@ function renderGallery(){
   renderedGallery=html;root.innerHTML=html
   root.querySelectorAll('[data-gallery]').forEach(b=>bindDockHold(b,()=>selectGallery(b.dataset.gallery),()=>openGalleryMenu(b,b.dataset.gallery),'horizontal'))
  }
- if(latest!==latestGalleryId){latestGalleryId=latest;if(!gallery[0]?.unread||atEnd)root.scrollLeft=root.scrollWidth;else root.scrollLeft=scroll}
+ if(latest!==latestGalleryId){latestGalleryId=latest;if(!items[0]?.unread||atEnd)root.scrollLeft=root.scrollWidth;else root.scrollLeft=scroll}
  else root.scrollLeft=scroll
 }
 
@@ -3560,7 +3618,7 @@ $('#extendBtn').onclick=()=>{
  }
 }
 $('#newBtn').onclick=startNew;$('#hiresNow').onclick=hiresNow;
-$('#checkpointBtn').onclick=checkpointDialog;$('#addBtn').onclick=()=>nodeDialog();$('#liveMessage').onclick=()=>$('#liveMessage').hidden=true;$('#runBtn').onclick=run;$('#collapsedRunBtn').onclick=run;$('#resetBtn').onclick=()=>{archiveCurrent();resetRun();config.generationId=uid()+uid();delete config.waitForPreview;draw();repaint()};$('#renderBtn').onclick=manualDecode;$('#createCheckpointBtn').onclick=createCheckpoint;const savedTabId=loadSaves();importMeta(blankMetadata);repaint();workspaceReady=true;if(workspaceTabs.length){loadTabState(workspaceTabs.find(t=>t.id===savedTabId)||workspaceTabs[0])}else{syncActiveTab();renderWorkspaceTabs();persistSaves()}migrateGalleryCheckpoints();setDockMode(dockMode);setAppView('generate');$('#renameTab').onclick=renameWorkspaceTab;window.addEventListener('pagehide',()=>{if(workspaceReady)persistSaves()});document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&workspaceReady)persistSaves()});if(matchMedia('(max-width:720px)').matches){document.querySelector('.checkpoints').open=false;}
+$('#checkpointBtn').onclick=checkpointDialog;$('#addBtn').onclick=()=>nodeDialog();$('#liveMessage').onclick=()=>$('#liveMessage').hidden=true;$('#runBtn').onclick=run;$('#collapsedRunBtn').onclick=run;$('#resetBtn').onclick=()=>{archiveCurrent();resetRun();config.generationId=uid()+uid();delete config.waitForPreview;draw();repaint()};$('#renderBtn').onclick=manualDecode;$('#createCheckpointBtn').onclick=createCheckpoint;const savedTabId=loadSaves();importMeta(blankMetadata);repaint();workspaceReady=true;if(workspaceTabs.length){loadTabState(workspaceTabs.find(t=>t.id===savedTabId)||workspaceTabs[0])}else{syncActiveTab();renderWorkspaceTabs();persistSaves()}migrateGalleryCheckpoints();renderWorkspaceTabs();updateDockControls();setAppView('generate');$('#renameTab').onclick=renameWorkspaceTab;window.addEventListener('pagehide',()=>{if(workspaceReady)persistSaves()});document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&workspaceReady)persistSaves()});if(matchMedia('(max-width:720px)').matches){document.querySelector('.checkpoints').open=false;}
 
 async function refreshMemory(){
  const revision=galleryRevision
@@ -3609,6 +3667,7 @@ try{
  if(backgroundRuns.size){attachBranchRun(branchID);if(!remoteId)rememberRun(null)}
  else remoteId=localStorage.getItem(RUN_KEY)
 }catch{}
+migrateSeedTabs();persistSaves();renderGallery()
 if(remoteId){liveLock=running=true;uiState()}
 window.addEventListener('pageshow',reconnectTimeline)
 window.addEventListener('online',reconnectTimeline)

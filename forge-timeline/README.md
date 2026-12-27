@@ -10,7 +10,7 @@ Timeline uses Forge Mobile’s Rin Neon palette and a 16px minimum prompt font t
 * **Extensions** appear individually in the picker for installed always-on scripts with supported scalar or choice controls. Enable a script and set its arguments before generating. The PC receives those values with the plan and snapshots retain them. Use Settings → Disable all extension panels if a script was removed. Docker Manager, custom Gradio widgets, file inputs, dynamic callbacks and selectable scripts are excluded. A listed script may still depend on native processing that Timeline replaces, especially for img2img and hires. Extension arguments are not automatically portable in image metadata.
 * **Settings** includes UI scale, LoRA slider bounds, the collapsed dock generation button, prompt tools, Forge style insertion, hires prompt and panel placement, and a session log of the latest 20 processing times. Export/import transfers Timeline UI preferences only. Existing memory and comparison tools remain here.
 
-Resume starts with the configured seed or continues the active generation. New rolls a seed unless the Params seed lock is enabled, archives active checkpoints and keeps the previous gallery until the first new preview. Params also has a width/height swap and a seed reset button: reset unlocks the seed and sets it to -1 for a fresh request, or allows the next New to randomize without changing a completed image. Timeline → Checkpoints & branches keeps up to ten previous checkpoints, newest first. Restoring one opens a separate tab with its saved recipe and sampler state. The dock’s Create checkpoint button saves the current latent and edited timeline as a new, selected checkpoint without sampling or overwriting the original. Manual and scheduled checkpoints appear in the gallery as distinct thumbnails with a diamond marker. Checkpoints at the same step can retain different future timelines. The upper hotbar now contains only Shortcuts and Tabs; the legacy checkpoint archive remains in Timeline → Checkpoints & branches. Tap a completed checkpoint node to restore that node’s saved latent and timeline. The PC binds each scheduled checkpoint event to its actual latent ID before continuing, including during disconnected runs. Duplicate a tab to branch. Keep the same model and additional modules loaded.
+Resume starts with the configured seed or continues the active generation. New rolls a seed unless the Params seed lock is enabled, opens the corresponding seed collection and keeps older collections available in Tabs. Params also has a width/height swap and a seed reset button: reset unlocks the seed and sets it to -1 for a fresh request, or allows the next New to randomize without changing a completed image. Timeline → Checkpoints & branches keeps up to ten previous checkpoints, newest first. Restoring one opens its saved recipe and sampler state. The dock’s Create checkpoint button saves the current latent and edited timeline as a new, selected checkpoint without sampling or overwriting the original. Manual and scheduled checkpoints appear in the gallery as distinct thumbnails with a diamond marker. Checkpoints at the same step can retain different future timelines. Seed tabs occupy the entire bar above the preview. Tap a completed checkpoint node to restore that node’s saved latent and timeline. The PC binds each scheduled checkpoint event to its actual latent ID before continuing, including during disconnected runs. Hold a gallery thumbnail and choose Duplicate to branch. Keep the same model and additional modules loaded.
 
 At completion, use Panels → Add steps to reintroduce noise and denoise to zero, or Hiresfix in the dock to start the configured hires pass immediately. One-tap Hiresfix appends a pass to any completed image, including a previously upscaled result. After completion, Params shows editable Next Hiresfix settings for the pending or newly appended pass, without altering any completed pass or gallery checkpoint. Choose the upscaler from the native dropdown populated by Forge’s registered pixel and latent upscalers. Imported upscaler names are preserved. Render current is available in Panels. The Timeline and its passes are always expanded. The dock gallery puts the newest image at the right. Only explicit manual/scheduled checkpoints and renders create thumbnails (including completed passes and Render current). Ordinary previews and pauses update only the large preview; legacy preview-only thumbnails are removed on load. Every new gallery entry
 now stores an immutable generation snapshot at the exact point it was added.
@@ -21,8 +21,7 @@ Tap the dock preview to browse in a full-height, pinch-zoomable viewer. Tap the 
 using the arrows between gallery checkpoints restores the selected history
 while keeping the viewer open and preserving zoom and the normalized image position for comparisons across resolutions; Remove is beside the original format badge.
 During an active run, gallery navigation is browse-only until paused. Existing manual checkpoints remain unchanged and
-independent; individual gallery removal does not delete them. New still keeps
-the previous gallery visible until the first preview of the new seed arrives.
+independent; individual gallery removal does not delete them. The gallery and viewer show the selected seed only.
 Older gallery entries without a saved snapshot, or images whose Forge latent
 has expired, are image-only and cannot restore a timeline. Browser uses the whole workspace. The Tags button folds the prompt action chips to enlarge the editor and remembers its setting. On touch devices the prompt takes the available viewport only when the on-screen keyboard actually reduces it; dismissing the keyboard restores the dock even if the prompt is still focused.
 
@@ -36,10 +35,10 @@ Run `python verify.py --grouped` on the Forge PC, then repeat with `--sampler Eu
 
 The bridge reconciles workspace references when a run starts. Unreferenced managed states can release their latents while retaining up to 96 image-only records separately in RAM. Gallery snapshots, active and archived checkpoints and tabs share the
 96 latent slots. A gallery snapshot keeps its backend state protected until
-removed or cleared (or the existing New-generation rollover). The PC pins
+removed or evicted with its seed collection. The PC pins
 the first new-seed preview even if the browser is disconnected. Clearing or
 removing images releases gallery-only references without affecting ordinary
-checkpoints or the active generation. Closed tabs also retain references until removed. Browser storage limits still apply: gallery snapshots are stored locally and if storage is full, new snapshots survive only in memory for the current page. Restarting Forge clears both backend caches; the saved UI snapshot alone cannot restore a latent.
+checkpoints or the active generation. Browser storage limits still apply: gallery snapshots are stored locally and if storage is full, new snapshots survive only in memory for the current page. Restarting Forge clears both backend caches; the saved UI snapshot alone cannot restore a latent.
 
 ## Portable multi-Hiresfix recipes
 
@@ -88,10 +87,27 @@ For a phone on a trusted private network, run the companion on the Forge PC with
 
 The companion on port 7863 opens a blank workflow on first use. Paste a prompt or use Import metadata in the Prompt tab or generation settings. Upload image reads embedded Forge generation parameters from the original image (up to 32 MiB), fills the editable metadata box, and Convert to timeline applies it. Images without generation parameters leave the existing text intact. This imports settings only, without restoring a latent or attaching an img2img source. Imported schedules and reset tags produce timeline events. Pauses, checkpoints and intermediate previews only occur when requested through nodes or controls. The final render is automatic. Img2img requires an explicitly selected source image.
 
+### Seed tabs
+
+The top Tabs strip automatically groups gallery entries by starting seed.
+Each cover shows the latest generated render, including later Hiresfix passes.
+A copied checkpoint does not replace that cover. Scheduled noise seeds leave
+the collection unchanged. The gallery and viewer stay within the selected
+seed, while Browser still spans the whole workspace. A tab can show both
+the running arrow and queued clock. Tap the selected tab again to reach
+another active run in the same collection.
+
+The five most recently created seed collections survive page reloads within
+browser storage limits. Reusing a seed does not change its age. The sixth
+distinct seed evicts the oldest idle collection and releases its history
+references. Running and queued collections are protected. If all five are
+busy, wait for one to finish. Forge restarts still invalidate in-memory
+latents and image URLs. Saved Favorites files are independent of eviction.
+
 ### Editable branches and PC-owned queue
 
 Hold an existing restorable checkpoint/render thumbnail and choose Duplicate
-to create an independent gallery checkpoint and workspace tab. This works
+to create an independent checkpoint and editable timeline within the same seed tab. This works
 during sampling and does not pause the original run. The rotating arrow
 marks the running branch; a clock marks a queued branch. Selecting that
 branch keeps its generation controls locked (the Pause / Cancel queue

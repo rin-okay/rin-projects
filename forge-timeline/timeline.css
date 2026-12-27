@@ -325,16 +325,11 @@ input.setting-slider{width:100%;min-width:0;padding:0;accent-color:var(--slider)
 @media(max-height:480px){.dock-grid{height:126px}.dock-actions{grid-template-rows:repeat(3,24px) 40px}.dock-gallery{margin-top:2px}.gallery-list{min-height:23px}.generation-dock .gallery-thumb{height:22px;width:39px}}
 
 /* Mode strip shares the preview pane. */
- .dock-nav{display:flex;align-items:center;gap:4px;min-width:0;margin-bottom:4px;height:35px;padding:3px 4px 3px 0;border:1px solid var(--line);border-radius:6px;background:var(--surface);overflow:hidden}
+ .dock-nav{display:flex;align-items:center;gap:4px;min-width:0;margin-bottom:4px;height:35px;padding:3px 4px;border:1px solid var(--line);border-radius:6px;background:var(--surface);overflow:hidden}
 .dock-nav>[hidden],#dockMenu[hidden]{display:none!important}
 .generation-dock .dock-nav button{min-height:0;height:27px;min-width:0;padding:2px 7px;font-size:14px;line-height:1.1;border-radius:4px;white-space:nowrap;background:var(--panel2)}
-.generation-dock #dockMode{flex:0 0 auto;align-self:stretch;display:flex;align-items:center;justify-content:space-between;gap:5px;background:transparent;color:var(--accent);border:0;border-right:1px solid var(--line);border-radius:0;height:auto;min-width:100px;padding:0 8px;font-weight:600}
-#dockMode span{font-weight:400;color:var(--muted)}
 .dock-nav-items{display:flex;align-items:center;flex:1;min-width:0;gap:3px;overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain}
 .dock-nav-items::-webkit-scrollbar{display:none}
-#dockShortcuts button{flex:1;min-width:max-content}
-.generation-dock #dockTabAdd{flex:0 0 31px;min-width:31px;font-size:22px;padding:0;color:var(--accent)}
-.dock-nav-empty{font-size:12px;color:var(--muted);white-space:nowrap;padding-left:5px}
  .generation-dock .workspace-tab{flex:0 0 auto;max-width:130px;min-width:64px;border-radius:5px;height:27px;border-color:var(--line);background:var(--panel2)}
 .generation-dock .workspace-tab.active{border-color:var(--accent);background:var(--plum)}
 .generation-dock .workspace-tab .tab-select{display:grid;grid-template-rows:repeat(2,1fr);align-items:center;min-height:0;height:25px;min-width:62px;width:100%;max-width:128px;border-radius:0;background:transparent;padding:0 5px;text-align:center}
@@ -350,7 +345,6 @@ input.setting-slider{width:100%;min-width:0;padding:0;accent-color:var(--slider)
 #dockMenu{position:fixed;z-index:1100;min-width:160px;padding:4px;background:var(--panel2);border:1px solid var(--focus);border-radius:9px;box-shadow:0 8px 25px #0009}
 #dockMenu button{display:block;width:100%;text-align:left;min-height:35px;border:0;border-radius:5px;background:transparent;padding:7px 10px;font-size:13px}
 #dockMenu button:hover,#dockMenu button:focus-visible,#dockMenu button[aria-checked="true"]{background:var(--plum);color:var(--accent)}
-@media(max-width:420px){.generation-dock #dockShortcuts button{font-size:12px;padding:2px 4px}.generation-dock #dockMode{font-size:12px;min-width:87px;padding:0 6px}}
 
 /* Separate viewport panes: only the editor scrolls. */
 html{height:100%;overflow:hidden;scroll-padding:0;scroll-behavior:auto}
@@ -682,3 +676,11 @@ html{scrollbar-color:#5d3b62 var(--bg-soft)}
 .gallery-job-mark.queued{animation:none;background:#342813;color:#ffd185}
 @keyframes tl-job-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.gallery-job-mark{animation:none}}
+
+.generation-dock .workspace-tab.seed-tab{position:relative;min-width:0;flex:1 0 44px;max-width:76px;height:27px;background:var(--bg)}
+.generation-dock .workspace-tab.seed-tab .tab-select{display:block;min-width:0;width:100%;height:100%;padding:0;position:relative}
+.seed-tab img{display:block;width:100%;height:100%;object-fit:cover;pointer-events:none}
+.seed-tab .seed-wait{font-size:10px;color:var(--muted)}
+.generation-dock .workspace-tab.seed-tab.unread{border:2px solid #e6b35a}
+.generation-dock .workspace-tab.seed-tab.active{border:2px solid var(--accent)}
+.seed-tab .gallery-job-mark.queued{left:2px;right:auto}

@@ -31,9 +31,15 @@ def bridge(d=None):
     uid='r'+str(len(jobs))
     jobs.append(d)
     c=d['config']
-    records.append(dict(id=uid,step=(parent['step'] if parent else 0)+length,
+    record=dict(id=uid,step=(parent['step'] if parent else 0)+length,
         sigma=c['steps']-points[-1],position=points[-1],grid=list(range(c['steps'],-1,-1)),
-        model='test',format='webp',width=c['width'],height=c['height']))
+        model='test',format='webp',width=c['width'],height=c['height'],processing_ms=124.5)
+    source=parent or next((r for r in records if r['id']==route.get('sourceId')),None)
+    if route.get('image') or route.get('imageKey'):
+        record['img_input']=dict(key=route.get('imageKey','d'*64),resize=route.get('resize','crop'))
+    elif source and source.get('img_input'):
+        record['img_input']=source['img_input']
+    records.append(record)
     return dict(id=uid)
 worker=Workflow(bridge)
 worker.command(data['request'])

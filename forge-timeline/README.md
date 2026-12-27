@@ -65,12 +65,61 @@ Image exports retain standard Forge parameters and literal tags for the pass
 prefix that produced the image. A base render excludes future hires passes;
 each completed hires image includes the passes through itself. The alternate
 [standalone Forge Neo extension](../extensions/forge-multi-hiresfix)
-consumes the same tags without Timeline or its companion. It uses the same
-sampler code and is limited to one SDXL txt2img image at a time, Euler/Euler a.
-Model, RNG source and global Forge settings must match. Arbitrary interactive
-prompt edits/CFG overrides, custom plugins, exact branch ancestry, img2img
-source assets and partial images are not yet fully portable; imported metadata
-cannot restore a saved latent. Actual GPU equivalence is not yet verified.
+consumes the same tags without Timeline or its companion. Install the current
+Multi-Hiresfix and sister extensions (Sigma Reset, Lum Experiment and CFG
+Scheduler) in Forge Neo. Replay supports one SDXL txt2img or img2img image at
+a time, Euler/Euler a. Model, additional modules, RNG source, sampler and
+global Forge settings must match. Mid-pass seed changes affect ancestral
+noise in Euler a; Euler has no per-step random noise, so a mid-pass seed
+change alone does not change its image.
+
+New img2img exports include a `tlimg2img` source tag containing the original
+input's file and decoded-pixel hashes, base denoising strength, resize mode
+and pixel/legacy latent preprocessing mode. It is an instruction, not prompt
+conditioning. The original input is **not embedded** in the result image.
+The same Forge account can reuse the saved input automatically through
+Timeline metadata import or native PNG Info → Send to txt2img → Generate
+with Script set to None. For a different PC, keep the exact saved source file from
+`~/.rin-forge-timeline/img2img/<file-hash>.img` and copy it into the receiving
+account's same directory. This is the actual input used by Timeline; the
+mobile picker may downsample and JPEG-encode an uploaded original. For native
+img2img you can also attach that exact source (renamed with its image format
+if needed). Native replay verifies its decoded pixel hash and rejects
+mismatched inputs rather than substituting the output image.
+Crop, fit and stretch now perform the requested pixel resize for new inputs;
+legacy metadata with an existing source keeps the former latent resize path.
+
+### Live portability regression
+
+On Forge Neo 2.33, an SDXL Illustrious model, CPU RNG and RTX 5070 Ti with
+PyTorch 2.14.0+cu130, 40 recipes reproduced identical decoded pixels on both
+Timeline reimport and native Forge (and identical latents within Timeline).
+Before the portability fixes, the initial 32-case subset reproduced in
+Timeline 32/32 and native Forge 21/32. All 32 original Timeline latent digests
+remained unchanged after the fixes. A native PNG Info browser import of the
+combined img2img/Hiresfix recipe also reproduced exact pixels.
+
+To repeat these checks on an **isolated, idle** Forge and companion with the
+same SDXL checkpoint and settings, run from this folder with Node 20+ and a
+Python interpreter that has Pillow:
+
+```sh
+node verify_portability.js --forge http://127.0.0.1:7879 --companion http://127.0.0.1:7880 --results ./portability-results --python python
+```
+
+Use a new results directory, optionally add case names/prefixes (e.g.
+`seed`, `range`, `img2img`); the runner saves actual PNGs, extracted metadata,
+plans, native requests and JSONL comparison results. It uses Forge's PNG Info
+API and explicit generation fields rather than the raw API `infotext`
+argument, which has an independent type error on the tested Neo revision.
+Start with empty test-server caches; do not run against a production job.
+The runner releases only its own workspace latents once downloaded.
+
+Arbitrary interactive prompt edits/CFG overrides, custom plugins, exact
+branch ancestry, inpainting, and partial images are not fully portable;
+imported metadata reconstructs a recipe, not a saved latent. Cross-device,
+cross-model, other samplers and arbitrary third-party script combinations
+have not been validated.
 
 ## Install
 
@@ -85,7 +134,7 @@ For a phone on a trusted private network, run the companion on the Forge PC with
 
 ## Generate or import
 
-The companion on port 7863 opens a blank workflow on first use. Paste a prompt or use Import metadata in the Prompt tab or generation settings. Upload image reads embedded Forge generation parameters from the original image (up to 32 MiB), fills the editable metadata box, and Convert to timeline applies it. Images without generation parameters leave the existing text intact. This imports settings only, without restoring a latent or attaching an img2img source. Imported schedules and reset tags produce timeline events. Pauses, checkpoints and intermediate previews only occur when requested through nodes or controls. The final render is automatic. Img2img requires an explicitly selected source image.
+The companion on port 7863 opens a blank workflow on first use. Paste a prompt or use Import metadata in the Prompt tab or generation settings. Upload image reads embedded Forge generation parameters from the original image (up to 32 MiB), fills the editable metadata box, and Convert to timeline applies it. Images without generation parameters leave the existing text intact. This imports settings without restoring a latent. When portable img2img metadata refers to a saved source, Timeline offers that input; otherwise copy the exact cached source into the receiving account before importing, or explicitly select a new img2img source to make a different image. Imported schedules and reset tags produce timeline events. Pauses, checkpoints and intermediate previews only occur when requested through nodes or controls. The final render is automatic.
 
 ### Timeline output files
 

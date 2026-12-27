@@ -23,6 +23,7 @@ def node_scripts():
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    upload_timeout = 25
     def reply(self, code, data, mime='application/json', filename=None):
         content_range=None
         etag=None
@@ -88,7 +89,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(413,b'{"detail":"Choose an image up to 32 MiB"}')
             # Never leave a partial/stalled browser upload occupying a worker indefinitely.
             old_timeout=self.connection.gettimeout()
-            self.connection.settimeout(25)
+            self.connection.settimeout(self.upload_timeout)
             try:
                 body=self.rfile.read(int(size))
             except TimeoutError:
@@ -103,7 +104,18 @@ class Handler(BaseHTTPRequestHandler):
             size=self.headers.get('Content-Length','')
             if not re.fullmatch('[0-9]{1,8}',size) or not 0<int(size)<=(33554432 if self.path=='/workflow' else 12582912):
                 return self.reply(400,b'{"detail":"Invalid command size"}')
-            body=self.rfile.read(int(size))
+            # A disconnected client must not execute a partial command or
+            # leave a worker blocked waiting for the missing request bytes.
+            old_timeout=self.connection.gettimeout()
+            self.connection.settimeout(self.upload_timeout)
+            try:
+                body=self.rfile.read(int(size))
+            except TimeoutError:
+                return self.reply(408,b'{"detail":"Command upload timed out. Retry the request."}')
+            finally:
+                self.connection.settimeout(old_timeout)
+            if len(body)!=int(size):
+                return self.reply(400,b'{"detail":"Incomplete command upload. Please retry."}')
             if self.path=='/workflow':
                 try:
                     result=self.server.workflow.command(json.loads(body))

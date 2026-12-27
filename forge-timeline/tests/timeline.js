@@ -104,6 +104,32 @@ function testWorkflow(text=testSample){
  assert.equal(metadata(currentMetadata()).fields['Timeline Img2img'],imgKey)
  const restoredWorkflow=await buildWorkflow(false)
  assert.equal(restoredWorkflow.ops.find(o=>o.type==='segment').route.imageKey,imgKey)
+ assert.equal(restoredWorkflow.ops.find(o=>o.type==='segment').route.upscaler,'Latent','old metadata retains its original resize behavior')
+ const sourceTag='<tlimg2img:'+imgKey+':'+controlKey+':0.65:fit:pixels>'
+ const portableText=testSample.replace('Negative prompt:',sourceTag+'\\nNegative prompt:').replace('Denoising strength: 0.25','Denoising strength: 0.25, Img2img denoising strength: 0.65')
+ assert.equal(importReferences(portableText)[0].key,imgKey)
+ importMeta(portableText,{savedKey:imgKey,width:500,height:300,data:'data:image/png;base64,AA'})
+ const portableImg=await buildWorkflow()
+ const imageOp=portableImg.ops.find(o=>o.type==='segment')
+ assert.equal(imageOp.route.upscaler,'')
+ assert.equal(imageOp.route.strength,.65)
+ assert.equal(imageOp.route.resize,'fit')
+ assert.equal(imageOp.route.imageKey,imgKey)
+ assert(!imageOp.config.prompt.includes('tlimg2img'))
+ assert(currentMetadata().includes(sourceTag))
+ const viewerItemWithSource={fields:{...metadata(portableText).fields,'Timeline Img2img':imgKey,'Timeline Resize':'fit'},prompt:metadata(portableText).pos,negative:'',strength:.4}
+ const displayed=viewerMetadataText(viewerItemWithSource)
+ assert(displayed.includes(sourceTag),'viewer must retain the literal portable source')
+ assert.equal(metadata(displayed).fields['Timeline Img2img'],imgKey)
+ assert.equal(metadata(displayed).fields['Timeline Resize'],'fit')
+ for(const mode of ['txt2img','img2img']){
+  const viewerText=viewerMetadataText(viewerItemWithSource,mode)
+  assert(!viewerText.includes('tlimg2img'))
+  assert(!metadata(viewerText).fields['Timeline Img2img'])
+  assert(!metadata(viewerText).fields['Timeline Resize'])
+ }
+ assert.equal(metadata(viewerMetadataText(viewerItemWithSource,'img2img')).fields['Img2img denoising strength'],'0.4')
+
  importedOutput=async f=>({name:'Imported render',data:'data:image/png;base64,AA',width:500,height:300})
  option.children[0].checked=false
  await $('#save').onclick()
@@ -372,8 +398,13 @@ function testWorkflow(text=testSample){
  restoreSnapshot(checkpoints[0]);console.log('restored',activeStep,config._live.id);duplicateTabById(branchID);await run();console.log('branched',activeStep,total)
  if(activeStep!==total)throw Error('branch')
  resetRun();setImg2imgEnabled(true);config.img2imgImage={name:"Test source",data:"data:image/png;base64,AA",width:864,height:488};let before=jobs.length
+ const priorPerformance=prefs.performance;prefs.performance=true
  await run()
  if(!jobs[before].route.image||jobs[before].route.strength!==.5||activeStep!==12)throw Error('img2img')
+ assert.equal(config.img2imgImage.savedKey,'d'.repeat(64))
+ assert.equal(metadata(currentMetadata()).fields['Timeline Img2img'],'d'.repeat(64))
+ assert(timings.some(t=>t.id===config._live.id&&t.text.includes('124.5 ms processing')))
+ prefs.performance=priorPerformance
  if(!jobs.some(j=>j.config.cfg_scale===3))throw Error('cfg change')
  console.log('img2img paused',activeStep)
  resetRun()
@@ -1071,11 +1102,52 @@ function testWorkflow(text=testSample){
  for(let i=0;i<5;i++){await pollMany();clearTimeout(watchTimer);await syncRemote()}
  assert(!many&&seedOrder.length===5&&seedOrder.every(k=>seedGallery(k).some(g=>g.spec.render)))
  assert(config.seed===String(batchReplay.jobs.at(-1).config.seed))
- many={id:'paused-many',index:10,total:15,status:'paused'}
+ // The PC may miss the browser's acknowledgement even though the tab and
+ // its render were persisted. A reload clears the in-memory seen set.
+ const replayAgain=batchReplay.summary.runs.at(-1)
+ const savedGalleryIds=seedGallery().map(g=>g.id)
+ const savedBranch=branchID
+ assert.equal(workspaceTabs.filter(t=>t.id===replayAgain.branchID).length,1)
+ seenMany.delete(replayAgain.id)
+ await pollMany();clearTimeout(watchTimer);await syncRemote()
+ assert.equal(workspaceTabs.filter(t=>t.id===replayAgain.branchID).length,1,'duplicate branch after reconnect')
+ assert.equal(branchID,savedBranch)
+ assert.deepEqual(seedGallery().map(g=>g.id),savedGalleryIds,'duplicate or orphaned starting slot after reconnect')
+ console.log('Repeated automatic replay reuses saved branch and gallery passed')
+ // A scheduled Pause can be the last event in the complete image plan.
+ // The PC still needs a resume request (with no sampling operations) to
+ // proceed to the next automatic seed.
+ const previousManyWorkflow=workflowRequest
+ const terminalBatch={id:'terminal-many',current:'terminal-run',generation:config.generationId,index:2,total:3,status:'paused'}
+ many=null
+ assert(cursor===plan.length)
+ uiState()
+ assert($('#runBtn').disabled&&$('#collapsedRunBtn').disabled)
+ let terminalResume
+ workflowRequest=async d=>{
+  if(d.action==='many')return {batch:terminalBatch,runs:[]}
+  if(d.action==='start'){terminalResume=d;return {id:d.id,status:'running'}}
+  if(d.action==='sync')return {id:d.id,status:'complete',step:total,log:[],revision:0}
+  return {}
+ }
+ // Tab hydration can finish before the paused batch status arrives.
+ await pollMany();clearTimeout(manyTimer)
+ assert(!$('#runBtn').disabled&&!$('#collapsedRunBtn').disabled,'terminal batch pause must be resumable')
+ assert.equal($('#stateTitle').textContent,'Paused')
+ await run()
+ assert.equal(terminalResume.resumeMany,'terminal-many')
+ assert.deepEqual(terminalResume.ops,[])
+ assert.equal(terminalResume.base.activeStep,total)
+ clearTimeout(manyTimer);clearTimeout(watchTimer)
+ workflowRequest=previousManyWorkflow
+ console.log('Generate many can resume a pause at the terminal event without sampling again')
+ many={id:'paused-many',current:'paused-run',generation:config.generationId,index:10,total:15,status:'paused'}
  uiState()
  assert(!$('#newBtn').disabled&&$('#newBtn').textContent==='10/15\\nStop')
+ assert(!$('#runBtn').disabled)
  await $('#newBtn').onclick()
  assert(!many&&$('#newBtn').textContent==='New')
+ assert($('#runBtn').disabled&&$('#collapsedRunBtn').disabled)
  clearTimeout(watchTimer);clearTimeout(manyTimer)
  workflowRequest=priorWorkflow
  for(const key of [...seedOrder])deleteSeed(key)

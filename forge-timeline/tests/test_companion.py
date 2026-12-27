@@ -69,6 +69,40 @@ class TestCompanion(unittest.TestCase):
             self.assertIn(b'400 Bad Request',response)
             self.assertIn(b'Incomplete image upload',response)
 
+    def test_incomplete_json_upload_never_executes_command(self):
+        import socket
+        from unittest.mock import Mock
+        self.web.workflow = Mock()
+        self.web.workflow.command.return_value = {}
+        body = b'{"action":"sync"}'
+        for path in ('/workflow', '/command'):
+            with self.subTest(path=path), socket.create_connection(('127.0.0.1',self.web.server_port),timeout=3) as conn:
+                headers=(f'POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{self.web.server_port}\r\n'
+                         f'Content-Type: application/json\r\nContent-Length: {len(body)+20}\r\n\r\n')
+                conn.sendall(headers.encode()+body)
+                conn.shutdown(socket.SHUT_WR)
+                response=b''
+                while part:=conn.recv(4096):
+                    response+=part
+                self.assertIn(b'400 Bad Request',response)
+                self.assertIn(b'Incomplete command upload',response)
+        self.web.workflow.command.assert_not_called()
+
+    def test_stalled_command_upload_times_out(self):
+        import socket
+        from unittest.mock import Mock, patch
+        self.web.workflow = Mock()
+        with patch.object(Handler,'upload_timeout',.1), socket.create_connection(('127.0.0.1',self.web.server_port),timeout=3) as conn:
+            headers=(f'POST /workflow HTTP/1.1\r\nHost: 127.0.0.1:{self.web.server_port}\r\n'
+                     'Content-Type: application/json\r\nContent-Length: 100\r\n\r\n')
+            conn.sendall(headers.encode()+b'{')
+            response=b''
+            while part:=conn.recv(4096):
+                response+=part
+            self.assertIn(b'408 Request Timeout',response)
+            self.assertIn(b'Command upload timed out',response)
+        self.web.workflow.command.assert_not_called()
+
     def test_no_browser_key(self):
         for path in ('/','/app.js','/state'):
             with urlopen(self.url+path) as r:self.assertEqual(r.status,200)

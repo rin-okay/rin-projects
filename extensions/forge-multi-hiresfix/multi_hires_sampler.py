@@ -77,6 +77,47 @@ def image_response_data(record, decoded=False, display=False):
     return data, record.get(prefix+'format','png') if data is not None else 'png'
 
 
+
+def favorite_directory():
+    # The same setting used by Forge Neo's native gallery Save button.
+    from modules import shared
+    path = shared.opts.outdir_save
+    if not isinstance(path, (str, os.PathLike)) or not str(path).strip():
+        raise ValueError('Configure the manual Save directory in Forge Neo settings first.')
+    return Path(path)
+
+
+def copy_favorite(data, fmt, uid, decoded=False):
+    """Save the original encoded image, not its browser/display conversion."""
+    if not data or fmt not in IMAGE_TYPES:
+        raise ValueError('The selected image is unavailable.')
+    directory = favorite_directory()
+    stem = 'tl-'+uid+('-latent' if decoded else '')
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        for number in range(1, 1001):
+            name = stem+('' if number == 1 else '-'+str(number))+'.'+fmt
+            target = directory/name
+            try:
+                out = target.open('xb')
+            except FileExistsError:
+                # A repeat tap is idempotent; never overwrite a different image.
+                if not target.is_symlink() and target.is_file() and target.stat().st_size == len(data) and target.read_bytes() == data:
+                    return dict(filename=name, format=fmt, already_saved=True)
+                continue
+            try:
+                with out:
+                    out.write(data)
+            except BaseException:
+                # The handle is closed before removing a partial file on Windows.
+                target.unlink(missing_ok=True)
+                raise
+            return dict(filename=name, format=fmt, already_saved=False)
+        raise ValueError('Could not allocate a unique Favorites filename.')
+    except OSError as exc:
+        raise ValueError('Could not save to Forge Neo Favorites: '+str(exc)) from exc
+
+
 def config(data):
     if not isinstance(data, dict):
         raise ValueError('Missing generation settings')
@@ -454,9 +495,30 @@ def img_input_metadata(route,parent):
     return (parent or route.get('source') or {}).get('img_input')
 
 
-def input_infotext(info,ref):
+IMG_SOURCE_TAG=re.compile(r'<tlimg2img:[^<>]*>',re.I)
+
+
+def input_pixel_key(data):
+    from PIL import Image, ImageOps
+    with Image.open(io.BytesIO(data)) as src:
+        if src.width*src.height>20000000:
+            raise ValueError('Image exceeds 20 megapixels')
+        image=ImageOps.exif_transpose(src).convert('RGB')
+        return hashlib.sha256(f'{image.width}x{image.height}:'.encode()+image.tobytes()).hexdigest()
+
+
+def input_infotext(info,ref,portable=None):
     if not ref:return info
+    if portable:
+        # The prompt tag survives native Forge's infotext paste, unlike unknown
+        # custom parameter fields. Remove the old tag when exporting a replay.
+        info=IMG_SOURCE_TAG.sub('',info)
+        pos,sep,rest=info.partition('\nNegative prompt:')
+        if not sep:pos,sep,rest=info.partition('\nSteps:')
+        if sep:
+            info=pos.rstrip()+' '+portable+sep+rest
     return info+', Timeline Img2img: '+ref['key']+', Timeline Resize: '+ref['resize']
+
 
 
 def control_preview(key):
@@ -1302,7 +1364,14 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
                 source_ref=img_input_metadata(route,parent)
                 if source_ref:
                     result['img_input']=source_ref
-                    infotext=input_infotext(infotext,source_ref)
+                    if route and route.get('image'):
+                        pixel_key=input_pixel_key(base64.b64decode(route['image'],validate=True))
+                        mode='latent' if route['upscaler'].lower().startswith('latent') else 'pixels'
+                        portable=f"<tlimg2img:{source_ref['key']}:{pixel_key}:{route['strength']}:{source_ref['resize']}:{mode}>"
+                    else:
+                        portable=(parent or (route or {}).get('source') or {}).get('img_input_portable')
+                    if portable:result['img_input_portable']=portable
+                    infotext=input_infotext(infotext,source_ref,portable)
                 data, fmt, fallback = encode_image(image,infotext,dict(model=result['model'],segments=history,digest=result['digest']),shared.opts,images.save_image_with_geninfo)
                 result['elapsed_ms']=round((time.perf_counter()-started)*1000,2)
                 print('[Timeline] job',start,'->',result['step'],'parts',len(parts),'ms',result['elapsed_ms'])
@@ -1344,5 +1413,92 @@ def decode_current(record):
             dict(model=record['model'],segments=record['history'],digest=record['digest'],
                  step=record['step'],sigma=record['sigma'],image='decoded latent'),
             shared.opts,images.save_image_with_geninfo)
+
+
+class TimelineOutputs:
+    """Index only Timeline-generated filenames. No sampler state is serialized."""
+    pattern = re.compile(r'tl-([a-f0-9]{32})(-latent)?(-display)?[.]([a-z]+)')
+
+    def __init__(self, root):
+        self.root = Path(root)
+        self.paths = {}
+        self.temporary = {}
+        self.lock = threading.RLock()
+        for name in ('txt2img', 'img2img', 'checkpoints', 'display'):
+            folder = self.root/name
+            folder.mkdir(parents=True, exist_ok=True)
+            for path in folder.glob('*/tl-*' if name == 'checkpoints' else 'tl-*'):
+                match = self.pattern.fullmatch(path.name)
+                if not match or match[4] not in IMAGE_TYPES or path.is_symlink() or not path.is_file():
+                    continue
+                uid = match[1]
+                self.paths[uid, bool(match[2]), bool(match[3])] = path
+                if name == 'checkpoints':
+                    self.temporary[uid] = path.parent.name
+
+    def save(self, uid, record, owner, decoded=False):
+        permanent = decoded or record.get('sigma') == 0
+        if permanent:
+            folder = self.root/('img2img' if record.get('img_input') else 'txt2img')
+        else:
+            if not owner:
+                return
+            folder = self.root/'checkpoints'/owner
+            folder.mkdir(parents=True, exist_ok=True)
+        original, fmt = image_response_data(record, decoded)
+        if original is None or fmt not in IMAGE_TYPES:
+            raise ValueError('Timeline output is missing or unsupported')
+        fallback = record.get(('decoded_' if decoded else '')+'display_png')
+        stem = 'tl-'+uid+('-latent' if decoded else '')
+        for display, data, ext in [(False, original, fmt), (True, fallback, 'png')]:
+            if data is None:
+                continue
+            # Browser fallback PNGs are not additional finished outputs.
+            destination = self.root/'display' if display and permanent else folder
+            path = destination/(stem+('-display' if display else '')+'.'+ext)
+            with tempfile.NamedTemporaryFile(dir=folder, delete=False) as f:
+                tmp = Path(f.name)
+            try:
+                tmp.write_bytes(data)
+                tmp.replace(path)
+            finally:
+                tmp.unlink(missing_ok=True)
+            with self.lock:
+                self.paths[uid, decoded, display] = path
+                if not permanent:
+                    self.temporary[uid] = owner
+
+    def lookup(self, uid, decoded=False, display=False):
+        with self.lock:
+            path = self.paths.get((uid, decoded, display)) or self.paths.get((uid, decoded, False))
+        if path:
+            try:
+                return path.read_bytes(), path.suffix[1:]
+            except FileNotFoundError:
+                pass
+        return None, 'png'
+
+    def available(self, ids):
+        with self.lock:
+            return [dict(id=uid, decoded=decoded) for uid in set(ids) for decoded in (False, True)
+                    if (path := self.paths.get((uid, decoded, False))) and path.is_file()]
+
+    def discard(self, uid):
+        with self.lock:
+            if uid not in self.temporary:
+                return
+            for display in (False, True):
+                key = (uid, False, display)
+                path = self.paths.get(key)
+                if path:
+                    path.unlink(missing_ok=True)
+                    del self.paths[key]
+            del self.temporary[uid]
+
+    def retain(self, owner, keep):
+        with self.lock:
+            for uid, workspace in list(self.temporary.items()):
+                if workspace == owner and uid not in keep:
+                    self.discard(uid)
 
 

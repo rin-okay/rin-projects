@@ -253,13 +253,12 @@ body.modal-open{overflow:hidden}
 .main>.config,.main>.lorabar{margin:0 0 3px}
 .main>.config>summary,.main>.lorabar>summary{box-sizing:border-box;height:46px;min-height:46px;padding:0 13px;gap:8px}
 .main>.lorabar>summary h2{font-size:15px}
-/* Compact timeline header, with the existing press-drag preview gesture. */
- .timeline-bar{position:relative;height:46px;min-height:46px}
-.timeline-bar h2{margin:0;height:100%;font-size:15px;display:flex;align-items:center;padding:0 13px}
-#totalSummary{display:flex;min-width:0;flex-wrap:wrap;align-items:center;gap:3px;margin:0;padding:0 13px 6px}
-#totalSummary .quick-step{color:var(--quick-color);border:1px solid var(--quick-color);background:color-mix(in srgb,var(--quick-color) 10%,transparent);padding:3px 5px;min-height:24px;line-height:1.15;font-size:11px;white-space:nowrap;border-radius:5px}
+/* Keep + Node beside the first row when quick links wrap. */
+.timeline-bar{display:flex;align-items:flex-start;gap:5px;padding:7px 13px 6px}
+#totalSummary{display:flex;flex:1;min-width:0;flex-wrap:wrap;align-items:center;gap:3px}
+#totalSummary .quick-step{color:var(--quick-color);border:1px solid var(--quick-color);background:color-mix(in srgb,var(--quick-color) 10%,transparent);padding:3px 5px;min-height:29px;line-height:1.15;font-size:11px;white-space:nowrap;border-radius:5px}
 #totalSummary .quick-step:hover,#totalSummary .quick-step.chip-target{background:color-mix(in srgb,var(--quick-color) 23%,transparent)}
-#timelinePanel #addBtn{position:absolute;top:50%;right:13px;transform:translateY(-50%);min-height:29px;padding:3px 7px;font-size:11px;line-height:1.2;white-space:nowrap;border-radius:6px}
+#timelinePanel #addBtn{flex:none;min-height:29px;padding:3px 7px;font-size:11px;line-height:1.2;white-space:nowrap;border-radius:6px}
 @media(max-width:720px){#totalSummary .quick-step{padding:3px 4px;font-size:10.5px}#timelinePanel #addBtn{padding:3px 5px}}
 
 #timeline [data-row-index],#timeline [data-pass-index]{scroll-margin-top:85px}

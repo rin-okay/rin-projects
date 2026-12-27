@@ -310,7 +310,7 @@ input.setting-slider{width:100%;min-width:0;padding:0;accent-color:var(--slider)
 #seedDisplay{opacity:.4;position:absolute;top:4px;right:4px;padding:1px 5px;border-radius:5px;background:#09070ba8;font-size:11px;line-height:1.4}
 .dock-status-line{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:1px 3px;font-size:11px;line-height:1.2;white-space:nowrap}
 .dock-status-line b{font-weight:600}
-.dock-actions{grid-column:2;grid-row:1;display:grid;grid-template-rows:var(--dock-hires-row) var(--dock-action-row) minmax(0,1fr);gap:3px;min-width:0;min-height:0}
+.dock-actions{grid-column:2;grid-row:1;display:grid;grid-template-rows:var(--dock-action-row) var(--dock-hires-row) minmax(0,1fr);gap:3px;min-width:0;min-height:0}
 .generation-dock .dock-actions button{min-width:0;min-height:0;padding:3px 4px;font-size:12px;line-height:1.1;border-radius:6px;white-space:normal}
 .dock-action-pair{display:grid;grid-template-columns:.7fr 1.3fr;gap:3px;min-width:0}
 .generation-dock #runBtn{font-size:16px;min-width:0;font-weight:700}

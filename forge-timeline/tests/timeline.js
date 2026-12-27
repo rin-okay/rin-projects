@@ -20,7 +20,8 @@ Negative prompt: bad quality, blurry, watermark, [busy background::0.3], [harsh 
 Steps: 34, Sampler: Euler a, Schedule type: Automatic, CFG scale: 6, Seed: 2677143280, Size: 864x488, Model: chenkinNoobXLCKXL_v02, Model hash: 18d4d20789, Denoising strength: 0.25, RNG: CPU, Original Size: 864x488, Hires Module 1: Use same choices, Hires upscale: 1.5, Lora hashes: "Cartoony_Illustrious_Style: fc326ec1b14a", Emphasis: Original, Hires upscaler: Latent, Hires steps: 24, Hires CFG Scale: 5, Version: neo-2.26, Source Identifier: Stable Diffusion web UI`;
 
 const markup=fs.readFileSync('index.html','utf8')
-assert(/id="createCheckpointBtn"[^>]*disabled><\/button>/.test(markup))
+assert(/id="createCheckpointBtn"[^>]*hidden[^>]*disabled><\/button>/.test(markup))
+assert(/class="dock-grid">\s*<nav class="dock-nav"/.test(markup))
 assert(markup.includes('>New checkpoint</button>')&&!markup.includes('lastCheckpointBtn'))
 const script=fs.readFileSync('app.js','utf8')
 vm.runInThisContext(script,{filename:'app.js'})

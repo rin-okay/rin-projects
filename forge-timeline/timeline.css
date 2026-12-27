@@ -283,13 +283,13 @@ input.setting-slider{width:100%;min-width:0;padding:0;accent-color:var(--slider)
 .generation-dock>.dock-inner{max-width:1004px;display:grid;grid-template-columns:44px minmax(0,1fr);column-gap:5px;row-gap:0;margin:auto}
 /* Give the strip and its gap to the preview and seed tabs. Keep actions the same width. */
 .generation-dock>.dock-inner.no-ez-scroll{grid-template-columns:0 minmax(0,1fr);column-gap:0;--action-offset:0px}
-.generation-dock .dock-nav{grid-column:2;grid-row:1}
-.generation-dock .dock-grid{grid-column:2;grid-row:2}
-.generation-dock .dock-gallery{grid-column:1/-1;grid-row:3}
-/* Compact only the Hiresfix row; give the same height back to the editor. */
-.dock-grid{--dock-original-height:232px;--dock-action-row:calc((var(--dock-original-height) - 9px) / 5);--dock-hires-row:30px;display:grid;grid-template-columns:minmax(0,1fr) minmax(144px,calc(29% + var(--action-offset,14.21px)));gap:5px;height:calc(var(--dock-original-height) - var(--dock-action-row) + var(--dock-hires-row));min-height:0;grid-template-rows:minmax(0,1fr)}
+/* Seed tabs and Hiresfix share the top row. Keep the preview aligned with the action pairs. */
+.generation-dock .dock-gallery{grid-column:1/-1;grid-row:2}
+.dock-grid{grid-column:2;grid-row:1;--dock-hires-row:35px;--dock-action-row:45px;display:grid;grid-template-columns:minmax(0,1fr) minmax(144px,calc(29% + var(--action-offset,14.21px)));grid-template-rows:var(--dock-hires-row) minmax(0,1fr);gap:3px 5px;height:176px;min-height:0;min-width:0}
+.dock-grid>.dock-nav{grid-column:1;grid-row:1}
+.dock-grid>.dock-preview{grid-column:1;grid-row:2}
 /* Remote touch-scroll strip: moves the upper editor, never the preview pane. */
-#remoteScroll{position:relative;grid-column:1;grid-row:1/3;align-self:stretch;min-width:0;min-height:0;overflow:hidden;border:1px solid var(--line);border-radius:7px;background:var(--bg);cursor:ns-resize}
+#remoteScroll{position:relative;grid-column:1;grid-row:1;align-self:stretch;min-width:0;min-height:0;overflow:hidden;border:1px solid var(--line);border-radius:7px;background:var(--bg);cursor:ns-resize}
 #remoteScroll:focus-visible{outline:1px solid var(--accent);outline-offset:-2px}
 #remoteScrollTrack{position:absolute;inset:3px 3px 3px auto;width:6px;border-radius:4px;background:var(--line);pointer-events:none}
 #remoteScrollThumb{position:absolute;left:0;right:0;top:0;height:100%;border-radius:4px;background:var(--muted);pointer-events:auto;cursor:grab}
@@ -309,7 +309,7 @@ input.setting-slider{width:100%;min-width:0;padding:0;accent-color:var(--slider)
 .dock-status{flex:0 0 auto;margin-top:auto;padding:3px 5px 5px;background:var(--panel);display:grid;gap:2px}
 .dock-status-line{display:flex;justify-content:space-between;align-items:center;gap:3px;font-size:11px;line-height:1.2;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--muted)}
 .dock-status-line b{color:var(--text);font-weight:600}
-.dock-actions{display:grid;grid-template-rows:var(--dock-action-row) var(--dock-hires-row) var(--dock-action-row) minmax(0,1fr);gap:3px;min-width:0}
+.dock-actions{grid-column:2;grid-row:1/3;display:grid;grid-template-rows:var(--dock-hires-row) var(--dock-action-row) minmax(0,1fr);gap:3px;min-width:0;min-height:0}
 .generation-dock .dock-actions button{min-width:0;min-height:0;padding:3px 4px;font-size:12px;line-height:1.1;border-radius:6px;white-space:normal}
 .dock-action-pair{display:grid;grid-template-columns:.7fr 1.3fr;gap:3px;min-width:0}
 .generation-dock #runBtn{font-size:16px;min-width:0;font-weight:700}
@@ -323,11 +323,11 @@ input.setting-slider{width:100%;min-width:0;padding:0;accent-color:var(--slider)
 .generation-dock .gallery-thumb{flex:none;min-height:0;min-width:0;padding:0;width:48px;height:28px;border-radius:4px;overflow:hidden;background:var(--bg)}
 .gallery-thumb img{display:block;width:100%;height:100%;object-fit:cover}
 .gallery-thumb.selected{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
-@media(max-width:720px){.dock-grid{grid-template-columns:minmax(0,1fr) minmax(137px,calc(43% + var(--action-offset,21.07px)));--dock-original-height:220px}.generation-dock .dock-actions button{font-size:11px}.generation-dock #runBtn{font-size:15px}.dock-status-line{font-size:10px}.generation-dock{padding-top:4px}}
-@media(max-height:480px){.dock-grid{height:126px}.dock-actions{grid-template-rows:repeat(3,24px) 40px}.dock-gallery{margin-top:2px}.gallery-list{min-height:23px}.generation-dock .gallery-thumb{height:22px;width:39px}}
+@media(max-width:720px){.dock-grid{grid-template-columns:minmax(0,1fr) minmax(137px,calc(43% + var(--action-offset,21.07px)));height:168px;--dock-action-row:42px}.generation-dock .dock-actions button{font-size:11px}.generation-dock #runBtn{font-size:15px}.dock-status-line{font-size:10px}.generation-dock{padding-top:4px}}
+@media(max-height:480px){.dock-grid{height:126px;--dock-action-row:32px}.dock-gallery{margin-top:2px}.gallery-list{min-height:23px}.generation-dock .gallery-thumb{height:22px;width:39px}}
 
 /* Mode strip shares the preview pane. */
- .dock-nav{display:flex;align-items:center;gap:4px;min-width:0;margin-bottom:4px;height:35px;padding:3px 4px;border:1px solid var(--line);border-radius:6px;background:var(--surface);overflow:hidden}
+ .dock-nav{display:flex;align-items:center;gap:4px;min-width:0;height:var(--dock-hires-row);padding:3px 4px;border:1px solid var(--line);border-radius:6px;background:var(--surface);overflow:hidden}
 .dock-nav>[hidden],#dockMenu[hidden]{display:none!important}
 .generation-dock .dock-nav button{min-height:0;height:27px;min-width:0;padding:2px 7px;font-size:14px;line-height:1.1;border-radius:4px;white-space:nowrap;background:var(--panel2)}
 .dock-nav-items{display:flex;align-items:center;flex:1;min-width:0;gap:3px;overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain}

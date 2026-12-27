@@ -1949,7 +1949,7 @@ function uiState(){
  $('#newBtn').disabled=decodingNow||remoteSubmitting||(liveLock&&(!remoteId||!remoteReady))
  $('#extendBtn').disabled=expiredSelection()||running||decodingNow||config._live?.sigma!==0||!finished
  $('#hiresNow').disabled=!canHiresNow()
- $('#seedDisplay').textContent='Seed '+config.seed
+ $('#seedDisplay').textContent=config.seed
  $('#hiresEnabled').disabled=!canToggleHires();$('#hiresFields').querySelectorAll('input,select').forEach(el=>el.disabled=!canEditHires());$('#renderBtn').disabled=expiredSelection()||running||decodingNow||backgroundRuns.size>0||!config._live;$('#resetBtn').disabled=running||decodingNow;$('#importBtn').disabled=running;$('#checkpointBtn').disabled=!canSaveDockCheckpoint();updateActiveTabLabel();updateDockControls();scheduleWorkspaceSave()}
 function draw(){syncHiresTags();compile();renderTimeline();renderPackages();configUI();uiState();renderSaves();if(workspaceReady){syncActiveTab();renderWorkspaceTabs();scheduleWorkspaceSave()}}
 let sourcePreviewCache=new Map(),paintRevision=0,paintedPreviewBranch=null,paintedPreviewSpec=null;

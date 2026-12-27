@@ -1164,6 +1164,87 @@ function testWorkflow(text=testSample){
  await manualDecode()
  assert(seedGallery().length===2&&!previewSpec.decoded)
  console.log('32 + 24 imported steps yield one base and one hires result without an extra decode')
+ // Regression: restore an automatic node checkpoint at step 17, edit the
+ // boundary, and make a new checkpoint using the actual dock button.
+ importMeta('forest\\nSteps: 24, Sampler: Euler a, Seed: 917, Size: 736x432')
+ const at17=uid(),oldPause17=uid()
+ stages[0].nodes.push({id:at17,type:'checkpoint',clock:'scheduler',at:17,name:'Step 17'},
+  {id:oldPause17,type:'pause',clock:'scheduler',at:17})
+ draw()
+ await run()
+ assert.equal(activeStep,17)
+ const original17=gallery.find(g=>g.state?.config?.generationId===config.generationId&&g.checkpointId&&g.spec.step===17)
+ assert(original17&&await restoreGalleryImage(original17.id))
+ const saved17=JSON.stringify(original17.state),latent17=config._live.id
+ const lumTag17='<lumrange:from=17:to=24:gain=0.6:shape=left:mode=tonal:lum=0.4:strength=1>'
+ setMaster('positive','forest '+lumTag17+' <seed:42:17>')
+ const preview17=uid(),cfg17=uid()
+ stages[0].nodes.push({id:preview17,type:'preview',clock:'scheduler',at:17},
+  {id:cfg17,type:'change',clock:'executed',at:17,setting:'cfg',value:4})
+ stages[0].control={...controlDefaults(),enabled:true,key:'b'.repeat(64),model:'Test',module:'None',guidance_start:17/24,guidance_end:1}
+ recompileFuture()
+ const lumNode17=stages[0].nodes.find(n=>n.type==='luminance')
+ const seedNode17=stages[0].nodes.find(n=>n.type==='seed')
+ const future17=[lumNode17.id,seedNode17.id,preview17,cfg17,stages[0].id+'-cn-add']
+ for(const id of future17)assert(plan.findIndex(e=>e.node?.id===id)>=cursor,'new boundary node skipped: '+id)
+ assert.equal(activeStep,17)
+ assert.equal(config._live.id,latent17)
+ assert(doneEvents.has(at17)&&doneEvents.has(oldPause17))
+ const remaining17=await buildWorkflow()
+ const next17=remaining17.ops.find(o=>o.type==='segment')
+ assert.equal(next17.local,17)
+ assert.equal(next17.route.reseed,42)
+ assert.equal(next17.config.cfg_scale,4)
+ assert(next17.route.lumRanges.includes(lumTag17))
+ assert.equal(next17.route.control.guidance_start,17/24)
+ // A newly placed pause is a future operation too, not an already
+ // consumed scheduled pause that restoration may automatically skip.
+ const freshPause17=uid()
+ stages[0].nodes.push({id:freshPause17,type:'pause',clock:'scheduler',at:17})
+ recompileFuture()
+ assert(plan.findIndex(e=>e.node?.id===freshPause17)>=cursor)
+ const jobs17=jobs.length,oldBranch17=branchID
+ const copy17=$('#newCheckpointBtn').onclick()
+ assert(copy17&&copy17.id!==original17.id&&branchID!==oldBranch17)
+ assert.equal(copy17.state.config._live.id,latent17)
+ assert.equal(copy17.state.activeStep,17)
+ assert(copy17.state.config.master.positive.includes(lumTag17))
+ assert.equal(JSON.stringify(original17.state),saved17)
+ assert.equal(jobs.length,jobs17)
+ assert(!doneEvents.has(freshPause17))
+ for(const id of [...future17,freshPause17])assert(plan.findIndex(e=>e.node?.id===id)>=cursor,'copy skipped boundary node: '+id)
+ // Persisted gallery restoration, not just the in-memory clone.
+ assert(await restoreGalleryImage(copy17.id))
+ assert.equal(config._live.id,latent17)
+ for(const id of [...future17,freshPause17])assert(plan.findIndex(e=>e.node?.id===id)>=cursor,'restore skipped boundary node: '+id)
+ assert(!doneEvents.has(freshPause17))
+ await run()
+ assert.equal(activeStep,17)
+ assert.equal(jobs.length,jobs17)
+ assert(doneEvents.has(freshPause17)&&paused)
+ await run()
+ assert.equal(activeStep,24)
+ assert(jobs.slice(jobs17).some(j=>j.route.lumRanges?.includes(lumTag17)))
+ assert(jobs.slice(jobs17).some(j=>j.route.reseed===42))
+ assert(jobs.slice(jobs17).every(j=>j.route.points[0]>=17))
+ assert.equal(JSON.stringify(original17.state),saved17)
+ assert(await restoreGalleryImage(original17.id))
+ assert(!masterText('positive').includes(lumTag17))
+ assert.equal(config._live.id,latent17)
+ // A reset at the very same boundary must inject noise into the saved
+ // latent, not rewind the browser cursor through the completed checkpoint.
+ setMaster('positive','forest <reset:17:14:seed=123>')
+ const reset17=plan.find(e=>e.type==='noise')
+ assert(reset17&&plan.indexOf(reset17)>=cursor)
+ const resetCopy17=$('#newCheckpointBtn').onclick()
+ assert(resetCopy17&&resetCopy17.state.config._live.id===latent17)
+ const resetJobs17=jobs.length
+ await run()
+ const injected17=jobs.slice(resetJobs17).find(j=>j.route.reset)
+ assert(injected17&&injected17.route.seed===123&&injected17.route.points[0]===14)
+ assert.equal(activeStep,27)
+ assert.equal(JSON.stringify(original17.state),saved17)
+ console.log('Step 17 edited checkpoint: current-boundary luminance, seed, CFG, ControlNet, preview, pause and reset survive copy/restore')
  const diskId='a'.repeat(32),savedDiskApi=apiLive
  const diskSpec={record:diskId,decoded:false,render:false,seed:'101',step:3}
  const diskState={config:{seed:'101',_live:{id:diskId}},stages:[{}]}

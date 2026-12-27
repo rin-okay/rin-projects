@@ -349,7 +349,7 @@ function loadTabState(tab,{skipPause=false}={}){if(liveLock)return;clearInterval
  const pause=nodes.find(x=>x.type==='pause'&&x.clock==='scheduler'&&x.at===at&&Object.keys(x).length===4);
  if(preview&&checkpoint&&pause)stages[0].nodes=nodes.filter(x=>![preview.id,checkpoint.id,pause.id].includes(x.id));
  }syncTagNodes();compile();cursor=restoreCursor(next);if(cursor>=plan.length)paused=false;
- if(skipPause){paused=cursor<plan.length;while(plan[cursor]?.type==='pause'&&plan[cursor].global===activeStep&&plan[cursor].stage===activeStage){doneEvents.add(plan[cursor].node.id);cursor++}}
+ if(skipPause){paused=cursor<plan.length;while(plan[cursor]?.type==='pause'&&plan[cursor].global===activeStep&&plan[cursor].stage===activeStage&&!config.boundaryNewNodes?.includes(plan[cursor].node.id)){doneEvents.add(plan[cursor].node.id);cursor++}}
  draw();if(previewSpec)repaint(previewSpec.render,previewSpec);else repaint();syncActiveTab();persistSaves();renderWorkspaceTabs();renderSaves();if([...backgroundRuns.values()].some(j=>j.branchID===tab.id)){attachBranchRun(tab.id);scheduleRemotePoll()}}
 function chooseTab(id){if(id===branchID)return;let tab=workspaceTabs.find(t=>t.id===id);if(!tab||!leaveEditor())return;galleryRestoreRevision++;gallerySelected=gallery.find(g=>itemSeed(g)===tabSeed(tab)&&((tab.checkpointId&&g.checkpointId===tab.checkpointId)||g.branchTab===id&&g.spec.record===tab.state.previewSpec?.record))?.id??null;loadTabState(tab);attachBranchRun(id);if(remoteId||backgroundRuns.size)scheduleRemotePoll()}
 function nextTabName(base){let n=2,name=base+' '+n;while(workspaceTabs.some(t=>t.name===name)){n++;name=base+' '+n}return name}
@@ -860,7 +860,9 @@ function sameEventStep(a,b){return reorderableEvent(a)&&reorderableEvent(b)&&a.s
 function eventBatches(source){
  let groups=[];
  for(let [i,e] of source.entries()){
-  if(!reorderableEvent(e))continue;
+  // Include ControlNet markers in automatic boundary ordering, although they
+  // are not manually reorderable because their timing follows the scheduler.
+  if(!e?.node||e.type==='step')continue;
   let g=groups.at(-1);
   if(g&&g.indices.at(-1)===i-1&&sameEventStep(source[g.indices[0]],e))g.indices.push(i);
   else groups.push({indices:[i],key:orderKey(e)});
@@ -900,7 +902,7 @@ function eventOrderControls(e){
  let i=plan.findIndex(x=>x.node?.id===e.node.id),group=eventBatches(plan).find(g=>g.indices.includes(i));
  if(!group||group.indices.length<2)return null;
  let j=group.indices.indexOf(i);
- const can=k=>!running&&i>=cursor&&k>=0&&k<group.indices.length&&group.indices[k]>=cursor&&!(e.type==='noise'&&plan[group.indices[k]].type==='noise');
+ const can=k=>!running&&i>=cursor&&k>=0&&k<group.indices.length&&group.indices[k]>=cursor&&reorderableEvent(plan[group.indices[k]])&&!(e.type==='noise'&&plan[group.indices[k]].type==='noise');
  return {up:can(j-1),down:can(j+1),ids:group.indices.map(k=>plan[k].node.id),key:group.key};
 }
 function moveEventOrder(e,direction){
@@ -2130,7 +2132,7 @@ function resetRun({keepDisplay=false}={}){if(config)$('#liveMessage').hidden=tru
  clearInterval(timer);pauseRequested=false;running=false;paused=false;cursor=0;activeStep=0;activeStage=0;doneEvents=new Set();overrides={};liveCfg=null;latentKey=0;lastNoiseSeed=null;previewSpec=null
  ++paintRevision
  if(!keepDisplay){paintedPreviewBranch=null;paintedPreviewSpec=null}
- clearPassNodes();delete config._live;delete config._reset;delete config._baseImage;delete config._pending
+ clearPassNodes();delete config._live;delete config._reset;delete config._baseImage;delete config._pending;delete config.boundaryNewNodes
 }
 const RUN_KEY='forge-timeline-active-v1',RUN_LINKS='forge-timeline-run-links-v2'
 let reportedCfg=null,remoteId=null,remoteOffset=0,remoteReady=false,watchVersion=0,watchTimer=null,remoteSubmitting=false,firstSync=true
@@ -2682,22 +2684,45 @@ function reconnectTimeline(){
  if(document.visibilityState!=='hidden'&&!remoteSubmitting&&!decodingNow)syncRemote().catch(failLive)
 }
 function gridKey(st){return [config.scheduler,config.sampler,st.steps].join('/')}
+// The step number identifies a boundary after sampling, not an executable
+// node slot. Keep completed nodes at that boundary in their historical order;
+// new/remaining nodes must follow them, even if their default type sorts first.
+function preserveBoundaryHistory(previous,oldCursor){
+ if(!oldCursor)return
+ const history=previous.slice(0,oldCursor),last=history.at(-1)
+ if(!last)return
+ const historical=new Map(history.filter(e=>e.node).map((e,i)=>[e.node.id,i]))
+ const oldBoundary=new Set(previous.filter(e=>e.node&&e.stage===last.stage&&e.global===last.global).map(e=>e.node.id))
+ const fresh=plan.filter(e=>e.node&&e.stage===last.stage&&e.global===last.global&&!oldBoundary.has(e.node.id)).map(e=>e.node.id)
+ if(fresh.length)config.boundaryNewNodes=[...new Set([...(config.boundaryNewNodes||[]),...fresh])]
+ let changed=false
+ for(const group of eventBatches(plan)){
+  const events=group.indices.map(i=>plan[i])
+  if(events[0].stage!==last.stage||events[0].global!==last.global)continue
+  const completed=events.filter(e=>historical.has(e.node.id)).sort((a,b)=>historical.get(a.node.id)-historical.get(b.node.id))
+  if(!completed.length)continue
+  const order=[...completed,...events.filter(e=>!historical.has(e.node.id))].map(e=>e.node.id)
+  if(order.every((id,i)=>id===events[i].node.id))continue
+  config.eventOrder={...(config.eventOrder||{}),[group.key]:order}
+  changed=true
+ }
+ if(changed)compile()
+}
 function recompileFuture(newPromptId=null,syncTags=true){
  if(syncTags)syncHiresTags()
  const completed=!!config._live&&config._live.sigma===0&&cursor>=plan.length
-
- let prev=plan[cursor-1],findPrev=()=>prev?plan.findIndex(e=>prev.node?e.node?.id===prev.node.id:(prev.type==='hires'||prev.type==='img2img')?e.id===prev.id:e.type==='step'&&e.global===prev.global):-1;
- compile();
- if(prev&&newPromptId){
-  let anchor=findPrev(),added=plan.findIndex(e=>e.type==='prompt'&&e.node?.pkg===newPromptId&&e.node.action!=='off');
-  if(added>=0&&added<anchor&&plan[added].global===plan[anchor].global){
-   let group=eventBatches(plan).find(g=>g.indices.includes(added)&&g.indices.includes(anchor));
-   if(group){let ids=group.indices.map(i=>plan[i].node.id),id=plan[added].node.id,anchorId=plan[anchor].node.id;ids.splice(ids.indexOf(id),1);ids.splice(ids.indexOf(anchorId)+1,0,id);config.eventOrder={...(config.eventOrder||{}),[group.key]:ids};compile()}
-  }
+ const previous=plan,oldCursor=cursor,prev=previous[oldCursor-1]
+ const find=(old)=>old?plan.findIndex(e=>old.node?e.node?.id===old.node.id:(old.type==='hires'||old.type==='img2img')?e.id===old.id:old.type==='step'&&e.type==='step'&&e.global===old.global):-1
+ compile()
+ preserveBoundaryHistory(previous,oldCursor)
+ // Anchor to completed history, not to an index shifted by insertion.
+ if(prev){
+  let i=find(prev)
+  for(let j=oldCursor-2;i<0&&j>=0;j--)i=find(previous[j])
+  cursor=i>=0?i+1:0
  }
- if(prev){let i=findPrev();cursor=i>=0?i+1:plan.findIndex(e=>e.type==='step'&&e.global===activeStep)+1}
  if(completed){
-  // A new terminal reset sorts before the old render at the same position.
+  // A terminal reset can introduce sampling before the old render.
   cursor=plan.findIndex(e=>e.type==='step'&&e.global===activeStep)+1
   while(cursor<plan.length&&plan[cursor].node&&doneEvents.has(plan[cursor].node.id))cursor++
   paused=cursor<plan.length
@@ -2748,7 +2773,7 @@ function luminanceTagFromEditor(position,length,pass){
  if(range){const end=Number($('#nLumEnd').value);if(!Number.isInteger(end)||position>=end||end>length)throw Error('End must follow start and fit the executed pass');return '<'+passPrefix(pass)+'lumrange:'+['from='+position,'to='+end,'gain='+val('nLumGain'),'shape='+$('#nLumShape').value,...parts].join(':')+'>'}
  return '<lumex:'+parts.join(':')+'>'
 }
-function nodeDialog(old,si=activeStage,at,anchor=null){if(running)return;let n=old?{...old}:{id:uid(),type:'pause',clock:anchor?'executed':'scheduler',at:at??Math.max(0,Math.round(stateAt().p||0)),target:'0.2',recovery:'auto',mode:'matched',added:6,setting:'cfg',value:3};dialog('<div class="sectionhead"><h2>'+(old?'Edit node':'Add node')+'</h2><button id="cancel" class="ghost">Close</button></div><div class="fields"><label>Pass<select id="nPass">'+stages.map((s,i)=>'<option value="'+i+'" '+(i===si?'selected':'')+'>'+esc(s.label)+'</option>')+'</select></label><label>Type<select id="nType">'+['preview','pause','change','noise','luminance','checkpoint','render',...(!old?['control-add','control-remove']:[]),...plugins.keys()].map(t=>'<option value="'+t+'" '+(n.type===t?'selected':'')+'>'+esc(plugins.get(t)?.title||({'control-add':'Add ControlNet','control-remove':'Remove ControlNet',luminance:'Luminance / noise manipulation'}[t])||t)+'</option>')+'</select></label><label>Position basis<select id="nClock"><option value="scheduler">Scheduler position</option><option value="executed">Executed pass step</option></select></label><label>Position<input id="nAt" type="number" min="0" value="'+n.at+'"></label></div><div id="extra"></div><div id="nError" class="notice"></div><div class="actions">'+(old?'<button id="remove" class="danger">Delete</button>':'')+'<button id="save" class="primary">Save node</button></div>');$('#nClock').value=n.clock||'scheduler';
+function nodeDialog(old,si=activeStage,at,anchor=null){if(running)return;const defaultPosition=!old&&at==null&&!anchor;if(defaultPosition){const current=stateAt();anchor={executed:current.local,scheduler:Math.round(current.p||0)};at=anchor.scheduler}let n=old?{...old}:{id:uid(),type:'pause',clock:anchor&&!defaultPosition?'executed':'scheduler',at:at??Math.max(0,Math.round(stateAt().p||0)),target:'0.2',recovery:'auto',mode:'matched',added:6,setting:'cfg',value:3};dialog('<div class="sectionhead"><h2>'+(old?'Edit node':'Add node')+'</h2><button id="cancel" class="ghost">Close</button></div><div class="fields"><label>Pass<select id="nPass">'+stages.map((s,i)=>'<option value="'+i+'" '+(i===si?'selected':'')+'>'+esc(s.label)+'</option>')+'</select></label><label>Type<select id="nType">'+['preview','pause','change','noise','luminance','checkpoint','render',...(!old?['control-add','control-remove']:[]),...plugins.keys()].map(t=>'<option value="'+t+'" '+(n.type===t?'selected':'')+'>'+esc(plugins.get(t)?.title||({'control-add':'Add ControlNet','control-remove':'Remove ControlNet',luminance:'Luminance / noise manipulation'}[t])||t)+'</option>')+'</select></label><label>Position basis<select id="nClock"><option value="scheduler">Scheduler position</option><option value="executed">Executed pass step</option></select></label><label>Position<input id="nAt" type="number" min="0" value="'+n.at+'"></label></div><div id="extra"></div><div id="nError" class="notice"></div><div class="actions">'+(old?'<button id="remove" class="danger">Delete</button>':'')+'<button id="save" class="primary">Save node</button></div>');$('#nClock').value=n.clock||'scheduler';
 let priorClock=$('#nClock').value;
 function changeClock(next){let field=$('#nAt');if(anchor&&Number(field.value)===anchor[priorClock])field.value=anchor[next];$('#nClock').value=next;priorClock=next}
 $('#nClock').onchange=()=>changeClock($('#nClock').value);
@@ -2761,7 +2786,7 @@ if(plug){
  if(type==='seed')$('#randomNodeSeed').onclick=()=>$('#nodeValue').value=crypto.getRandomValues(new Uint32Array(1))[0]
  return
 }if(type==='noise')changeClock('scheduler');$('#extra').innerHTML=type==='noise'?'<div class="fields" style="margin-top:12px"><label>Reset target<input id="nTarget" value="'+esc(n.target??'0.2')+'"></label><label>Noise mode<select id="nMode"><option>matched</option><option>exact</option><option>shared</option></select></label><label>Added steps<select id="nRecovery"><option value="auto">Original trajectory</option><option value="custom">Custom step count</option></select></label><label>Custom step count<input type="number" min="1" max="300" id="nAdded" value="'+(n.added||6)+'"></label><label class="wide">Noise injection seed (blank = automatic)<div class="row"><input style="flex:1" id="nSeed" inputmode="numeric" placeholder="Automatic" value="'+esc(n.noiseSeed??'')+'"><button id="randomNoiseSeed" type="button">Randomize</button></div></label></div><p class="info">Decimal target is a scheduler fraction. Integer is a position. abs0.8 is full-grid denoise strength (approximate here); 50% moves toward starting sigma.</p>':type==='checkpoint'?'<label class="label">Checkpoint name</label><input id="nCheckpointName" value="'+esc(n.name||'Checkpoint')+'"><p class="info">Automatically saves state when reached, without pausing.</p>':type==='change'?'<div class="fields" style="margin-top:12px"><label>Setting<select id="nSetting"><option value="cfg">CFG scale</option><option value="package">Prompt package</option></select></label><label id="changeValue">Value<input id="nValue" type="number" step=".1" value="'+esc(n.setting==='cfg'?n.value:3)+'"></label><label id="pkgSelect" class="wide hide">Package<select id="nPackage">'+packages.map(p=>'<option value="'+p.id+'">'+esc(p.name)+'</option>')+'</select></label></div>':'';if(type==='noise'){$('#nMode').value=n.mode||'matched';$('#nRecovery').value=n.recovery||'auto';let toggle=()=>$('#nAdded').disabled=$('#nRecovery').value==='auto';$('#nRecovery').onchange=toggle;$('#randomNoiseSeed').onclick=()=>{$('#nSeed').value=String(Math.floor(Math.random()*4294967296))};toggle()}if(type==='change'){let set=$('#nSetting');set.value=n.setting||'cfg';let toggle=()=>{let pkg=set.value==='package';$('#pkgSelect').classList.toggle('hide',!pkg);$('#changeValue').innerHTML=pkg?'State<select id="nValue"><option value="on">On</option><option value="off">Off</option></select>':'CFG scale<input id="nValue" type="number" step=".1" value="'+esc(n.setting==='cfg'?n.value:3)+'">';if(pkg){$('#nPackage').value=n.package||packages[0]?.id;$('#nValue').value=n.value==='off'?'off':'on'}};set.onchange=toggle;toggle()}}
-$('#nPass').onchange=()=>{if($('#nType').value==='luminance')extra()};$('#nType').onchange=()=>{if($('#nType').value.startsWith('control-')){$('#nClock').value='scheduler';if(anchor)$('#nAt').value=anchor.scheduler}extra()};extra();$('#save').onclick=()=>{let s=Number($('#nPass').value),st=stages[s],type=$('#nType').value,clock=$('#nClock').value,position=Number($('#nAt').value),err=$('#nError');let relative=anchor?.relative&&s===si&&position===anchor[clock]?anchor.relative:null;if(!Number.isInteger(position)||position<0||(clock==='scheduler'&&position>st.steps)){err.textContent='Enter a valid position in this pass.';return}if(paused||activeStep){let state=stateAt(),bound=clock==='executed'?state.local:state.p;if(s<activeStage||s===activeStage&&position<bound){err.textContent='Choose a future position.';return}}
+$('#nPass').onchange=()=>{if($('#nType').value==='luminance')extra()};$('#nType').onchange=()=>{if($('#nType').value.startsWith('control-')){$('#nClock').value='scheduler';if(anchor)$('#nAt').value=anchor.scheduler}extra()};extra();$('#save').onclick=()=>{let s=Number($('#nPass').value),st=stages[s],type=$('#nType').value,clock=$('#nClock').value,position=Number($('#nAt').value),err=$('#nError');let relative=anchor?.relative&&s===si&&position===anchor[clock]?anchor.relative:null;if(!Number.isInteger(position)||position<0||(clock==='scheduler'&&position>st.steps)){err.textContent='Enter a valid position in this pass.';return}if(paused||activeStep){let state=stateAt(),bound=clock==='executed'?state.local:state.p;if(s<activeStage||s===activeStage&&position<bound){err.textContent='Choose the current position or later. Restore an earlier checkpoint to edit the past.';return}}
 if(type==='control-add'||type==='control-remove'){
  if(clock!=='scheduler'){err.textContent='ControlNet nodes use scheduler positions.';return}
  try{setControlNode(st,type==='control-add'?'on':'off',position)}catch(error){err.textContent=error.message;return}
@@ -2795,7 +2820,7 @@ else if(plugins.has(type)){
 else if(type==='noise'){let oldTag=prevTag,oldMatch=oldTag?locateTag(source,old):null;let trigger=oldMatch&&old.at===position?oldMatch.trigger:String(position);let tag=resetTag(n,s,trigger);let destKey=s===0?'positive':sourceKey;n.tag=tag;n.tagKey=destKey;if(destKey!==sourceKey){if(oldMatch)config.master[sourceKey]=source.slice(0,oldMatch.start)+source.slice(oldMatch.end);let dst=masterText(destKey);config.master[destKey]=dst+(dst?' ':'')+tag}else config.master[sourceKey]=oldMatch?source.slice(0,oldMatch.start)+tag+source.slice(oldMatch.end):source+(source?' ':'')+tag}
 else if(prevTag){let m=locateTag(source,old);if(m)config.master[sourceKey]=source.slice(0,m.start)+source.slice(m.end);delete n.tag;delete n.tagKey;}
 for(let stage of stages)stage.nodes=stage.nodes.filter(x=>x.id!==n.id);st.nodes.push(n);rebuildPackages();syncTagNodes();
-if(relative){let previousPlan=plan,previousRows=rows,previousTotal=total;compile();if(!placeTimelineInsertion(n.id,relative)){
+if(relative){let previousPlan=plan,previousRows=rows,previousTotal=total;compile();preserveBoundaryHistory(previousPlan,cursor);if(!placeTimelineInsertion(n.id,relative)){
  ({config,stages,packages}=rollback);compile();err.textContent='This node cannot be placed on that side of the selected event with the current sigma resets. Choose another position or type.';return;
  }plan=previousPlan;rows=previousRows;total=previousTotal;}
 $('#dialog').close();recompileFuture();scheduleWorkspaceSave()};if(old)$('#remove').onclick=()=>{stages[si].nodes=stages[si].nodes.filter(x=>x.id!==n.id);if(old.tag){let key=old.tagKey||'positive',source=masterText(key),m=locateTag(source,old);if(m)config.master[key]=source.slice(0,m.start)+source.slice(m.end);rebuildPackages();syncTagNodes()}$('#dialog').close();recompileFuture()}}
@@ -3733,7 +3758,7 @@ function galleryRun(item){
  return [...backgroundRuns.values()].find(j=>j.anchor===item.id)
 }
 function galleryDuplicable(item){return isStartingSlot(item)||galleryRestorable(item)}
-function duplicateGalleryImage(id){
+function duplicateGalleryImage(id,{working=false}={}){
  const item=gallery.find(g=>g.id===id)
  if(remoteSubmitting&&isStartingSlot(item)){duplicateAfterSubmit=id;return}
  if(!galleryDuplicable(item))return failLive(Error('This preview has no restorable checkpoint.'))
@@ -3741,7 +3766,8 @@ function duplicateGalleryImage(id){
  // An unsent copy may have been edited since its slot was created.
  const draft=item.pending&&!galleryRun(item)&&workspaceTabs.find(t=>t.id===item.branchTab)?.state
  const useDraft=draft&&!draft.cursor&&!draft.config._live&&draft.config.generationId===item.state.config.generationId
- const state=copyState(useDraft?draft:item.state),branch=uid(),name=nextTabName((item.name||state.branchName||'Checkpoint')+' · copy')
+ const useWorking=working&&canSaveDockCheckpoint()&&!item.pending&&item.spec.record===config._live.id&&item.state.config.generationId===config.generationId
+ const state=useWorking?takeSnapshot():copyState(useDraft?draft:item.state),branch=uid(),name=nextTabName((item.name||state.branchName||'Checkpoint')+' · copy')
  state.branchID=branch;state.branchName=name;state.config.parallelGallery=true
  if(item.pending){
   state.config.generationId=uid()+uid()
@@ -3754,7 +3780,7 @@ function duplicateGalleryImage(id){
   return duplicate
  }
  state.paused=state.activeStep<state.total||!!state.paused
- state.previewSpec=copyState(item.spec)
+ if(!useWorking||state.previewSpec?.record!==item.spec.record)state.previewSpec=copyState(item.spec)
  const cp={id:uid(),ownerTabId:branch,name,created:Date.now(),state}
  checkpoints.unshift(cp)
  const tab={id:branch,name,state,checkpointId:cp.id}
@@ -3817,10 +3843,15 @@ function updateNewCheckpoint(){
 }
 $('#newCheckpointBtn').onclick=()=>{
  const source=selectedCheckpointSource()
- if(source?.pending&&canSaveDockCheckpoint())return createCheckpoint()
+ if(canSaveDockCheckpoint()){
+  // The editor may have changed since its gallery checkpoint was captured.
+  // Clone the edited workspace, never the immutable historical recipe.
+  if(source&&!source.pending&&source.spec.record===config._live.id&&source.state.config.generationId===config.generationId)
+   return duplicateGalleryImage(source.id,{working:true})
+  return createCheckpoint()
+ }
+ // During execution, the immutable selected checkpoint is safe to duplicate.
  if(source)return duplicateGalleryImage(source.id)
- // Pauses can have a latent but no gallery thumbnail yet.
- if(canSaveDockCheckpoint())return createCheckpoint()
  if(running)failLive(Error('Wait for the first checkpoint or render to duplicate this run.'))
 }
 

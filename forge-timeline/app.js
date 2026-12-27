@@ -1690,8 +1690,15 @@ $('#panelApply').onclick=()=>{
  if(!apply.checkpoint||!apply.dtype){$('#panelMessage').textContent='Choose a checkpoint and diffusion type.';return}
  loadPanels({apply})
 }
+// iOS can auto-zoom focused inputs when their effective font size is
+// below 16px. Compensate for the shell's CSS zoom before the tap occurs.
+function promptFocusFontSize(scalePercent){
+ return Math.ceil(16/Math.min(1,scalePercent/100))
+}
 function applyPanelPrefs(){
- $('.shell').style.zoom=prefs.scale/100
+ const shell=$('.shell')
+ shell.style.zoom=prefs.scale/100
+ shell.style.setProperty('--prompt-focus-font-size',promptFocusFontSize(prefs.scale)+'px')
  $('#scaleOutput').textContent=prefs.scale+'%'
  for(const [key,value] of Object.entries(prefs))if(key!=='scale')$('#pref_'+key)[typeof value==='boolean'?'checked':'value']=value
  $('#promptExtras').hidden=!prefs.promptExtras
@@ -2900,8 +2907,12 @@ function updateViewport(){
  const focused=document.activeElement===$('#masterPrompt')&&appView==='generate'&&!$('#promptDeck').hidden&&!activePopout
  const editing=detectPromptKeyboard(promptViewportBaseline,{width:innerWidth,height:innerHeight,visualHeight:v?.height,scale:v?.scale,focused,touch:matchMedia('(pointer: coarse)').matches})
  document.body.classList.toggle('prompt-editing',editing)
- const measure=v?.height>0&&(editing||Math.abs((v.scale||1)-1)<.02)
- for(const [key,n] of Object.entries({h:measure?v.height:innerHeight,top:measure?v.offsetTop:0,w:editing&&measure?v.width:innerWidth,left:editing&&measure?v.offsetLeft:0}))
+ // A zoomed visual viewport is smaller in CSS pixels even without a
+ // keyboard. Keep the editor in layout coordinates at that scale, so it
+ // cannot become permanently compressed into the zoomed viewport.
+ const scale=v?.scale||1,measure=v?.height>0&&Math.abs(scale-1)<.02
+ const height=measure?v.height:editing&&v?.height>0?Math.min(innerHeight,v.height*scale):innerHeight
+ for(const [key,n] of Object.entries({h:height,top:measure?v.offsetTop:0,w:editing&&measure?v.width:innerWidth,left:editing&&measure?v.offsetLeft:0}))
   root.style.setProperty('--viewport-'+key,Math.max(0,n)+'px')
  requestAnimationFrame(()=>{
   if($('#promptDeck').hidden)return

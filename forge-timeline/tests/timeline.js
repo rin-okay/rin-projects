@@ -136,6 +136,15 @@ function testWorkflow(text=testSample){
  if(keyboard({visualHeight:430,touch:false})||keyboard({visualHeight:430,focused:false}))throw Error('Non-prompt or desktop keyboard mode')
  if(keyboard({width:740,height:390,visualHeight:390}))throw Error('Rotation caused fake keyboard')
  if(!keyboard({width:740,height:390,visualHeight:220}))throw Error('Landscape keyboard not recognized')
+ // Scaled prompts must still meet the iOS focus font minimum.
+ for(let scale=80;scale<=120;scale+=5)assert(promptFocusFontSize(scale)*scale/100>=16)
+ assert(promptFocusFontSize(80)===20&&promptFocusFontSize(100)===16)
+ const shell=$('.shell'),savedScale=prefs.scale,savedSetProperty=shell.style.setProperty
+ let focusFont
+ shell.style.setProperty=(name,value)=>{if(name==='--prompt-focus-font-size')focusFont=value}
+ prefs.scale=80;applyPanelPrefs()
+ assert(shell.style.zoom===0.8&&focusFont==='20px')
+ prefs.scale=savedScale;applyPanelPrefs();shell.style.setProperty=savedSetProperty
  // Actual UI toggle path, with the prompt remaining focused after dismissing.
  const savedToggle=document.body.classList.toggle,savedActive=document.activeElement
  const viewportBefore=window.visualViewport,previousWidth=innerWidth,previousHeight=innerHeight
@@ -148,6 +157,16 @@ function testWorkflow(text=testSample){
  if(!promptEditing)throw Error('Visible keyboard failed to hide the dock')
  window.visualViewport.height=740;updateViewport()
  if(promptEditing)throw Error('Dismissed keyboard left the dock hidden')
+ // A pre-existing page zoom plus real keyboard occlusion must not
+ // resize the layout to the reduced visual viewport width.
+ const rootStyle=document.documentElement.style,oldSetProperty=rootStyle.setProperty,viewportCSS={}
+ rootStyle.setProperty=(key,value)=>{viewportCSS[key]=value}
+ window.visualViewport={height:344,width:312,scale:1.25,offsetTop:80,offsetLeft:39}
+ updateViewport()
+ assert(promptEditing&&viewportCSS['--viewport-w']==='390px'&&viewportCSS['--viewport-h']==='430px'&&viewportCSS['--viewport-left']==='0px')
+ window.visualViewport.height=592;updateViewport()
+ assert(!promptEditing&&viewportCSS['--viewport-w']==='390px'&&viewportCSS['--viewport-h']==='740px')
+ rootStyle.setProperty=oldSetProperty
  document.activeElement=savedActive;window.visualViewport=viewportBefore;innerWidth=previousWidth;innerHeight=previousHeight
  document.body.classList.toggle=savedToggle;updateViewport()
  console.log('Prompt keyboard detection: focus, real viewport occlusion, stale focus, zoom and rotation passed')

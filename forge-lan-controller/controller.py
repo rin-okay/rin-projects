@@ -134,11 +134,9 @@ class App:
         def prepare_timeline():
             (self.data/'timeline-enabled').touch()
             health = self.services['forge'].health()
-            if health['listening'] or health['running']:
-                if not all((timeline/p).is_file() for p in timeline_update.REQUIRED):
-                    raise ValueError('Timeline installation requires Forge stopped. Restart Forge first.')
-                return self.services['forge'].update_status or 'Installed version · restart Forge to check updates'
-            return timeline_update.update_managed(Path(forge['cwd']), True)
+            return timeline_update.update_managed(
+                Path(forge['cwd']), True,
+                forge_running=health['listening'] or health['running'])
         self.services['timeline'].prepare = prepare_timeline
         def prepare_forge():
             include = timeline.exists() or (self.data/'timeline-enabled').exists()

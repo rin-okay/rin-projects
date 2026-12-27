@@ -67,17 +67,21 @@ class ManagedUpdates(unittest.TestCase):
         self.lum.mkdir()
         (self.lum/'local.json').write_text('keep')
 
-    def fake_zip(self, bad=False):
+    def fake_zip(self, bad=False, overrides=None):
         data=io.BytesIO()
+        files = {}
+        for name,(source,required) in u.MANAGED.items():
+            for p in required:
+                files[source+'/'+p] = 'not valid python !!!' if bad and name=='forge-lum-experiment' else 'pass'
+        files.update(overrides or {})
         with zipfile.ZipFile(data,'w') as z:
-            for name,(source,required) in u.MANAGED.items():
-                for p in required:
-                    z.writestr('repo/'+source+'/'+p, 'not valid python !!!' if bad and name=='forge-lum-experiment' else 'pass')
+            for path,content in files.items():
+                z.writestr('repo/'+path,content)
         return data.getvalue()
 
-    def apply(self, sha='a', bad=False, include=True):
-        with patch.object(u,'fetch',side_effect=[json.dumps({'object':{'sha':sha*40}}).encode(),self.fake_zip(bad)]) as fetch:
-            result=u.update_managed(self.root,include)
+    def apply(self, sha='a', bad=False, include=True, running=False, overrides=None):
+        with patch.object(u,'fetch',side_effect=[json.dumps({'object':{'sha':sha*40}}).encode(),self.fake_zip(bad,overrides)]) as fetch:
+            result=u.update_managed(self.root,include,forge_running=running)
             return result, fetch.call_count
 
     def test_single_revision_preserve_local_and_skip_optional(self):
@@ -110,6 +114,56 @@ class ManagedUpdates(unittest.TestCase):
             self.assertIn('Using installed',self.apply('b')[0])
         for name in ['forge-timeline','forge-lum-experiment']:
             self.assertEqual((self.extensions/name/'.github-revision').read_text().strip(),'a'*40)
+
+    def test_live_timeline_update_leaves_other_extensions_untouched(self):
+        self.apply()
+        target = self.extensions/'forge-timeline'
+        (target/'local.json').write_text('keep')
+        changes = {'forge-timeline/app.js':'new UI',
+                   'forge-timeline/workflow.py':'x=1',
+                   'forge-timeline/tests/probe.py':'x=2',
+                   'extensions/forge-lum-experiment/lumex_core.py':'x=3'}
+        result,count=self.apply('b',running=True,overrides=changes)
+        self.assertIn('Updated',result)
+        self.assertEqual(count,2)
+        self.assertEqual((target/'app.js').read_text(),'new UI')
+        self.assertEqual((target/'workflow.py').read_text(),'x=1')
+        self.assertEqual((target/'local.json').read_text(),'keep')
+        self.assertEqual((target/'.github-revision').read_text().strip(),'b'*40)
+        self.assertEqual((self.lum/'lumex_core.py').read_text(),'pass')
+        self.assertEqual((self.lum/'.github-revision').read_text().strip(),'a'*40)
+        self.assertEqual(self.apply('b',running=True)[1],1)
+        self.apply('b',overrides=changes)
+        self.assertEqual((self.lum/'lumex_core.py').read_text(),'x=3')
+
+    def test_live_native_changes_defer_entire_timeline_revision(self):
+        self.apply()
+        target = self.extensions/'forge-timeline'
+        for path in ['scripts/rin_timeline.py','scripts/new_hook.py','preload.py',
+                     'bridge_helper.py','style.css','javascript/native.js']:
+            with self.subTest(path=path):
+                changes = {'forge-timeline/'+path:'x=1','forge-timeline/app.js':'new UI'}
+                before = {p.relative_to(target):p.read_bytes() for p in target.rglob('*') if p.is_file()}
+                self.assertIn('restart Forge',self.apply('b',running=True,overrides=changes)[0])
+                after = {p.relative_to(target):p.read_bytes() for p in target.rglob('*') if p.is_file()}
+                self.assertEqual(after,before)
+        self.assertIn('Updated',self.apply('b',overrides=changes)[0])
+        self.assertEqual((target/'app.js').read_text(),'new UI')
+        self.assertEqual((target/'javascript/native.js').read_text(),'x=1')
+
+    def test_live_missing_install_requires_forge_restart(self):
+        with self.assertRaisesRegex(ValueError,'Restart Forge first'):
+            self.apply(running=True)
+        self.assertFalse((self.extensions/'forge-timeline').exists())
+
+    def test_live_bad_source_and_offline_preserve_version(self):
+        self.apply()
+        target=self.extensions/'forge-timeline'
+        self.assertIn('Using installed',self.apply('b',running=True,
+            overrides={'forge-timeline/workflow.py':'not valid python !'})[0])
+        with patch.object(u,'fetch',side_effect=OSError('offline')):
+            self.assertIn('Using installed',u.update_managed(self.root,True,forge_running=True))
+        self.assertEqual((target/'.github-revision').read_text().strip(),'a'*40)
 
     def test_optional_update_without_timeline(self):
         result,count=self.apply(include=False)

@@ -198,6 +198,15 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(status,200)
         return {'X-CSRF-Token':json.loads(data)['csrf']}
 
+    def test_timeline_prepare_checks_updates_with_live_forge(self):
+        for running,listening in [(True,True),(True,False),(False,True),(False,False)]:
+            with self.subTest(running=running,listening=listening), \
+                    patch.object(self.app.services['forge'], 'health',
+                                 return_value={'running':running,'listening':listening}), \
+                    patch('controller.timeline_update.update_managed', return_value='Updated') as update:
+                self.assertEqual(self.app.services['timeline'].prepare(),'Updated')
+                update.assert_called_once_with(self.root, True, forge_running=running or listening)
+
     def test_no_password_host_origin_csrf(self):
         self.assertEqual(self.request('/api/status')[0],200)
         self.assertEqual(self.request('/',headers={'Host':'evil.example:7869'})[0],403)

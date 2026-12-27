@@ -56,61 +56,32 @@ def extract(raw, target, subdir=SUBDIR, required=REQUIRED):
 
 
 def bridge_files(root):
-    folder=root/'scripts'
-    return {p.relative_to(root).as_posix():p.read_bytes() for p in folder.rglob('*.py')} if folder.exists() else {}
+    """Files Forge loads or may import, excluding companion-only modules.
+
+    Include native UI files and startup hooks as well as scripts. Unknown
+    Python modules are treated as potential bridge dependencies.
+    """
+    companion_only = {'companion.py', 'workflow.py', 'verify.py'}
+    files = {}
+    for path in root.rglob('*'):
+        rel = path.relative_to(root)
+        if not path.is_file() or '__pycache__' in rel.parts or rel.parts[0] == 'tests':
+            continue
+        name = rel.as_posix()
+        native = (rel.parts[0] in {'scripts', 'javascript', 'preload.py', 'install.py',
+                                   'style.css', 'metadata.ini'}
+                  or (len(rel.parts) == 1 and rel.name.startswith('requirements'))
+                  or (path.suffix == '.py' and name not in companion_only))
+        if native:
+            files[name] = path.read_bytes()
+    return files
 
 
 def update(target, forge_running):
-    target=Path(target)
-    target.parent.mkdir(parents=True,exist_ok=True)
-    marker=target/'.github-revision'
-    previous=marker.read_text().strip() if marker.exists() else ''
-    installed=all((target/p).is_file() for p in REQUIRED)
-    try:
-        ref=json.loads(fetch('https://api.github.com/repos/'+REPO+'/git/ref/heads/main',256*1024))
-        sha=ref['object']['sha']
-        if not re.fullmatch('[0-9a-f]{40}',sha):
-            raise ValueError('Invalid GitHub revision')
-        if installed and previous==sha:
-            return 'Current · '+sha[:8]
-        raw=fetch('https://codeload.github.com/'+REPO+'/zip/'+sha)
-        # Stage outside extensions so Forge cannot discover an unfinished script.
-        with tempfile.TemporaryDirectory(prefix='timeline-stage-',dir=target.parent.parent) as tmp:
-            stage=Path(tmp)/SUBDIR
-            stage.mkdir()
-            extract(raw,stage)
-            if installed and all((target/p.relative_to(stage)).is_file()
-                    and (target/p.relative_to(stage)).read_bytes()==p.read_bytes()
-                    for p in stage.rglob('*') if p.is_file()):
-                # Check for removed tracked files by only taking this shortcut when revision
-                # is already known. Otherwise install once to establish a clean baseline.
-                if previous and {p.relative_to(stage).as_posix() for p in stage.rglob('*') if p.is_file()} == {
-                    p.relative_to(target).as_posix() for p in target.rglob('*') if p.is_file()
-                    and '__pycache__' not in p.parts and p.name!='.github-revision'}:
-                    marker.write_text(sha+'\n')
-                    return 'Current · '+sha[:8]
-            if forge_running and bridge_files(target)!=bridge_files(stage):
-                if installed:
-                    return 'Update waiting · restart Forge (then Timeline)'
-                raise ValueError('Timeline bridge installation requires Forge stopped. Restart Forge first.')
-            (stage/'.github-revision').write_text(sha+'\n')
-            backup=target.parent.parent/'.timeline-previous'
-            if backup.exists():
-                shutil.rmtree(backup)
-            if target.exists():
-                target.rename(backup)
-            try:
-                stage.rename(target)
-            except BaseException:
-                if backup.exists() and not target.exists():
-                    backup.rename(target)
-                raise
-        return 'Updated · '+sha[:8]
-    except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
-        if installed:
-            return 'Using installed version · '+str(exc)
-        raise ValueError('Timeline update failed: '+str(exc)) from exc
-
+    """Legacy Timeline-only call using the same staged update policy."""
+    target = Path(target)
+    return _update_selected(target.parent.parent, {target.name: (SUBDIR, REQUIRED)},
+                            forge_running, target_root=target.parent)
 
 
 # Only update these Rin-owned extensions; optional extensions are never installed
@@ -132,14 +103,26 @@ def regular_tree(path):
             raise ValueError('Linked extension path: '+str(item))
 
 
-def update_managed(root, include_timeline):
+def update_managed(root, include_timeline, forge_running=False):
     root = Path(root)
     extensions = root/'extensions'
     selected = {name: (source, required) for name, (source, required) in MANAGED.items()
                 if (include_timeline if name == SUBDIR else (extensions/name).is_dir())}
+    # While Forge is live, only consider Timeline. Other native extensions
+    # are updated by the existing Forge-start path, never a companion restart.
+    if forge_running:
+        selected = {name: spec for name, spec in selected.items() if name == SUBDIR}
+    return _update_selected(root, selected, forge_running)
+
+
+def _update_selected(root, selected, forge_running, target_root=None):
+    extensions = target_root if target_root is not None else root/'extensions'
     if not selected:
         return ''
-    installed = all((extensions/name).is_dir() for name in selected)
+    installed = all(all((extensions/name/p).is_file() for p in required)
+                    for name, (_, required) in selected.items())
+    if forge_running and not installed:
+        raise ValueError('Timeline bridge installation requires Forge stopped. Restart Forge first.')
     try:
         if extensions.exists():
             st = extensions.lstat()
@@ -178,6 +161,8 @@ def update_managed(root, include_timeline):
                 else:
                     stage.mkdir(parents=True)
                 shutil.copytree(incoming,stage,dirs_exist_ok=True)
+                if forge_running and bridge_files(target) != bridge_files(stage):
+                    return 'Update waiting · restart Forge (then Timeline)'
                 (stage/'.github-revision').write_text(sha+'\n')
             # Retain the previous installed directories outside Forge's
             # extension discovery tree. Roll back the whole batch on failure.

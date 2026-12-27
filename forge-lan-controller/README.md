@@ -213,9 +213,16 @@ installed versions. Files removed from GitHub are not automatically deleted.
 When Forge is restarted through the controller, a running controller-managed
 Timeline companion is stopped and restarted automatically. An unmanaged
 Timeline listener prevents updates; the controller does not terminate it.
-Starting Timeline while Forge is running uses the existing installation
-rather than replacing live Python code; restart Forge to check for updates.
-Starting Timeline while Forge is stopped can install/update the managed set.
+Starting or restarting Timeline while Forge is running checks GitHub and
+updates Timeline independently. Changes to its HTML, JavaScript, CSS and
+companion-only Python modules can be installed without interrupting Forge
+or losing its in-memory checkpoints. If Forge-loaded files change (including
+the bridge, native UI files, startup hooks or potential Python dependencies),
+the controller leaves the installed version untouched and reports
+`Update waiting · restart Forge (then Timeline)`. Restart Forge when ready
+to apply that revision. Optional native extensions still update on Forge
+startup, independently of a Timeline-only update. Starting Timeline while
+Forge is stopped can install/update the managed set.
 
 The Timeline service stops only its own background process. A submitted
 generation belongs to the Forge worker and may finish even if the companion

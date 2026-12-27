@@ -130,6 +130,11 @@ latents. Saved image URLs remain viewable. Saved Favorites files are independent
 
 ### Editable branches and PC-owned queue
 
+New immediately adds a blank gallery slot. Hold it and choose Duplicate or
+tap New checkpoint to edit a copy of the starting recipe before any image
+exists. The first saved checkpoint or render fills the same slot. Ordinary
+previews and pauses leave it blank.
+
 Hold an existing restorable checkpoint/render thumbnail and choose Duplicate
 to create an independent checkpoint and editable timeline within the same seed tab. This works
 during sampling and does not pause the original run. The rotating arrow

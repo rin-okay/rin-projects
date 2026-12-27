@@ -176,9 +176,9 @@ const blankMetadata='Steps: 30, Sampler: Euler a, Schedule type: Automatic, CFG 
 let config, stages, packages, raw=blankMetadata, imported={}, plan=[], rows=[], total=0, cursor=0, running=false, paused=false, timer=null, pauseRequested=false, doneEvents=new Set(), overrides={}, liveCfg=null, lastPreview=null, activeStep=0, activeStage=0;
 let gallery=[], gallerySelected=null;
 // Old versions kept the first ordinary preview of each generation as a
-// gallery item. Only explicitly saved checkpoints and renders belong here.
+// gallery item. Keep step-zero slots until their first checkpoint or render arrives.
 function galleryHistoryEntries(items){
- return items.filter(g=>g?.spec?.record&&g.src&&(g.checkpointId||g.spec.render===true)).slice(0,96)
+ return items.filter(g=>isStartingSlot(g)||g?.spec?.record&&g.src&&(g.checkpointId||g.spec.render===true)).slice(0,96)
 }
 try{
  const saved=JSON.parse(localStorage.getItem('timeline-gallery-v1')||'[]')
@@ -196,6 +196,29 @@ function galleryState(item){
  return state?.config?._live?.id&&state.config._live.id===item?.spec?.record&&state.stages?.length?state:null
 }
 function galleryRestorable(item){return !!galleryState(item)&&item.latentAvailable!==false}
+function isStartingSlot(g){
+ return !!(g?.pending&&g.spec?.step===0&&g.state?.config?.generationId&&g.state.stages?.length&&g.branchTab===g.state.branchID)
+}
+function startingSlot(state){
+ return gallery.find(g=>g.pending&&g.branchTab===state.branchID&&g.state.config.generationId===state.config.generationId)
+}
+function addStartingSlot(){
+ const item={id:uid(),pending:true,branchTab:branchID,branch:branchName,created:Date.now(),spec:{step:0,seed:config.seed},state:takeSnapshot()}
+ gallery.unshift(item);gallery=gallery.slice(0,96);gallerySelected=item.id
+ storeGallery();renderGallery()
+ return item
+}
+function insertGalleryItem(item){
+ // Parallel runs can share a seed. Only fill this generation's own slot.
+ const slot=startingSlot(item.state)
+ if(slot){
+  item.id=slot.id;item.created=slot.created;item.branchTab=slot.branchTab
+  gallery[gallery.indexOf(slot)]=item
+ }else{
+  gallery.unshift(item);gallery.sort((a,b)=>b.created-a.created);gallery=gallery.slice(0,96)
+ }
+ storeGallery()
+}
 function addGalleryCheckpoint(src,spec){
  if(!spec?.render||!spec.record||config._live?.id!==spec.record)return null
  const existing=gallery.find(g=>!g.checkpointId&&g.spec.record===spec.record&&!!g.spec.decoded===!!spec.decoded)
@@ -209,7 +232,7 @@ function addGalleryCheckpoint(src,spec){
  state.paused=state.cursor<plan.length
  delete state.config.waitForPreview
  const item={id:uid(),src,spec:copyState(spec),branch:branchName,created:Date.now(),state,unread:!!detachedReplay,branchTab:config.parallelGallery||detachedReplay?branchID:null}
- gallery.unshift(item);gallery=gallery.slice(0,96);storeGallery()
+ insertGalleryItem(item)
  return item
 }
 // A manually saved or scheduled checkpoint is a separate gallery history
@@ -225,7 +248,7 @@ function galleryFromCheckpoint(cp,{select=false}={}){
   state.previewSpec=copyState(spec)
   delete state.config.waitForPreview
   item={id:'checkpoint-'+cp.id,checkpointId:cp.id,name:cp.name,src:imagePath(rec.id,decoded,format),spec,branch:state.branchName,created:cp.created,state,unread:!!detachedReplay,branchTab:state.config.parallelGallery||detachedReplay?state.branchID:null}
-  gallery.unshift(item);gallery.sort((a,b)=>b.created-a.created);gallery=gallery.slice(0,96);storeGallery()
+  insertGalleryItem(item)
  }
  cp.galleryAdded=true
  if(item&&select)gallerySelected=item.id
@@ -458,7 +481,7 @@ function chooseSeed(seed){
   renderGallery();return
  }
  const item=items.find(g=>galleryRestorable(g))
- if(!item){if(items.length){lightboxGallery=items.slice().reverse();openLightbox('gallery',items.length-1)}return}
+ if(!item){const image=items.find(g=>g.src);if(image)openGalleryImage(image.id);return}
  if(!leaveEditor())return
  const state=copyState(item.state),id=uid()
  state.branchID=id;state.branchName='Seed '+seed;state.previewSpec=copyState(item.spec)
@@ -2061,7 +2084,7 @@ async function paintLive(render=false,saved=null,record=false,decoded=false){
  const fmt=imageFormat(saved?.format||(decoded?rec?.decoded_format:rec?.format));
  const src=id?imagePath(id,decoded,fmt):stages[0].img2img?config.img2imgImage?.data:null
  if(config.waitForPreview&&!id)return
- if(!src){dockZoom.reset();$('#dockImage').hidden=true;$('#dockImage').removeAttribute('src');c.width=480;c.height=270;previewSpec=null;paintedPreviewSpec=null;paintedPreviewBranch=null;gallerySelected=null;renderGallery();return}
+ if(!src){dockZoom.reset();$('#dockImage').hidden=true;$('#dockImage').removeAttribute('src');c.width=480;c.height=270;previewSpec=null;paintedPreviewSpec=null;paintedPreviewBranch=null;gallerySelected=startingSlot({branchID,config})?.id??null;renderGallery();return}
  const img=await loadPixels(src)
  if(rev!==paintRevision)return
  c.width=img.width;c.height=img.height;c.getContext('2d').drawImage(img,0,0)
@@ -2069,8 +2092,8 @@ async function paintLive(render=false,saved=null,record=false,decoded=false){
  const spec=saved||{step:activeStep,sigma:rec?.sigma??0,width:c.width,height:c.height,seed:config.seed,latentKey,lastNoiseSeed,record:id,render,decoded,format:fmt,metadata:id?currentMetadata(activeStage):null,folder:stages[0].img2img?'img2img':'txt2img',branch:branchName}
  previewSpec=copyState(spec);paintedPreviewBranch=branchID;paintedPreviewSpec=copyState(spec)
  lastPreview=spec.step
- const matches=g=>g.spec.record===id&&!!g.spec.decoded===decoded
- gallerySelected=(gallery.find(g=>g.id===gallerySelected&&matches(g))||gallery.find(g=>g.branchTab===branchID&&matches(g))||gallery.find(matches))?.id??null
+ const matches=g=>!!id&&g.spec.record===id&&!!g.spec.decoded===decoded
+ gallerySelected=(gallery.find(g=>g.id===gallerySelected&&matches(g))||gallery.find(g=>g.branchTab===branchID&&matches(g))||gallery.find(matches)||startingSlot({branchID,config}))?.id??null
  if(record&&id){
   const item=addGalleryCheckpoint(src,spec)
   if(item)gallerySelected=item.id
@@ -2095,6 +2118,7 @@ function resetRun(){if(config)$('#liveMessage').hidden=true;
 }
 const RUN_KEY='forge-timeline-active-v1',RUN_LINKS='forge-timeline-run-links-v2'
 let reportedCfg=null,remoteId=null,remoteOffset=0,remoteReady=false,watchVersion=0,watchTimer=null,remoteSubmitting=false,firstSync=true
+let duplicateAfterSubmit=null
 let backgroundRuns=new Map(),remoteStatus='running',remoteAnchor=null,detachedReplay=false
 function saveRunLinks(){
  try{
@@ -2412,6 +2436,7 @@ async function startNew(){
  if(stages[0].img2img&&!config.img2imgImage)return failLive(Error('Choose an img2img source image first.'))
  const nextSeed=newGenerationSeed(config)
  if(seedCapacityFull(seedKey(nextSeed)))return failLive(Error(seedCapacityMessage))
+ gallery=gallery.filter(g=>!g.pending||g.branchTab!==branchID)
  const different=seedKey(nextSeed)!==seedKey(config.seed)
  if(different&&(config._live||config._baseImage)){
   syncActiveTab();branchID=uid();branchName='Original';gallerySelected=null
@@ -2421,7 +2446,7 @@ async function startNew(){
  if(backgroundRuns.size)config.parallelGallery=true
  config.seed=nextSeed
  config.waitForPreview=true
- draw();persistSaves()
+ draw();addStartingSlot();persistSaves()
  return run()
 }
 async function hiresNow(){
@@ -2455,7 +2480,13 @@ async function run(forceHires=false){
   config.generationId??=uid()+uid()
  if(stages[0].img2img&&!config.img2imgImage&&!config._live&&activeStage===0)return failLive(Error('Choose an img2img source image first.'))
  if(String(config.seed).trim()==='-1'||!String(config.seed).trim())config.seed=String(crypto.getRandomValues(new Uint32Array(1))[0])
- compile();liveLock=running=remoteSubmitting=true;pauseRequested=false
+ compile()
+ const slot=startingSlot({branchID,config})
+ if(slot){
+  gallerySelected=slot.id
+  if(!config._live&&!cursor){slot.state=takeSnapshot();slot.spec.seed=config.seed;storeGallery()}
+ }
+ liveLock=running=remoteSubmitting=true;pauseRequested=false
  renderTimeline();renderPackages();configUI();uiState();renderSaves()
  try{
   for(const key of ['positive','hrpositive']){
@@ -2472,11 +2503,18 @@ async function run(forceHires=false){
   const submitted=await workflowRequest({action:'start',id:remoteId,enqueue:backgroundRuns.size>0,...payload});remoteStatus=submitted.status||remoteStatus
   registerSeed(key);persistSaves();renderGallery()
  }catch(e){
-  if(!remoteId||e.rejected){endRemote();if(e.rejected)watchTimer=setTimeout(syncRemote,250);failLive(e);return}
+  if(!remoteId||e.rejected){
+   duplicateAfterSubmit=null
+   if(slot&&!cursor&&!config._live){gallery=gallery.filter(g=>g!==slot);gallerySelected=null;storeGallery()}
+   endRemote();renderGallery();if(e.rejected)watchTimer=setTimeout(syncRemote,250);failLive(e);return}
   // Lost acknowledgement: query this exact ID. Never resubmit generation.
  }
  remoteSubmitting=false;uiState()
  if(pauseRequested)await pauseLive()
+ if(duplicateAfterSubmit){
+  const id=duplicateAfterSubmit;duplicateAfterSubmit=null
+  if(duplicateGalleryImage(id))return
+ }
  await syncRemote()
 }
 function reconnectTimeline(){
@@ -3216,7 +3254,7 @@ function paintLightbox({preserveZoom=false}={}){
  $('#viewerImports').hidden=!isBrowser;syncViewerLocks();browserRendered='';scheduleBrowserWindow();
 }
 function selectBrowserItem(item){if(!item)return;let index=browserItems.findIndex(i=>i.id===item.id);if(index>=0)openLightbox('browser',index)}
-function openGalleryImage(id){lightboxGallery=seedGallery().slice().reverse();let index=lightboxGallery.findIndex(g=>g.id===id);if(index>=0)openLightbox('gallery',index)}
+function openGalleryImage(id){lightboxGallery=seedGallery().filter(g=>g.src).reverse();let index=lightboxGallery.findIndex(g=>g.id===id);if(index>=0)openLightbox('gallery',index)}
 let galleryRestoreRevision=0
 async function restoreGalleryImage(id,{keepViewer=false,transient=null}={}){
  const revision=++galleryRestoreRevision
@@ -3264,10 +3302,9 @@ function removeGalleryImage(id){
  storeGallery();renderGallery();browserCloseDetail();reconcileGalleryRetention()
 }
 function openDockPreview(){
- if(!previewSpec&&!seedGallery().length)return;
- if(!previewSpec){openGalleryImage(seedGallery()[0].id);return}
+ if(!previewSpec){const image=seedGallery().find(g=>g.src);if(image)openGalleryImage(image.id);return}
  let src=previewSpec.record?imagePath(previewSpec.record,!!previewSpec.decoded,previewSpec.format):$('#dockImage').getAttribute('src');if(!src)return;
- lightboxGallery=seedGallery().slice().reverse();
+ lightboxGallery=seedGallery().filter(g=>g.src).reverse();
  let match=lightboxGallery.findIndex(g=>g.id===gallerySelected&&g.src===src);
  if(match<0)match=lightboxGallery.findIndex(g=>g.src===src);
  if(match>=0){openLightbox('gallery',match);return}
@@ -3511,12 +3548,27 @@ function galleryRun(item){
  if(remoteId&&remoteAnchor===item.id)return {id:remoteId,branchID,status:remoteStatus}
  return [...backgroundRuns.values()].find(j=>j.anchor===item.id)
 }
+function galleryDuplicable(item){return isStartingSlot(item)||galleryRestorable(item)}
 function duplicateGalleryImage(id){
  const item=gallery.find(g=>g.id===id)
- if(!galleryRestorable(item))return failLive(Error('This preview has no restorable checkpoint.'))
+ if(remoteSubmitting&&isStartingSlot(item)){duplicateAfterSubmit=id;return}
+ if(!galleryDuplicable(item))return failLive(Error('This preview has no restorable checkpoint.'))
  if(!leaveEditor())return
- const state=copyState(item.state),branch=uid(),name=nextTabName((item.name||state.branchName||'Checkpoint')+' · copy')
+ // An unsent copy may have been edited since its slot was created.
+ const draft=item.pending&&!galleryRun(item)&&workspaceTabs.find(t=>t.id===item.branchTab)?.state
+ const useDraft=draft&&!draft.cursor&&!draft.config._live&&draft.config.generationId===item.state.config.generationId
+ const state=copyState(useDraft?draft:item.state),branch=uid(),name=nextTabName((item.name||state.branchName||'Checkpoint')+' · copy')
  state.branchID=branch;state.branchName=name;state.config.parallelGallery=true
+ if(item.pending){
+  state.config.generationId=uid()+uid()
+  delete state.config.waitForPreview
+  state.paused=false;state.previewSpec=null
+  const tab={id:branch,name,state}
+  workspaceTabs.push(tab);loadTabState(tab)
+  const duplicate=addStartingSlot()
+  scheduleRemotePoll()
+  return duplicate
+ }
  state.paused=state.activeStep<state.total||!!state.paused
  state.previewSpec=copyState(item.spec)
  const cp={id:uid(),ownerTabId:branch,name,created:Date.now(),state}
@@ -3533,7 +3585,7 @@ function openGalleryMenu(anchor,id){
  const item=gallery.find(g=>g.id===id)
  if(!item)return
  closeDockMenu();const menu=$('#dockMenu');dockMenuAnchor=anchor;anchor.setAttribute('aria-expanded','true')
- menu.innerHTML='<div class="dock-menu-caption">'+esc(item.name||item.branch||'Checkpoint')+'</div><button type="button" role="menuitem" data-gallery-duplicate '+(galleryRestorable(item)?'':'disabled')+'>Duplicate</button>'
+ menu.innerHTML='<div class="dock-menu-caption">'+esc(item.name||item.branch||'Checkpoint')+'</div><button type="button" role="menuitem" data-gallery-duplicate '+(galleryDuplicable(item)?'':'disabled')+'>Duplicate</button>'
  positionDockMenu(anchor,'above')
  menu.querySelector('[data-gallery-duplicate]').onclick=()=>{closeDockMenu();duplicateGalleryImage(id)}
 }
@@ -3545,7 +3597,7 @@ async function selectGallery(id,{keepViewer=false}={}){
   if(owner!==branchID)chooseTab(owner)
   if(owner!==branchID)return
   if(item.unread){item.unread=false;storeGallery()}
-  if(job){gallerySelected=item.id;renderGallery();return}
+  if(job||item.pending){gallerySelected=item.id;renderGallery();return}
   if(running||liveLock)return keepViewer?null:openGalleryImage(id)
   return restoreGalleryImage(id,{keepViewer})
  }
@@ -3558,8 +3610,8 @@ function renderGallery(){
  updateNewCheckpoint();renderWorkspaceTabs()
  const items=seedGallery(),root=$('#galleryList'),latest=items[0]?.id??null,scroll=root.scrollLeft,atEnd=root.scrollWidth-root.clientWidth-scroll<8
  const html=items.length?items.slice().reverse().map(g=>{
-  const job=galleryRun(g),status=job?.status==='queued'?'Queued':job?'Generating':'',title=(galleryRestorable(g)?'Restore ':'View ')+(g.name||g.branch)+' · step '+g.spec.step+(status?' · '+status:'')+(g.unread?' · Unread':'')
-  return '<button class="gallery-thumb '+(g.id===gallerySelected?'selected ':'')+(g.unread?'unread ':'')+(job?'job-active':'')+'" data-gallery="'+esc(g.id)+'" title="'+esc(title)+'" aria-pressed="'+String(g.id===gallerySelected)+'" aria-label="'+esc(title)+'" aria-haspopup="menu" aria-expanded="false"><img src="'+esc(g.src)+'" alt="">'+(g.checkpointId?'<span class="gallery-cp-mark" aria-hidden="true">◆</span>':'')+(job?'<span class="gallery-job-mark '+(job.status==='queued'?'queued':'')+'" aria-hidden="true">'+(job.status==='queued'?'◷':'↻')+'</span>':'')+'</button>'
+  const job=galleryRun(g),status=job?.status==='queued'?'Queued':job?'Generating':'',title=(g.pending?'Starting settings · ':galleryRestorable(g)?'Restore ':'View ')+(g.name||g.branch)+' · step '+g.spec.step+(status?' · '+status:'')+(g.unread?' · Unread':'')
+  return '<button class="gallery-thumb '+(g.pending?'pending ':'')+(g.id===gallerySelected?'selected ':'')+(g.unread?'unread ':'')+(job?'job-active':'')+'" data-gallery="'+esc(g.id)+'" title="'+esc(title)+'" aria-pressed="'+String(g.id===gallerySelected)+'" aria-label="'+esc(title)+'" aria-haspopup="menu" aria-expanded="false">'+(g.pending?'':'<img src="'+esc(g.src)+'" alt="">')+(g.checkpointId?'<span class="gallery-cp-mark" aria-hidden="true">◆</span>':'')+(job?'<span class="gallery-job-mark '+(job.status==='queued'?'queued':'')+'" aria-hidden="true">'+(job.status==='queued'?'◷':'↻')+'</span>':'')+'</button>'
  }).join(''):'<span class="gallery-empty">No checkpoints or renders yet</span>'
  if(html!==renderedGallery){
   renderedGallery=html;root.innerHTML=html
@@ -3571,14 +3623,15 @@ function renderGallery(){
 
 function selectedCheckpointSource(){
  // A transient progress preview may clear gallerySelected while sampling.
- const id=remoteId?remoteAnchor:gallerySelected
- return id&&seedGallery().find(g=>g.id===id&&galleryRestorable(g))
+ const id=remoteId?remoteAnchor||startingSlot({branchID,config})?.id:gallerySelected
+ return id&&seedGallery().find(g=>g.id===id&&galleryDuplicable(g))
 }
 function updateNewCheckpoint(){
  $('#newCheckpointBtn').disabled=decodingNow||(!running&&!selectedCheckpointSource()&&!canSaveDockCheckpoint())
 }
 $('#newCheckpointBtn').onclick=()=>{
  const source=selectedCheckpointSource()
+ if(source?.pending&&canSaveDockCheckpoint())return createCheckpoint()
  if(source)return duplicateGalleryImage(source.id)
  // Pauses can have a latent but no gallery thumbnail yet.
  if(canSaveDockCheckpoint())return createCheckpoint()
@@ -3760,7 +3813,7 @@ function reconcileImages(records,images=[]){
   const id=viewerSamples[i].file
   if(id.length===32&&!exists(id,viewerSamples[i].decoded))viewerSamples.splice(i,1)
  }
- gallery=gallery.filter(item=>exists(item.spec.record,item.spec.decoded))
+ gallery=gallery.filter(item=>item.pending||exists(item.spec.record,item.spec.decoded))
  for(const item of gallery)if(galleryState(item))item.latentAvailable=latents.has(item.spec.record)
  expiredLatents.clear()
  for(const id of protectedRecords())if(!latents.has(id))expiredLatents.add(id)

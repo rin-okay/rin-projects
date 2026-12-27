@@ -510,7 +510,7 @@ function testWorkflow(text=testSample){
  toggleSeedLock()
  document.visibilityState='hidden'
  await startNew()
- if(tabCheckpoints().length||archive[0].id!==checkpoint.id||gallery.length!==oldGallery||config.generationId===firstGeneration||config.seed!=='123')throw Error('New generation with seed lock')
+ if(tabCheckpoints().length||archive[0].id!==checkpoint.id||gallery.length!==oldGallery+1||!gallery[0].pending||config.generationId===firstGeneration||config.seed!=='123')throw Error('New generation with seed lock')
  document.visibilityState='visible'
  await syncRemote()
  if(gallery.length!==oldGallery+1||seedGallery()[0].spec.record!==config._live.id||!seedGallery().some(g=>g.checkpointId===checkpoint.id)||seedOrder.filter(k=>k==='123').length!==1)throw Error('Locked seed history lost')
@@ -751,10 +751,10 @@ function testWorkflow(text=testSample){
  draw()
  document.visibilityState='hidden'
  await startNew()
- const disconnectedId=remoteId
+ const disconnectedId=remoteId,slotId=gallerySelected
  document.visibilityState='visible';await syncRemote()
  const firstPreview=seedGallery().find(g=>g.spec.step===5),finalPreview=seedGallery()[0]
- if(seedGallery().length!==2||!firstPreview?.checkpointId||!galleryRestorable(firstPreview)||!records.some(r=>r.id===firstPreview.spec.record)||finalPreview.spec.step!==12||!finalPreview.spec.render||seedGallery().some(g=>[4,8].includes(g.spec.step)))throw Error('Ordinary previews entered gallery or checkpoint/render missing')
+ if(seedGallery().length!==2||!firstPreview?.checkpointId||firstPreview.id!==slotId||!galleryRestorable(firstPreview)||!records.some(r=>r.id===firstPreview.spec.record)||finalPreview.spec.step!==12||!finalPreview.spec.render||seedGallery().some(g=>[4,8].includes(g.spec.step)))throw Error('Ordinary previews entered gallery or checkpoint/render missing')
  const stalePreview={id:'old-preview',src:'preview.webp',spec:{record:'old-preview',step:4,render:false}}
  if(JSON.stringify(galleryHistoryEntries([stalePreview,...gallery]))!==JSON.stringify(gallery))throw Error('Legacy preview-only gallery migration')
  const persistedHistory=JSON.stringify(gallery)
@@ -784,11 +784,11 @@ function testWorkflow(text=testSample){
  draw()
  const oldHistory=JSON.stringify(gallery)
  document.visibilityState='hidden';await startNew()
- if(JSON.stringify(gallery)!==JSON.stringify(JSON.parse(oldHistory).filter(g=>seedOrder.includes(itemSeed(g)))))throw Error('New cleared retained seed history')
+ if(!gallery[0].pending||JSON.stringify(gallery.slice(1))!==JSON.stringify(JSON.parse(oldHistory).filter(g=>seedOrder.includes(itemSeed(g)))))throw Error('New cleared retained seed history')
  document.visibilityState='visible';await syncRemote()
- if(!paused||activeStep!==8||seedGallery().length||previewSpec.record!==config._live.id||$('#dockImage').src!==imagePath(config._live.id,false,config._live.format))throw Error('Preview/pause created thumbnail or lost live image')
+ if(!paused||activeStep!==8||seedGallery().length!==1||!gallery[0].pending||previewSpec.record!==config._live.id||$('#dockImage').src!==imagePath(config._live.id,false,config._live.format))throw Error('Preview/pause created thumbnail or lost live image')
  const pauseId=config._live.id
- if(addGalleryCheckpoint(imagePath(pauseId),previewSpec)!==null||seedGallery().length)throw Error('Preview bypassed render-only history')
+ if(addGalleryCheckpoint(imagePath(pauseId),previewSpec)!==null||seedGallery().length!==1)throw Error('Preview bypassed render-only history')
  const savedPause=$('#newCheckpointBtn').onclick()
  if(seedGallery().length!==1||gallery[0].checkpointId!==savedPause.id||gallery[0].spec.record!==pauseId)throw Error('Explicit checkpoint from paused preview missing')
  await run()
@@ -884,6 +884,29 @@ function testWorkflow(text=testSample){
  completeQueue=true;document.visibilityState='visible';await syncRemote()
  assert(branchID===newTab&&config.seed==='9876'&&!running&&gallery.some(g=>g.spec.seed==='9876'&&g.spec.render),JSON.stringify({branchID,newTab,seed:config.seed,running,paused,activeStep,gallery:gallery.map(g=>[g.spec.seed,g.spec.render,g.unread])}))
  assert(gallery.some(g=>g.unread))
+ clearTimeout(watchTimer);requests.length=0;simulations.clear();completeQueue=false
+ document.visibilityState='hidden'
+ const submitting=startNew()
+ const blank=gallery[0]
+ assert(blank.pending&&!blank.src&&gallerySelected===blank.id&&remoteSubmitting)
+ assert(galleryHistoryEntries([blank]).length===1&&galleryDuplicable(blank)&&!galleryRestorable(blank))
+ assert(!$('#newCheckpointBtn').disabled)
+ $('#newCheckpointBtn').onclick()
+ await submitting
+ const startRun=requests[0].id,blankCopy=gallery[0]
+ assert(galleryRun(blank).id===startRun)
+ assert(blankCopy.pending&&blankCopy.id!==blank.id&&!liveLock&&!running&&activeStep===0&&backgroundRuns.has(startRun))
+ assert(config.seed===blank.state.config.seed&&!config._live&&config.generationId!==blank.state.config.generationId)
+ setMaster('positive','edited at step zero');draw()
+ await run()
+ assert(requests[1].enqueue&&requests[1].base.config.master.positive==='edited at step zero'&&requests[0].base.config.master.positive!=='edited at step zero')
+ await selectGallery(blank.id);assert(remoteId===startRun&&liveLock)
+ await selectGallery(blankCopy.id);assert(remoteId===requests[1].id&&liveLock)
+ completeQueue=true;document.visibilityState='visible';await syncRemote()
+ const filled=gallery.find(g=>g.id===blank.id),edited=gallery.find(g=>g.id===blankCopy.id)
+ assert(filled.src&&edited.src&&filled.unread&&!edited.unread&&galleryRestorable(filled)&&galleryRestorable(edited))
+ assert(filled.spec.record!==edited.spec.record&&!filled.pending&&!edited.pending)
+ console.log('Duplicated empty New slot and filled both queued slots independently')
  workflowRequest=priorWorkflow;clearTimeout(watchTimer)
  console.log('Duplicate while running, independent edit, PC queue, branch selection, focus and unread result passed')
 

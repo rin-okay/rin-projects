@@ -517,7 +517,7 @@ function renderWorkspaceTabs(){
   seedMarkup=html;strip.innerHTML=html
   strip.querySelectorAll('[data-seed-tab]').forEach(b=>bindDockHold(b,()=>chooseSeed(b.dataset.seedTab),()=>openSeedMenu(b,b.dataset.seedTab),'horizontal'))
  }
- if(shownSeed!==key&&strip.clientWidth){
+ if(shownSeed!==key&&strip.clientWidth&&seedOrder.includes(key)){
   shownSeed=key
   const selected=strip.querySelector('.active')
   if(selected){const r=selected.getBoundingClientRect(),v=strip.getBoundingClientRect();if(r.left<v.left)strip.scrollLeft-=v.left-r.left;else if(r.right>v.right)strip.scrollLeft+=r.right-v.right}
@@ -1946,7 +1946,7 @@ function uiState(){
   $('#stateTitle').textContent='Image only'
   $('#runBtn').disabled=$('#collapsedRunBtn').disabled=true
  }
- $('#newBtn').disabled=running||decodingNow
+ $('#newBtn').disabled=decodingNow||remoteSubmitting||(liveLock&&(!remoteId||!remoteReady))
  $('#extendBtn').disabled=expiredSelection()||running||decodingNow||config._live?.sigma!==0||!finished
  $('#hiresNow').disabled=!canHiresNow()
  $('#seedDisplay').textContent='Seed '+config.seed
@@ -2419,7 +2419,7 @@ async function syncRemote(){
   liveLock=running=true;paused=false;remoteReady=true
   renderTimeline();renderPackages();configUI();renderSaves()
  }
- $('#liveMessage').hidden=true
+ if($('#liveMessage').textContent!=='Queue full ×')$('#liveMessage').hidden=true
  const before=previewSpec
  try{
   registerSeed(seedKey(config.seed))
@@ -2441,23 +2441,39 @@ async function syncRemote(){
   failLive(e)
  }
 }
+function queueFull(){
+ failLive(Error('Queue full'))
+}
 async function startNew(){
- if(liveLock||decodingNow)return
+ if(decodingNow||remoteSubmitting||(liveLock&&(!remoteId||!remoteReady)))return
  if(stages[0].img2img&&!config.img2imgImage)return failLive(Error('Choose an img2img source image first.'))
- const nextSeed=newGenerationSeed(config)
- if(seedCapacityFull(seedKey(nextSeed)))return failLive(Error(seedCapacityMessage))
- gallery=gallery.filter(g=>!g.pending||g.branchTab!==branchID)
- const different=seedKey(nextSeed)!==seedKey(config.seed)
- if(different&&(config._live||config._baseImage)){
-  syncActiveTab();branchID=uid();branchName='Original';gallerySelected=null
- }else archiveCurrent()
+ const sourceBranch=liveLock&&remoteId?branchID:null
+ let nextSeed
+ if(sourceBranch){
+  // A seed identifies a tab. Leave even a locked source intact on its own tab.
+  const used=new Set([...seedOrder,seedKey(config.seed),...workspaceTabs.map(tabSeed)])
+  do{nextSeed=newGenerationSeed({})}while(used.has(nextSeed))
+ }else nextSeed=newGenerationSeed(config)
+ if(seedCapacityFull(seedKey(nextSeed)))return queueFull()
+ if(sourceBranch){
+  if(!leaveEditor())return
+  branchID=uid();branchName='Original';gallerySelected=null
+  config.seedLocked=false
+  ++paintRevision
+ }else{
+  gallery=gallery.filter(g=>!g.pending||g.branchTab!==branchID)
+  const different=seedKey(nextSeed)!==seedKey(config.seed)
+  if(different&&(config._live||config._baseImage)){
+   syncActiveTab();branchID=uid();branchName='Original';gallerySelected=null
+  }else archiveCurrent()
+ }
  resetRun()
  config.generationId=uid()+uid()
  if(backgroundRuns.size)config.parallelGallery=true
  config.seed=nextSeed
  config.waitForPreview=true
  draw();addStartingSlot();persistSaves()
- return run()
+ return run(false,sourceBranch)
 }
 async function hiresNow(){
  if(!canHiresNow())return
@@ -2479,7 +2495,7 @@ async function hiresNow(){
  paused=true
  return run(true)
 }
-async function run(forceHires=false){
+async function run(forceHires=false,sourceBranch=null){
  if(running)return pauseLive()
  if(liveLock)return
  if(expiredSelection())return failLive(Error('This image is viewable only. Start a new generation or reset to replay.'))
@@ -2516,7 +2532,23 @@ async function run(forceHires=false){
   if(!remoteId||e.rejected){
    duplicateAfterSubmit=null
    if(slot&&!cursor&&!config._live){gallery=gallery.filter(g=>g!==slot);gallerySelected=null;storeGallery()}
-   endRemote();renderGallery();if(e.rejected)watchTimer=setTimeout(syncRemote,250);failLive(e);return}
+   // A rejected start never acquired a PC job. Return to the source without
+   // acknowledging an unaccepted ID or keeping an orphaned workspace.
+   rememberRun(null);remoteId=null
+   endRemote()
+   if(sourceBranch&&backgroundRuns.size){
+    const rejectedBranch=branchID
+    chooseTab(sourceBranch)
+    if(branchID===sourceBranch){
+     workspaceTabs=workspaceTabs.filter(t=>t.id!==rejectedBranch)
+     persistSaves()
+    }
+   }
+   renderGallery()
+   if(e.rejected&&!backgroundRuns.size&&!remoteId)watchTimer=setTimeout(syncRemote,250)
+   if(/queue is full/i.test(e.message))return queueFull()
+   failLive(e);return
+  }
   // Lost acknowledgement: query this exact ID. Never resubmit generation.
  }
  remoteSubmitting=false;uiState()

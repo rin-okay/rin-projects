@@ -46,6 +46,7 @@ workflowRequest=async request=>{
  return simulation.state
 }
 imageBytes=async(src)=> {if(!src)throw Error('Choose an img2img source image first.');return 'xxx'}
+const displayError=failLive
 failLive=e=>{throw e}
 function testWorkflow(text=testSample){
  importMeta(text)
@@ -923,6 +924,7 @@ function testWorkflow(text=testSample){
  assert(filled.src&&edited.src&&filled.unread&&!edited.unread&&galleryRestorable(filled)&&galleryRestorable(edited))
  assert(filled.spec.record!==edited.spec.record&&!filled.pending&&!edited.pending)
  console.log('Duplicated empty New slot and filled both queued slots independently')
+ const queuedFixture=workflowRequest
  workflowRequest=priorWorkflow;clearTimeout(watchTimer)
  console.log('Duplicate while running, independent edit, PC queue, branch selection, focus and unread result passed')
 
@@ -991,6 +993,44 @@ function testWorkflow(text=testSample){
  loadSaves();migrateSeedTabs()
  assert(!seedOrder.length&&!config._live&&seedKey(config.seed)===null&&!previewSpec)
  console.log('Seed pin persistence, capacity, unpin, protected jobs and deleting inactive, selected and last tabs passed')
+
+ // New during both sampling and queueing gets an independent seed tab.
+ workflowRequest=queuedFixture;requests.length=0;simulations.clear();completeQueue=false
+ document.visibilityState='hidden'
+ importMeta('trees\\nSteps: 5, Sampler: Euler a, Seed: 456, Size: 736x432')
+ config.seedLocked=true
+ await startNew()
+ const firstQueuedSlot=gallerySelected,firstQueuedBranch=branchID
+ const initialTabs=workspaceTabs.length
+ workflowRequest=async d=>{if(d.action==='start')throw Object.assign(Error('Timeline queue is full (12 waiting runs)'),{rejected:true});return queuedFixture(d)}
+ await assert.rejects($('#newBtn').onclick(),/Queue full/)
+ assert(branchID===firstQueuedBranch&&remoteId===requests[0].id&&running&&liveLock&&gallerySelected===firstQueuedSlot)
+ assert(workspaceTabs.length===initialTabs&&gallery.length===1&&!backgroundRuns.size)
+ workflowRequest=queuedFixture
+ for(let i=1;i<5;i++){
+  assert(!$('#newBtn').disabled)
+  await $('#newBtn').onclick()
+  assert(requests[i].enqueue&&requests[i].base.activeStep===0&&!requests[i].base.config._live)
+  assert(requests[i].base.config.master.positive===requests[0].base.config.master.positive)
+  assert(seedOrder.length===i+1&&seedOrder.at(-1)===config.seed&&remoteStatus==='queued')
+  assert(backgroundRuns.size===i&&galleryRun(gallery[0]).id===remoteId)
+ }
+ assert(backgroundRuns.get(requests[0].id).state.config.seedLocked)
+ const fullQueueState=()=>JSON.stringify([seedOrder,branchID,remoteId,gallerySelected,gallery,workspaceTabs])
+ const fullState=fullQueueState()
+ const throwError=failLive;failLive=displayError
+ await $('#newBtn').onclick()
+ assert(requests.length===5&&fullQueueState()===fullState&&!$('#liveMessage').hidden&&$('#liveMessage').textContent==='Queue full ×')
+ await selectGallery(firstQueuedSlot)
+ assert(branchID===firstQueuedBranch&&config.seedLocked&&remoteId===requests[0].id)
+ await $('#newBtn').onclick()
+ assert(requests.length===5&&branchID===firstQueuedBranch)
+ failLive=throwError
+ completeQueue=true;document.visibilityState='visible';await syncRemote()
+ assert(!backgroundRuns.size&&!running&&seedOrder.every(k=>seedGallery(k).some(g=>g.spec.render)))
+ workflowRequest=priorWorkflow;clearTimeout(watchTimer)
+ for(const key of [...seedOrder])deleteSeed(key)
+ console.log('New while running and queued, seed isolation, full queue and background completion passed')
 
  // Native fields and a numbered tag describe one and the same pass.
  importMeta('forest <hr1fix:1.5:0.25:24:5:upscaler=4xUltrasharp_4xUltrasharpV10>\\nNegative prompt: fog\\nSteps: 32, CFG scale: 5, Seed: 3744956773, Size: 856x576, Sampler: Euler a, Schedule type: Automatic, Hires upscale: 1.5, Hires steps: 24, Hires CFG Scale: 5, Denoising strength: 0.25, Hires upscaler: 4xUltrasharp_4xUltrasharpV10')

@@ -19,6 +19,9 @@ cucumber, vivid color, masterpiece, detailed illustration,
 Negative prompt: bad quality, blurry, watermark, [busy background::0.3], [harsh shadows:0.5]
 Steps: 34, Sampler: Euler a, Schedule type: Automatic, CFG scale: 6, Seed: 2677143280, Size: 864x488, Model: chenkinNoobXLCKXL_v02, Model hash: 18d4d20789, Denoising strength: 0.25, RNG: CPU, Original Size: 864x488, Hires Module 1: Use same choices, Hires upscale: 1.5, Lora hashes: "Cartoony_Illustrious_Style: fc326ec1b14a", Emphasis: Original, Hires upscaler: Latent, Hires steps: 24, Hires CFG Scale: 5, Version: neo-2.26, Source Identifier: Stable Diffusion web UI`;
 
+const markup=fs.readFileSync('index.html','utf8')
+assert(/id="createCheckpointBtn"[^>]*disabled><\/button>/.test(markup))
+assert(markup.includes('>New checkpoint</button>')&&!markup.includes('lastCheckpointBtn'))
 const script=fs.readFileSync('app.js','utf8')
 vm.runInThisContext(script,{filename:'app.js'})
 global.testSample=sample;
@@ -124,7 +127,7 @@ function testWorkflow(text=testSample){
  console.log('Original metadata upload, file-read errors, truncated input and request timeouts passed')
 
  if(masterText('positive')||stages.length!==1||config.img2imgImage||viewerSamples.length)throw Error('Demo content at startup')
- if(!$('#createCheckpointBtn').disabled||$('#createCheckpointBtn').onclick()!==undefined||checkpoints.length)throw Error('Cannot create checkpoint without latent')
+ if(!$('#newCheckpointBtn').disabled||$('#newCheckpointBtn').onclick()!==undefined||checkpoints.length)throw Error('Cannot create checkpoint without latent')
  // Simulate iOS focus without keyboard, delayed opening, dismissal without
  // blur, browser chrome, pinch zoom and a browser resizing both viewports.
  const baseline={width:0,height:0}
@@ -340,8 +343,8 @@ function testWorkflow(text=testSample){
  stages[0].nodes.push({id:editID,type:'preview',clock:'scheduler',at:20})
  recompileFuture()
  const editJobs=jobs.length,editGallery=JSON.stringify(gallery),editCursor=cursor,editLatent=config._live.id
- if($('#createCheckpointBtn').disabled)throw Error('Checkpoint create disabled at pause')
- const newCP=$('#createCheckpointBtn').onclick()
+ if($('#newCheckpointBtn').disabled)throw Error('Checkpoint create disabled at pause')
+ const newCP=createCheckpoint()
  if(!newCP||newCP.id===originalCP.id||newCP.state.config._live.id!==editLatent||newCP.state.cursor!==editCursor||newCP.state.activeStep!==12||!newCP.state.stages[0].nodes.some(n=>n.id===editID))throw Error('Edited checkpoint not saved')
  const editedGallery=gallery[0],originalGallery=gallery.find(g=>g.checkpointId===originalCP.id)
  if(JSON.stringify(originalCP.state)!==oldStateJson||jobs.length!==editJobs||JSON.stringify(gallery.slice(1))!==editGallery||workspaceTabs.find(t=>t.id===branchID).checkpointId!==newCP.id||!protectedRecords().includes(editLatent))throw Error('Checkpoint save changed history or sampler')
@@ -355,7 +358,7 @@ function testWorkflow(text=testSample){
  restoreSnapshot(newCP,false,true)
  if(!stages[0].nodes.some(n=>n.id===editID)||config._live.id!==editLatent||activeStep!==12)throw Error('Edited checkpoint cannot restore')
  liveLock=true;uiState()
- if(!$('#createCheckpointBtn').disabled||$('#createCheckpointBtn').onclick()!==undefined)throw Error('Checkpoint save during busy state')
+ if(createCheckpoint()!==undefined)throw Error('Checkpoint save during busy state')
  liveLock=false;restoreSnapshot(originalCP,false,true)
  removeGalleryImage(editedGallery.id);removeCheckpoint(newCP.id)
  console.log('Create checkpoint: independent gallery versions sharing one latent, with stable selection and no sampling')
@@ -786,7 +789,7 @@ function testWorkflow(text=testSample){
  if(!paused||activeStep!==8||seedGallery().length||previewSpec.record!==config._live.id||$('#dockImage').src!==imagePath(config._live.id,false,config._live.format))throw Error('Preview/pause created thumbnail or lost live image')
  const pauseId=config._live.id
  if(addGalleryCheckpoint(imagePath(pauseId),previewSpec)!==null||seedGallery().length)throw Error('Preview bypassed render-only history')
- const savedPause=createCheckpoint()
+ const savedPause=$('#newCheckpointBtn').onclick()
  if(seedGallery().length!==1||gallery[0].checkpointId!==savedPause.id||gallery[0].spec.record!==pauseId)throw Error('Explicit checkpoint from paused preview missing')
  await run()
  if(seedGallery().length!==2||!gallery[0].spec.render||gallery[1].checkpointId!==savedPause.id||activeStep!==12)throw Error('Resume overwrote checkpoint or added ordinary thumbnail')
@@ -836,7 +839,10 @@ function testWorkflow(text=testSample){
  await run()
  const originRun=remoteId
  assert(running&&liveLock&&galleryRun(source)?.id===originRun)
- const duplicate=duplicateGalleryImage(source.id)
+ assert(!$('#newCheckpointBtn').disabled)
+ gallerySelected=null;renderGallery();renderSaves()
+ assert(!$('#newCheckpointBtn').disabled)
+ const duplicate=$('#newCheckpointBtn').onclick()
  assert(duplicate&&branchID!==originTab&&!running&&!liveLock&&backgroundRuns.has(originRun))
  const copyTab=branchID
  assert(duplicate.spec.record===source.spec.record)

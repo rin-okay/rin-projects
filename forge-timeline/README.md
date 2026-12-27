@@ -128,6 +128,22 @@ Hold and select **Delete tab** to remove an idle collection after confirmation,
 including its checkpoints and timelines. Saved files are unaffected. Forge restarts still invalidate in-memory
 latents. Saved image URLs remain viewable. Saved Favorites files are independent of eviction.
 
+### Generate many
+
+Hold **New**, enter 1–10,000 images and tap **Generate many**. The PC starts
+one fresh seed at a time, even when the phone disconnects. Each image uses
+the original recipe. An existing job finishes first and does not count
+toward the requested total. The counter above **Stop** shows the current
+image number. The last five seed tabs rotate as usual, with pinned tabs
+taking priority. Completed outputs remain on disk.
+
+**Pause** holds the batch. Edit the current checkpoint or a copy and tap
+**Resume** to continue that image. Later images use the original recipe.
+Scheduled pauses also wait for Resume. **Stop** cancels the remaining batch
+and asks the current image to pause at a step boundary. A paused batch keeps
+the Stop button until stopped or completed. Errors end the batch. Restarting
+the companion clears its in-memory queue.
+
 ### Editable branches and PC-owned queue
 
 New immediately adds a blank gallery slot. Hold it and choose Duplicate or

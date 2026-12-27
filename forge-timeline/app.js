@@ -159,7 +159,7 @@ function applyEffects(e,ctx,effects){
  }
  if(e.type==='noise'&&e.target<e.p){
   const explicit=e.node.noiseSeed!=null&&e.node.noiseSeed!==''&&e.node.noiseSeed!=='auto'
-  c._reset={autoSeed:!explicit,target:e.target,beforeSeed:c._reseed,seed:injectionSeed(e,c),mode:explicit&&e.node.mode==='shared'?'exact':e.node.mode}
+  c._reset={fromBase:!explicit&&c._noiseSeed==null,autoSeed:!explicit,target:e.target,beforeSeed:c._reseed,seed:injectionSeed(e,c),mode:explicit&&e.node.mode==='shared'?'exact':e.node.mode}
   delete c._reseed
  }
  if(e.type==='hires'){
@@ -263,6 +263,7 @@ function migrateGalleryCheckpoints(){
 }
 let seedOrder=[],seedFocus={},pinnedSeeds=new Set()
 let dockMenuAnchor=null;
+let many=null,manyTimer=null,manyPolling=false,manyFollow=null,manyCatchingUp=false,manyVersion=0
 let archive=[], workspaceKey=uid()+uid()
 function archiveCurrent(){
  const old=tabCheckpoints()
@@ -387,6 +388,7 @@ function toggleSeedPin(seed){
  if(!seedOrder.includes(seed))return
  if(pinnedSeeds.has(seed))pinnedSeeds.delete(seed)
  else{
+  if(many&&pinnedSeeds.size>=4)return failLive(Error('Keep one tab unpinned while Generate many is active.'))
   // Do not take the last available slot while a new seed awaits its PC acknowledgement.
   if(remoteSubmitting&&!seedOrder.includes(seedKey(config.seed))&&seedOrder.length>=5&&!seedOrder.some(k=>k!==seed&&canEvictSeed(k)))
    return failLive(Error('Wait for the new seed to start before pinning this tab.'))
@@ -395,7 +397,7 @@ function toggleSeedPin(seed){
  persistSaves();renderWorkspaceTabs()
 }
 function seedBusy(seed){
- return seedJobs(seed).length>0||(seedKey(config.seed)===seed&&(liveLock||running||decodingNow||remoteSubmitting))
+ return (many&&workspaceTabs.some(t=>tabSeed(t)===seed&&t.state.config.generationId===many.generation))||seedJobs(seed).length>0||(seedKey(config.seed)===seed&&(liveLock||running||decodingNow||remoteSubmitting))
 }
 function deleteSeed(seed){
  if(!seedOrder.includes(seed))return
@@ -1947,7 +1949,7 @@ function uiState(){
   $('#stateTitle').textContent='Image only'
   $('#runBtn').disabled=$('#collapsedRunBtn').disabled=true
  }
- $('#newBtn').disabled=decodingNow||remoteSubmitting||(liveLock&&(!remoteId||!remoteReady))
+ renderManyButton()
  $('#extendBtn').disabled=expiredSelection()||running||decodingNow||config._live?.sigma!==0||!finished
  $('#hiresNow').disabled=!canHiresNow()
  $('#seedDisplay').textContent=config.seed
@@ -2162,6 +2164,8 @@ function attachBranchRun(id){
  rememberRun(remoteId);saveRunLinks();draw();renderGallery()
 }
 function acknowledgeRun(id){
+ seenMany.add(id)
+ if(many)scheduleMany(0)
  // The PC keeps unreviewed results pinned until the browser has recorded them.
  workflowRequest({action:'ack',id,protect:protectedRecords()}).then(()=>{if(!backgroundRuns.size&&!remoteId)reconcileGalleryRetention()}).catch(()=>{})
 }
@@ -2214,6 +2218,7 @@ async function pollBackground(token){
   try{replayBackground(job,result)}
   catch(e){job.ready=false;job.offset=0;failLive(e);continue}
   if(!['queued','running'].includes(result.status)){
+   if(many?.current===job.id)many.status=result.status
    backgroundRuns.delete(job.id)
    persistSaves();acknowledgeRun(job.id)
    if(result.error)failLive(Error(result.error))
@@ -2302,7 +2307,10 @@ async function buildWorkflow(forceHires=false){
   }
   const scripts=c.panelScripts?.[panelModeKey()]
   if(scripts&&Object.keys(scripts).length)route.panels={img2img:!!stages[0].img2img,scripts:copyState(scripts)}
-  ops.push({type:'segment',config:settingsAt(e,ctx),route,recipe:recipes[e.stage],hires:!hasParent&&!!e.stage,local:e.local-1,global:e.global-1})
+  // Explicit pass and scheduled noise seeds stay fixed when the PC rolls another seed.
+  const useBaseSeed=st.seed==null
+  const seedMask=reset?.fromBase?(route.seed^(Number(c.seed)||123))>>>0:undefined
+  ops.push({type:'segment',useBaseSeed,seedMask,config:settingsAt(e,ctx),route,recipe:recipes[e.stage],hires:!hasParent&&!!e.stage,local:e.local-1,global:e.global-1})
   hasParent=true;position=points.at(-1);delete c._reset;delete c._reseed
  }
  return {base,ops}
@@ -2432,6 +2440,7 @@ async function syncRemote(){
   activeStep=result.step;reportedCfg=result.cfg;pauseRequested=result.stop
   if(!['queued','running'].includes(result.status)){
    if(config._live&&!(previewSpec?.decoded&&previewSpec.record===config._live.id))captureRemote(cursor>=plan.length)
+   if(many?.current===remoteId)many.status=result.status
    endRemote()
    if(result.error)failLive(Error(result.error))
   }else{
@@ -2448,12 +2457,88 @@ async function syncRemote(){
 function queueFull(){
  failLive(Error('Queue full'))
 }
-async function startNew(){
+function renderManyButton(){
+ const button=$('#newBtn')
+ button.disabled=remoteSubmitting||(!many&&(decodingNow||(liveLock&&(!remoteId||!remoteReady))))
+ button.textContent=many?many.index+'/'+many.total+'\nStop':'New'
+ button.style.whiteSpace='pre-line'
+ button.style.fontSize=many&&many.total>=1000?'11px':''
+ button.title=many?'Stop Generate many':'New generation · hold for Generate many'
+}
+function manyDialog(){
+ if(many||remoteSubmitting)return
+ dialog('<div class="sectionhead"><h2>Generate many</h2></div><label>Images<input id="manyCount" type="number" inputmode="numeric" min="1" max="10000" step="1" required value="10"></label><div class="actions"><button class="primary" id="save">Generate many</button></div>',{confirmation:true})
+ const field=$('#manyCount')
+ $('#save').onclick=()=>{
+  if(!field.reportValidity()||many)return
+  $('#dialog').close()
+  startNew(field.valueAsNumber)
+ }
+ field.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();$('#save').click()}}
+ field.focus();field.select()
+}
+function scheduleMany(delay=500){
+ clearTimeout(manyTimer)
+ manyTimer=setTimeout(pollMany,delay)
+}
+async function stopMany(){
+ if(!many)return
+ try{
+  const result=await workflowRequest({action:'stopMany',workspace:workspaceKey,id:many.id})
+  ++manyVersion;many=result.batch;manyCatchingUp=!!result.runs?.length
+  renderManyButton();scheduleMany(0);scheduleRemotePoll()
+ }catch(e){failLive(e)}
+}
+const seenMany=new Set()
+async function pollMany(){
+ if(manyPolling||remoteSubmitting){scheduleMany();return}
+ if(document.visibilityState==='hidden')return
+ manyPolling=true
+ const version=manyVersion
+ let pending=false
+ try{
+  const state=await workflowRequest({action:'many',workspace:workspaceKey})
+  if(version!==manyVersion)return
+  if(!Array.isArray(state.runs)||remoteSubmitting){pending=remoteSubmitting;return}
+  many=state.batch
+  renderManyButton()
+  // Reconcile one automatic run at a time, including results produced offline.
+  const next=state.runs.find(r=>!seenMany.has(r.id)&&r.id!==remoteId&&!backgroundRuns.has(r.id))
+  manyCatchingUp=!!next
+  if(!next)return
+  pending=true
+  if(remoteId===next.batch||backgroundRuns.has(next.batch)||decodingNow)return
+  if([remoteId,...backgroundRuns.keys()].some(id=>state.runs.some(r=>r.id===id)))return
+  const result=await workflowRequest({action:'sync',id:next.id,restore:true,since:0})
+  if(version!==manyVersion||!result.base||remoteSubmitting||decodingNow||remoteId===next.id||backgroundRuns.has(next.id))return
+  const base=result.base,key=seedKey(base.config.seed)
+  if(seedCapacityFull(key))return
+  const focus=!liveLock&&!remoteId&&(branchID===manyFollow||branchID===next.previous||branchID===next.origin)
+  if(focus)syncActiveTab()
+  registerSeed(key)
+  const tab={id:base.branchID,name:base.branchName,state:base}
+  workspaceTabs.push(tab)
+  const slot={id:uid(),pending:true,branchTab:tab.id,branch:tab.name,created:Date.now(),spec:{step:0,seed:key},state:copyState(base)}
+  gallery.unshift(slot);gallery=gallery.slice(0,96);storeGallery()
+  backgroundRuns.set(next.id,{...next,anchor:slot.id,offset:0,ready:true,state:base})
+  if(focus){
+   manyFollow=tab.id;gallerySelected=slot.id
+   loadTabState(tab)
+  }
+  persistSaves();saveRunLinks();renderGallery();scheduleRemotePoll()
+ }catch(e){pending=!e.rejected;if(e.rejected&&many)failLive(e)}
+ finally{
+  manyPolling=false
+  if(many||pending)scheduleMany()
+ }
+}
+async function startNew(count=0){
+ if(many){if(!count)return stopMany();return}
  if(decodingNow||remoteSubmitting||(liveLock&&(!remoteId||!remoteReady)))return
  if(stages[0].img2img&&!config.img2imgImage)return failLive(Error('Choose an img2img source image first.'))
  const sourceBranch=liveLock&&remoteId?branchID:null
  let nextSeed
- if(sourceBranch){
+ if(sourceBranch||count){
   // A seed identifies a tab. Leave even a locked source intact on its own tab.
   const used=new Set([...seedOrder,seedKey(config.seed),...workspaceTabs.map(tabSeed)])
   do{nextSeed=newGenerationSeed({})}while(used.has(nextSeed))
@@ -2473,10 +2558,11 @@ async function startNew(){
  resetRun({keepDisplay:true})
  config.generationId=uid()+uid()
  if(backgroundRuns.size)config.parallelGallery=true
+ if(count)config.seedLocked=false
  config.seed=nextSeed
  config.waitForPreview=true
  draw();addStartingSlot();persistSaves()
- return run(false,sourceBranch)
+ return run(false,sourceBranch,count)
 }
 async function hiresNow(){
  if(!canHiresNow())return
@@ -2498,7 +2584,7 @@ async function hiresNow(){
  paused=true
  return run(true)
 }
-async function run(forceHires=false,sourceBranch=null){
+async function run(forceHires=false,sourceBranch=null,count=0){
  if(running)return pauseLive()
  if(liveLock)return
  if(expiredSelection())return failLive(Error('This image is viewable only. Start a new generation or reset to replay.'))
@@ -2529,10 +2615,19 @@ async function run(forceHires=false,sourceBranch=null){
   if(!gallery.some(g=>g.id===gallerySelected&&itemSeed(g)===key))gallerySelected=null
   remoteId=uid()+uid()+uid();remoteOffset=0;remoteReady=true;paused=false;remoteAnchor=gallerySelected;remoteStatus=backgroundRuns.size?'queued':'running'
   rememberRun(remoteId);saveRunLinks();persistSaves()
+  if(count){
+   ++manyVersion;payload.many=count;payload.avoidSeeds=seedOrder.slice()
+   many={id:remoteId,current:remoteId,generation:config.generationId,index:1,total:count}
+   manyFollow=branchID
+  }else if(many?.status==='paused'&&many.generation===config.generationId){
+   ++manyVersion;payload.resumeMany=many.id;manyFollow=branchID
+  }
   const submitted=await workflowRequest({action:'start',id:remoteId,enqueue:backgroundRuns.size>0,...payload});remoteStatus=submitted.status||remoteStatus
+  if(payload.resumeMany){many.current=remoteId;many.status=remoteStatus}
   registerSeed(key);persistSaves();renderGallery()
  }catch(e){
   if(!remoteId||e.rejected){
+   if(count)many=null
    duplicateAfterSubmit=null
    if(slot&&!cursor&&!config._live){gallery=gallery.filter(g=>g!==slot);gallerySelected=null;storeGallery()}
    // A rejected start never acquired a PC job. Return to the source without
@@ -2555,6 +2650,7 @@ async function run(forceHires=false,sourceBranch=null){
   // Lost acknowledgement: query this exact ID. Never resubmit generation.
  }
  remoteSubmitting=false;uiState()
+ if(many)scheduleMany(0)
  if(pauseRequested)await pauseLive()
  if(duplicateAfterSubmit){
   const id=duplicateAfterSubmit;duplicateAfterSubmit=null
@@ -3115,7 +3211,7 @@ function bindPromptChipGesture(root,selector='.subbuttons button'){
  root.addEventListener('lostpointercapture',e=>{if(e.pointerId===active)clear()});
  root.addEventListener('click',e=>{if(e.isTrusted&&e.detail!==0&&Date.now()<ignoreClickUntil){e.preventDefault();e.stopImmediatePropagation()}},true);
 }
-bindPromptChipGesture($('.promptgroups'));bindPromptChipGesture($('.dock-actions'),'.dock-actions button');bindPromptChipGesture($('.dock-collapse-row'),'#collapsedRunBtn');bindPromptChipGesture($('.gallery-save-box'),'.gallery-save-box button');bindPromptChipGesture($('#totalSummary'),'.quick-step');
+bindPromptChipGesture($('.promptgroups'));bindPromptChipGesture($('.dock-actions'),'.dock-actions button:not(#newBtn)');bindPromptChipGesture($('.dock-collapse-row'),'#collapsedRunBtn');bindPromptChipGesture($('.gallery-save-box'),'.gallery-save-box button');bindPromptChipGesture($('#totalSummary'),'.quick-step');
 
 function canSaveDockCheckpoint(){return !expiredSelection()&&!running&&!liveLock&&!decodingNow&&!!config._live}
 function createCheckpoint(){
@@ -3228,7 +3324,9 @@ function bindDockHold(button,onTap,onHold,mode='drag'){
  button.addEventListener('pointerdown',e=>{if(e.button!==0||!e.isPrimary)return;held=false;clear();start={x:e.clientX,y:e.clientY};timer=setTimeout(()=>{if(start){held=true;clear();onHold()}},450)});
  button.addEventListener('pointermove',e=>{if(start&&Math.hypot(e.clientX-start.x,e.clientY-start.y)>10)clear()});
  button.addEventListener('pointerup',clear);button.addEventListener('pointercancel',clear);button.addEventListener('pointerleave',clear);
- button.addEventListener('click',e=>{if(held){held=false;e.preventDefault();return}onTap()});
+ const tap=e=>{if(held){held=false;e?.preventDefault();return}return onTap()}
+ if(button===$('#newBtn'))button.onclick=tap
+ else button.addEventListener('click',tap)
  button.addEventListener('keydown',e=>{if(e.key==='ContextMenu'||e.shiftKey&&e.key==='F10'){e.preventDefault();onHold();$('#dockMenu button')?.focus()}})
 }
 
@@ -3336,10 +3434,10 @@ async function restoreGalleryImage(id,{keepViewer=false,transient=null}={}){
  }catch(e){failLive(e);return false}
 }
 async function reconcileGalleryRetention(){
- if(liveLock||running||decodingNow)return
+ if(many||manyCatchingUp||liveLock||running||decodingNow)return
  try{
   const state=await apiLive()
-  if(state.retention&&!liveLock&&!running&&!decodingNow&&!backgroundRuns.size)await apiLive({action:'retain',workspace:workspaceKey,ids:protectedRecords()})
+  if(state.retention&&!many&&!manyCatchingUp&&!liveLock&&!running&&!decodingNow&&!backgroundRuns.size)await apiLive({action:'retain',workspace:workspaceKey,ids:protectedRecords()})
  }catch{} // A concurrent run will reconcile references at its start.
 }
 function removeGalleryImage(id){
@@ -3833,7 +3931,7 @@ $('#extendBtn').onclick=()=>{
   $('#dialog').close();recompileFuture();persistSaves()
  }
 }
-$('#newBtn').onclick=startNew;$('#hiresNow').onclick=hiresNow;
+bindDockHold($('#newBtn'),()=>startNew(),manyDialog);$('#hiresNow').onclick=hiresNow;
 $('#checkpointBtn').onclick=checkpointDialog;$('#addBtn').onclick=()=>nodeDialog();$('#liveMessage').onclick=()=>$('#liveMessage').hidden=true;$('#runBtn').onclick=run;$('#collapsedRunBtn').onclick=run;$('#resetBtn').onclick=()=>{archiveCurrent();resetRun();config.generationId=uid()+uid();delete config.waitForPreview;draw();repaint()};$('#renderBtn').onclick=manualDecode;const savedTabId=loadSaves();importMeta(blankMetadata);repaint();workspaceReady=true;if(workspaceTabs.length){loadTabState(workspaceTabs.find(t=>t.id===savedTabId)||workspaceTabs[0])}else{syncActiveTab();renderWorkspaceTabs();persistSaves()}migrateGalleryCheckpoints();renderWorkspaceTabs();updateDockControls();setAppView('generate');$('#renameTab').onclick=renameWorkspaceTab;window.addEventListener('pagehide',()=>{if(workspaceReady)persistSaves()});document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&workspaceReady)persistSaves()});if(matchMedia('(max-width:720px)').matches){document.querySelector('.checkpoints').open=false;}
 
 async function refreshMemory(){
@@ -3906,6 +4004,9 @@ try{
 }catch{}
 migrateSeedTabs();persistSaves();renderGallery()
 if(remoteId){liveLock=running=true;uiState()}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)scheduleMany(0)})
+window.addEventListener('online',()=>scheduleMany(0))
+scheduleMany(0)
 window.addEventListener('pageshow',reconnectTimeline)
 window.addEventListener('online',reconnectTimeline)
 document.addEventListener('visibilitychange',reconnectTimeline)

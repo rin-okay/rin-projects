@@ -1,4 +1,6 @@
 """PC-owned Timeline execution. The browser submits data, never executable code."""
+import copy
+import secrets
 import json
 import re
 import threading
@@ -52,6 +54,68 @@ class Workflow:
         self.pending = []
         self.active = None
         self.protected = {}
+        self.many = {}
+
+    def advance_many(self, run):
+        """Under the queue lock, advance only the current member after success."""
+        workspace = run['base'].get('workspace')
+        batch = self.many.get(workspace)
+        if not batch or batch['current'] != run['id']:
+            return
+        if run['status'] == 'paused':
+            return
+        if run['status'] != 'complete' or batch['index'] >= batch['total']:
+            del self.many[workspace]
+            return
+        base, ops = copy.deepcopy(batch['recipe'])
+        uid = secrets.token_hex(12)
+        cfg = base['config']
+        seed = secrets.randbits(32)
+        while str(seed) in batch['used']:
+            seed = secrets.randbits(32)
+        batch['used'].add(str(seed))
+        cfg.update(seed=str(seed), generationId=uid, parallelGallery=True)
+        base_origin = base['branchID']
+        base['branchID'] = uid
+        base['protect'] = list(self.protected.get(workspace,base.get('protect',[])))
+        for recipe in [base.get('recipe')] + [op.get('recipe') for op in ops]:
+            if recipe:
+                recipe['fields']['Seed'] = str(seed)
+        for op in ops:
+            if op['type'] != 'segment':
+                continue
+            if op.get('useBaseSeed'):
+                op['config']['seed'] = seed
+                if not op['route'].get('reset'):
+                    op['route']['seed'] = seed
+            if 'seedMask' in op:
+                op['route']['seed'] = (seed or 123) ^ op['seedMask']
+        # Retain the most recent five automatic tabs for detached replay.
+        history = [r for r in self.runs.values() if r.get('automatic') == batch['id']]
+        for old in history[:-4]:
+            self.runs.pop(old['id'], None)
+        try:
+            self.command(dict(action='start',id=uid,base=base,ops=ops,enqueue=True))
+        except ValueError as exc:
+            run.update(status='error',error=str(exc))
+            del self.many[workspace]
+            return
+        self.runs[uid].update(automatic=batch['id'],previous=run['base']['branchID'],origin=base_origin)
+        batch.update(current=uid, index=batch['index']+1)
+
+    def many_state(self, workspace):
+        batch = self.many.get(workspace)
+        info = None
+        if batch:
+            run = self.runs[batch['current']]
+            info = dict(id=batch['id'],current=run['id'],index=batch['index'],
+                        total=batch['total'],status=run['status'],
+                        generation=run['base']['config']['generationId'])
+        return dict(batch=info, runs=[dict(id=r['id'],branchID=r['base']['branchID'],
+                    status=r['status'],batch=r['automatic'],previous=r['previous'],origin=r['origin']) for r in self.runs.values()
+                    if r.get('automatic') and r['base'].get('workspace')==workspace
+                    and not r.get('acknowledged')])
+
 
     def start_next(self):
         # Called with the worker lock held. Only the PC advances the FIFO.
@@ -66,8 +130,14 @@ class Workflow:
                 self.execute(run, ops)
             finally:
                 with self.lock:
-                    self.active = None
-                    self.start_next()
+                    try:
+                        self.advance_many(run)
+                    except Exception as exc:
+                        self.many.pop(run['base'].get('workspace'),None)
+                        run.update(status='error',error=str(exc))
+                    finally:
+                        self.active = None
+                        self.start_next()
         threading.Thread(target=work,daemon=True).start()
 
     def protection(self, run):
@@ -89,6 +159,15 @@ class Workflow:
             action = data.get('action')
             key = data.get('id')
             run = self.runs.get(key) if key else self.current
+            if action in ('many','stopMany'):
+                workspace = data.get('workspace')
+                if not isinstance(workspace,str) or not workspace:
+                    raise ValueError('Missing workspace')
+                batch = self.many.get(workspace)
+                if action=='stopMany' and batch and batch['id']==key:
+                    del self.many[workspace]
+                    self.command(dict(action='pause',id=batch['current']))
+                return self.many_state(workspace)
             if action == 'start':
                 if not isinstance(key, str) or not re.fullmatch('[a-zA-Z0-9_-]{12,80}',key):
                     raise ValueError('Invalid run ID')
@@ -104,6 +183,8 @@ class Workflow:
                 for old_id,old in list(self.runs.items()):
                     if len(self.runs)<64:
                         break
+                    if any(b['current']==old_id for b in self.many.values()):
+                        continue
                     if old.get('acknowledged') or (not old['base'].get('workspace') and old is not self.active and old['status'] not in ('queued','running')):
                         self.runs.pop(old_id)
                 if len(self.runs)>=64:
@@ -116,6 +197,22 @@ class Workflow:
                     raise ValueError('Invalid timeline operation')
                 if not isinstance(base.get('config'),dict) or type(base.get('activeStep'))!=int:
                     raise ValueError('Invalid starting state')
+                workspace=base.get('workspace')
+                batch=self.many.get(workspace)
+                count=data.get('many')
+                if count is not None:
+                    if type(count)!=int or not 1<=count<=10000 or not workspace or base['activeStep'] or not base['config'].get('generationId'):
+                        raise ValueError('Choose between 1 and 10000 images from step zero.')
+                    if batch:
+                        raise ValueError('Generate many is already active.')
+                    self.many[workspace]=dict(id=key,current=key,total=count,index=1,
+                        recipe=copy.deepcopy((base,ops)),used={str(base['config']['seed']),*data.get('avoidSeeds',[])})
+                elif data.get('resumeMany'):
+                    if (not batch or batch['id']!=data['resumeMany']
+                            or self.runs[batch['current']]['status']!='paused'
+                            or self.runs[batch['current']]['base']['config']['generationId']!=base['config'].get('generationId')):
+                        raise ValueError('This batch is no longer paused.')
+                    batch['current']=key
                 self.seen.add(key)
                 run = dict(id=key, status='queued', base=base, log=[],ops=ops,refs=set(),
                     step=base['activeStep'], stop=False, wake=threading.Event(), error=None)

@@ -236,3 +236,86 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(len(worker.command(dict(action='list',workspace='workspace1'))['runs']),3)
         worker.command(dict(action='ack',id=a,protect=['1','2']))
         self.assertEqual(len(worker.command(dict(action='list',workspace='workspace1'))['runs']),2)
+
+
+class GenerateManyTests(unittest.TestCase):
+    def setUp(self):
+        self.calls=[]
+        self.started=threading.Event()
+        self.release=threading.Event()
+        self.addCleanup(self.release.set)
+        def bridge(data=None):
+            if data is None:
+                return dict(protocol=2,records=[dict(id=str(i+1),step=2) for i in range(len(self.calls))])
+            if data['action']=='pause':return {}
+            self.calls.append(data)
+            self.started.set()
+            self.release.wait(3)
+            return dict(id=str(len(self.calls)))
+        self.worker=Workflow(bridge)
+        self.start=dict(action='start',id='many-test-12345',many=15,
+            base=dict(workspace='ws',activeStep=0,branchID='original',
+                      config=dict(seed='123',generationId='first')),
+            ops=[dict(type='segment',config=dict(seed=123),useBaseSeed=True,
+                recipe=dict(fields={'Seed':'123'}),route=dict(points=[0,1,2],seed=123),
+                local=0,**{'global':0})])
+
+    def state(self):
+        return self.worker.command(dict(action='many',workspace='ws'))
+
+    def idle(self):
+        deadline=time.monotonic()+4
+        while self.worker.active and time.monotonic()<deadline:
+            time.sleep(.005)
+        self.assertIsNone(self.worker.active)
+
+    def test_offline_automatic_seeds_and_bounded_history(self):
+        self.worker.command(self.start)
+        self.assertTrue(self.started.wait(2))
+        self.assertEqual(self.state()['batch']['index'],1)
+        self.assertEqual(self.worker.pending,[])
+        self.release.set()
+        self.idle()
+        self.assertEqual(len(self.calls),15)
+        self.assertEqual(len({c['config']['seed'] for c in self.calls}),15)
+        for c in self.calls:
+            self.assertEqual(c['config']['seed'],c['route']['seed'])
+            self.assertEqual(str(c['config']['seed']),c['route']['recipe']['fields']['Seed'])
+        self.assertIsNone(self.state()['batch'])
+        self.assertEqual(len(self.state()['runs']),5)
+
+    def test_pause_resume_and_stop(self):
+        self.worker.command(self.start)
+        self.assertTrue(self.started.wait(2))
+        self.worker.command(dict(action='pause',id=self.start['id']))
+        self.release.set()
+        self.idle()
+        self.assertEqual(self.state()['batch']['status'],'paused')
+        self.assertEqual(len(self.calls),1)
+        self.release.clear()
+        self.started.clear()
+        resume=dict(self.start,id='resume-many-1234',resumeMany=self.start['id'])
+        del resume['many']
+        self.worker.command(resume)
+        self.assertTrue(self.started.wait(2))
+        self.assertEqual(self.state()['batch']['index'],1)
+        self.worker.command(dict(action='stopMany',workspace='ws',id=self.start['id']))
+        self.release.set()
+        self.idle()
+        self.assertIsNone(self.state()['batch'])
+        self.assertEqual(len(self.calls),2)
+
+    def test_scheduled_pause_does_not_advance(self):
+        self.start['ops'][0]['pause']=True
+        self.release.set()
+        self.worker.command(self.start)
+        self.idle()
+        self.assertEqual(self.state()['batch']['status'],'paused')
+        self.assertEqual(len(self.calls),1)
+        resume=dict(self.start,id='resume-many-1234',resumeMany=self.start['id'],ops=[])
+        del resume['many']
+        self.worker.command(resume)
+        self.idle()
+        self.assertEqual(self.state()['batch']['index'],2)
+        self.assertEqual(self.state()['batch']['status'],'paused')
+        self.assertEqual(len(self.calls),2)

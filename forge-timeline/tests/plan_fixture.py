@@ -37,6 +37,10 @@ def bridge(d=None):
     return dict(id=uid)
 worker=Workflow(bridge)
 worker.command(data['request'])
-while worker.current['status']=='running':
+while worker.active is not None:
     time.sleep(.001)
-print(json.dumps(dict(state=worker.command(dict(action='sync',restore=True,id=data['request']['id'])),jobs=jobs,records=records)))
+extra={}
+if data['request'].get('many'):
+    extra['summary']=worker.command(dict(action='many',workspace=data['request']['base']['workspace']))
+    extra['results']={k:worker.command(dict(action='sync',restore=True,id=k)) for k in worker.runs}
+print(json.dumps(dict(**extra,state=worker.command(dict(action='sync',restore=True,id=data['request']['id'])),jobs=jobs,records=records)))

@@ -1049,6 +1049,38 @@ function testWorkflow(text=testSample){
  for(const key of [...seedOrder])deleteSeed(key)
  console.log('New while running and queued, seed isolation, full queue and background completion passed')
 
+ // Run the PC worker to completion before the browser reconnects.
+ importMeta('trees <reset:0.5:0.25>\\nSteps: 8, Sampler: Euler a, Seed: 456, Size: 736x432')
+ let batchReplay
+ workflowRequest=async d=>{
+  if(d.action==='start'){
+   batchReplay=simulatePlan({request:d,jobs:[],records:[],grouped:false})
+   return {id:d.id,status:'running'}
+  }
+  if(d.action==='many')return batchReplay.summary
+  if(d.action==='sync')return batchReplay.results[d.id]
+  if(d.action==='stopMany')return {batch:null,runs:[]}
+  return {}
+ }
+ document.visibilityState='hidden'
+ await startNew(8)
+ assert($('#newBtn').textContent==='1/8\\nStop')
+ assert(batchReplay.summary.runs.length===5&&batchReplay.jobs.length===16)
+ document.visibilityState='visible'
+ await syncRemote()
+ for(let i=0;i<5;i++){await pollMany();clearTimeout(watchTimer);await syncRemote()}
+ assert(!many&&seedOrder.length===5&&seedOrder.every(k=>seedGallery(k).some(g=>g.spec.render)))
+ assert(config.seed===String(batchReplay.jobs.at(-1).config.seed))
+ many={id:'paused-many',index:10,total:15,status:'paused'}
+ uiState()
+ assert(!$('#newBtn').disabled&&$('#newBtn').textContent==='10/15\\nStop')
+ await $('#newBtn').onclick()
+ assert(!many&&$('#newBtn').textContent==='New')
+ clearTimeout(watchTimer);clearTimeout(manyTimer)
+ workflowRequest=priorWorkflow
+ for(const key of [...seedOrder])deleteSeed(key)
+ console.log('Generate many offline replay, five-tab rotation and paused Stop passed')
+
  // Native fields and a numbered tag describe one and the same pass.
  importMeta('forest <hr1fix:1.5:0.25:24:5:upscaler=4xUltrasharp_4xUltrasharpV10>\\nNegative prompt: fog\\nSteps: 32, CFG scale: 5, Seed: 3744956773, Size: 856x576, Sampler: Euler a, Schedule type: Automatic, Hires upscale: 1.5, Hires steps: 24, Hires CFG Scale: 5, Denoising strength: 0.25, Hires upscaler: 4xUltrasharp_4xUltrasharpV10')
  assert(stages.length===2&&stages[1].steps===24&&!plan.some(e=>e.type==='render'))

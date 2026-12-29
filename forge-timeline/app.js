@@ -3311,13 +3311,27 @@ $('#keyboardDone').onclick=()=>{$('#masterPrompt').blur();recheckPromptViewport(
 // Safari may leave a dismissed textarea focused. Retry within the tap
 // itself, after native caret placement, never from a timer or resize.
 let retryingPromptFocus=false
+function retryPromptFocus(field){
+  const caret=field.selectionStart,top=field.scrollTop,left=field.scrollLeft
+  retryingPromptFocus=true
+  try{
+   field.blur()
+   field.focus({preventScroll:true})
+   field.setSelectionRange(caret,caret)
+   field.scrollTop=top;field.scrollLeft=left
+  }finally{retryingPromptFocus=false}
+}
+function editablePrompt(field){
+ return !running&&!liveLock&&!field.readOnly&&!field.disabled&&!activePopout&&
+  appView==='generate'&&!$('#promptDeck').hidden
+}
 function bindPromptKeyboard(field){
- let tap=null,focusedAt=-Infinity,composing=false
+ let tap=null,focusedAt=-Infinity,composing=false,hadPointerDown=false
  field.addEventListener('focus',()=>{focusedAt=performance.now();recheckPromptViewport()})
  field.addEventListener('compositionstart',()=>{composing=true;tap=null})
  field.addEventListener('compositionend',()=>{composing=false})
  field.addEventListener('pointerdown',e=>{
-  tap=null
+  tap=null;hadPointerDown=true
   if(e.pointerType!=='touch'||!e.isPrimary||e.button!==0||composing||field.readOnly)return
   const time=performance.now()
   tap={time,x:e.clientX,y:e.clientY,retry:document.activeElement===field&&time-focusedAt>650&&!promptKeyboardVisible()}
@@ -3327,20 +3341,22 @@ function bindPromptKeyboard(field){
  })
  field.addEventListener('pointercancel',()=>{tap=null})
  field.addEventListener('click',e=>{
-  const start=tap;tap=null
-  if(!start||e.defaultPrevented||e.detail>1||performance.now()-start.time>500||
-     composing||running||liveLock||field.readOnly||field.disabled||activePopout||
-     appView!=='generate'||$('#promptDeck').hidden)return
+  const start=tap,ignored=hadPointerDown&&!tap
+  tap=null;hadPointerDown=false
+  if(ignored||e.defaultPrevented||e.detail>1||composing||!editablePrompt(field))return
+  // A mobile browser can deliver a native click without a pointer sequence.
+  if(!start){
+   if(!e.isTrusted||!isHiresKey(currentMasterKey())||
+      !(e.pointerType==='touch'||(!e.pointerType&&matchMedia('(pointer: coarse)').matches)))return
+   if(document.activeElement!==field)field.focus({preventScroll:true})
+   else if(performance.now()-focusedAt>650&&!promptKeyboardVisible()&&field.selectionStart===field.selectionEnd)
+    retryPromptFocus(field)
+   return
+  }
+  if(performance.now()-start.time>500)return
   if(document.activeElement!==field){field.focus({preventScroll:true});return}
   if(!start.retry||focusedAt>start.time||promptKeyboardVisible()||field.selectionStart!==field.selectionEnd)return
-  const caret=field.selectionStart,top=field.scrollTop,left=field.scrollLeft
-  retryingPromptFocus=true
-  try{
-   field.blur()
-   field.focus({preventScroll:true})
-   field.setSelectionRange(caret,caret)
-   field.scrollTop=top;field.scrollLeft=left
-  }finally{retryingPromptFocus=false}
+  retryPromptFocus(field)
  })
 }
 bindPromptKeyboard($('#masterPrompt'))
@@ -4167,8 +4183,32 @@ setupRemoteScroll();
 
 $('#masterPrompt').addEventListener('scroll',updatePromptLabel);
 $('#masterPrompt').addEventListener('input',()=>{if(running)return;let key=currentMasterKey();config.master[key]=$('#masterPrompt').value;recompileFuture(null,false,true);scheduleWorkspaceSave()});
-$('#masterPrompt').addEventListener('blur',()=>{if(retryingPromptFocus)return;commitPromptField();let key=currentMasterKey();if(key==='positive'){try{applyHiresTags(config.master.positive);rebuildPackages();syncTagNodes();recompileFuture()}catch(e){failLive(e)}return}if(isHiresKey(key)&&config.master[key]==null)renderPackages()});
-$('#negativeMode').onclick=()=>changePromptMode('negative');$('#hiresMode').onclick=()=>changePromptMode('hires');
+function finishPromptEdit(){
+ if(retryingPromptFocus)return
+ commitPromptField()
+ const key=currentMasterKey()
+ if(key==='positive'){
+  try{applyHiresTags(config.master.positive);rebuildPackages();syncTagNodes();recompileFuture()}catch(e){failLive(e)}
+ }else if(isHiresKey(key)&&config.master[key]==null)renderPackages()
+}
+$('#masterPrompt').addEventListener('blur',finishPromptEdit)
+for(const which of ['negative','hires']){
+ const button=$('#'+which+'Mode'),field=$('#masterPrompt')
+ // Avoid dismissing the keyboard and moving the button before click.
+ button.onpointerdown=e=>{
+  if(e.button===0&&editablePrompt(field)&&promptKeyboardVisible())e.preventDefault()
+ }
+ button.onclick=e=>{
+  const focused=document.activeElement===field
+  if(focused&&editablePrompt(field))finishPromptEdit()
+  changePromptMode(which)
+  // Explicit user gestures only. Restoring tabs/settings never requests focus.
+  if(!editablePrompt(field)||(!focused&&!isHiresKey(currentMasterKey())))return
+  if(document.activeElement!==field)field.focus({preventScroll:true})
+  else if(!promptKeyboardVisible()&&(e?.pointerType==='touch'||matchMedia('(pointer: coarse)').matches))
+   retryPromptFocus(field)
+ }
+}
 $('#hiresEnabled').addEventListener('click',e=>e.stopPropagation());
 $('.hirescheck').addEventListener('click',e=>e.stopPropagation());
 $('#hiresEnabled').addEventListener('change',e=>{setHiresEnabled(e.target.checked);e.target.checked=stages.length>1});

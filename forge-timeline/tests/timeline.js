@@ -238,6 +238,47 @@ function testWorkflow(text=testSample){
  tapPrompt();assert.equal(retries,1,'Allow time for the keyboard to open')
  document.activeElement=null;tapPrompt()
  assert.equal(refocuses,2);assert.equal(retries,1)
+ // Hires is a view of the same textarea. Switching must focus it in
+ // the gesture itself, including when the inherited text is identical.
+ document.activeElement=null
+ const hiresButton=$('#hiresMode'),negativeButton=$('#negativeMode')
+ hiresButton.onclick(touch)
+ assert.equal(currentMasterKey(),'hrpositive')
+ assert.equal(document.activeElement,promptField)
+ assert.equal(config.master.hrpositive,null)
+ assert.equal(refocuses,3)
+ window.visualViewport.height=430
+ let retained=false
+ negativeButton.onpointerdown({...touch,preventDefault(){retained=true}})
+ assert(retained)
+ negativeButton.onclick(touch)
+ assert.equal(currentMasterKey(),'hrnegative')
+ assert.equal(refocuses,3)
+ assert.equal(retries,1)
+ promptField.value='hires only';handlers.input()
+ window.visualViewport.height=740
+ negativeButton.onclick(touch)
+ assert.equal(currentMasterKey(),'hrpositive')
+ assert.equal(config.master.hrnegative,'hires only')
+ assert.equal(masterText('negative'),'')
+ assert.equal(retries,2)
+ assert.equal(refocuses,4)
+ document.activeElement=null
+ handlers.click({isTrusted:true,detail:1,pointerType:'touch'})
+ assert.equal(document.activeElement,promptField)
+ assert.equal(refocuses,5)
+ document.activeElement=null
+ running=true;hiresButton.onclick(touch);running=false
+ assert.equal(refocuses,5)
+ config.master.hrnegative=null
+ changePromptMode('hires')
+ assert.equal(refocuses,5,'Programmatic switches must not open the keyboard')
+ document.activeElement=promptField
+ window.visualViewport.height=430
+ hiresButton.onclick(touch)
+ assert.equal(currentMasterKey(),'positive')
+ assert.equal(refocuses,5)
+ window.visualViewport.height=740
  promptField.focus=oldFocus;promptField.blur=oldBlur;promptField.setSelectionRange=oldSelection
  promptField.scrollTop=0
  console.log('Touch keyboard retry preserves caret, skips active keyboard, gestures, selection and IME')

@@ -4167,35 +4167,40 @@ function setupRemoteScroll(){
  update();
 }
 function setupDockCollapse(){
- let handle=$('#dockCollapseHandle'),dock=$('.generation-dock'),inner=$('#dockInner'),drag=null,ignoreClick=false;
- registerHoldControl(handle);
- const expand=$('#dockExpand'),gallery=$('#galleryList')
- let galleryPosition=1
- function setSize(size){
-  const collapsed=size==='collapsed',expanded=size==='expanded'
+ const dock=$('.generation-dock'),inner=$('#dockInner'),gallery=$('#galleryList')
+ const up=$('#dockExpand'),down=$('#dockReduce')
+ let size=0,galleryPosition=1
+ function step(delta){
+  const next=size+delta
+  if(next < -1 || next > 1)return
+  size=next
+  const collapsed=size===-1,expanded=size===1
   const range=gallery.scrollWidth-gallery.clientWidth
   if(range>0)galleryPosition=range-gallery.scrollLeft<8?1:gallery.scrollLeft/range
   closeDockMenu()
   dock.classList.toggle('dock-collapsed',collapsed)
   dock.classList.toggle('dock-expanded',expanded)
   inner.inert=collapsed
-  handle.setAttribute('aria-expanded',String(!collapsed))
-  handle.setAttribute('aria-label',collapsed?'Show generation controls':'Hide generation controls')
-  handle.title=collapsed?'Swipe up to show controls':'Swipe down to hide controls'
-  expand.textContent=expanded?'Restore':'Expand'
-  expand.setAttribute('aria-pressed',String(expanded))
+  up.disabled=expanded
+  down.disabled=collapsed
+  up.title=collapsed?'Show lower pane':'Expand lower pane'
+  down.title=expanded?'Restore lower pane':'Collapse lower pane'
+  up.setAttribute('aria-label',up.title)
+  down.setAttribute('aria-label',down.title)
   if(!collapsed)gallery.scrollLeft=galleryPosition*Math.max(0,gallery.scrollWidth-gallery.clientWidth)
   dock.scrollTop=0
   updateViewport()
  }
- function setCollapsed(value){setSize(value?'collapsed':'normal')}
- expand.onclick=()=>setSize(dock.classList.contains('dock-expanded')?'normal':'expanded')
- handle.addEventListener('pointerdown',e=>{if(e.button!==0||!e.isPrimary)return;ignoreClick=false;drag={id:e.pointerId,y:e.clientY};handle.setPointerCapture(e.pointerId)});
- handle.addEventListener('pointerup',e=>{if(!drag||e.pointerId!==drag.id)return;let dy=e.clientY-drag.y;drag=null;if(handle.hasPointerCapture(e.pointerId))handle.releasePointerCapture(e.pointerId);if(Math.abs(dy)>=14){ignoreClick=true;setCollapsed(dy>0)}});
- handle.addEventListener('pointercancel',()=>{drag=null;ignoreClick=false});
- handle.addEventListener('lostpointercapture',()=>{drag=null});
- handle.addEventListener('click',()=>{if(ignoreClick){ignoreClick=false;return}setCollapsed(!dock.classList.contains('dock-collapsed'))});
- handle.addEventListener('keydown',e=>{if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();setCollapsed(e.key==='ArrowDown')}});
+ up.onclick=()=>step(1)
+ down.onclick=()=>step(-1)
+ for(const button of [up,down]){
+  button.addEventListener('keydown',event=>{
+   if(event.key!=='ArrowUp'&&event.key!=='ArrowDown')return
+   event.preventDefault()
+   step(event.key==='ArrowUp'?1:-1)
+   if(button.disabled)(button===up?down:up).focus()
+  })
+ }
 }
 setupDockCollapse();
 setupRemoteScroll();

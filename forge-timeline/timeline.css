@@ -339,7 +339,7 @@ input.setting-slider{width:100%;min-width:0;padding:0;accent-color:var(--slider)
 .dock-mirrored .dock-grid{grid-template-columns:var(--action-width) minmax(0,1fr)}
 .dock-mirrored .dock-actions{grid-column:1}
 .dock-mirrored .dock-grid>.dock-preview{grid-column:2}
-.dock-mirrored .gallery-save-box,.dock-mirrored #collapsedRunBtn{order:-1}
+.dock-mirrored .gallery-save-box{order:-1}
 
 /* Mode strip shares the preview pane. */
  .dock-nav{display:flex;align-items:center;gap:4px;min-width:0;height:35px;padding:3px 4px;border:1px solid var(--line);border-radius:6px;background:var(--surface);overflow:hidden}
@@ -375,14 +375,10 @@ body .shell{width:100%;padding-top:6px;padding-bottom:12px;margin:0 auto}
 .app-tabs button.active{border-color:var(--accent);color:var(--accent);background:var(--plum)}
 .app-tabs button:disabled{color:var(--muted);opacity:.65;cursor:default}
 .generation-dock.footer{position:relative;inset:auto;flex:0 0 auto;min-width:0;max-height:65%;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;box-shadow:none;backdrop-filter:none}
-.generation-dock .dock-collapse-handle{display:flex;align-items:center;justify-content:center;width:100%;max-width:1004px;margin:-3px auto 3px;height:19px;min-height:19px;padding:0;border:0;border-radius:5px;background:transparent;cursor:ns-resize}
-.generation-dock .dock-collapse-handle:before{content:'';width:44px;height:4px;border-radius:5px;background:var(--muted);pointer-events:none}
-.generation-dock .dock-collapse-handle:active:before,.generation-dock .dock-collapse-handle:focus-visible:before{background:var(--accent)}
 .generation-dock.dock-collapsed .dock-inner{display:none!important}
  .dock-collapse-row{display:flex;align-items:center;max-width:1004px;margin:0 auto;gap:5px}
 .generation-dock #collapsedRunBtn{display:none;flex:0 0 auto;min-width:92px;min-height:32px;height:32px;padding:3px 12px;border-radius:6px;font-size:13px;font-weight:700;line-height:1.1}
 .generation-dock.dock-collapsed #collapsedRunBtn{display:block}
-.generation-dock.dock-collapsed .dock-collapse-handle{margin:0 auto;flex:1;min-width:0;height:32px;min-height:32px}
 .generation-dock #collapsedRunBtn.is-running{background:#4d303d;color:#f3dfe7;border-color:#65404f}
 .generation-dock #collapsedRunBtn.is-pending{background:var(--plum);color:var(--accent);border-color:var(--focus);opacity:.8}
 .generation-dock #collapsedRunBtn.chip-target{outline:1px solid var(--accent);outline-offset:-2px;filter:brightness(1.3)}
@@ -722,11 +718,10 @@ html{scrollbar-color:#5d3b62 var(--bg-soft)}
 .gallery-thumb.pending{border-style:dashed}
 
 /* Expand uses the same live preview and buttons as the normal dock. */
-.generation-dock .dock-collapse-row{margin-bottom:3px}
-.generation-dock .dock-collapse-handle{flex:1;min-width:0;margin:0;height:30px}
-#dockExpand{flex:none;min-height:30px;padding:3px 12px;font-size:13px;font-weight:600;border-radius:6px;touch-action:manipulation}
-#dockExpand[aria-pressed="true"]{color:var(--accent);background:var(--plum);border-color:var(--accent)}
-.dock-mirrored #dockExpand{order:-1}
+.generation-dock .dock-collapse-row{justify-content:space-between;margin-bottom:3px}
+.dock-mirrored .dock-collapse-row{flex-direction:row-reverse}
+.generation-dock .dock-arrow{display:grid;place-items:center;flex:0 0 56px;min-width:0;min-height:32px;padding:0;border-radius:6px;touch-action:manipulation;color:var(--accent)}
+.generation-dock .dock-arrow:disabled{opacity:.32;cursor:default}
 .generation-dock.footer.dock-expanded{
  flex:0 0 75%;height:75%;max-height:75%;display:flex;flex-direction:column;gap:4px;
  --dock-touch:clamp(42px,calc(var(--viewport-h,100dvh) * .073),68px);
@@ -735,13 +730,13 @@ html{scrollbar-color:#5d3b62 var(--bg-soft)}
 .dock-expanded>.dock-collapse-row{flex:none;width:100%;max-width:none;margin:0}
 .generation-dock.dock-expanded>.dock-inner{
  align-items:stretch;flex:1 1 0;min-height:0;width:100%;max-width:none;margin:0;row-gap:var(--dock-gap);
- grid-template-rows:minmax(92px,1fr) calc(2 * var(--dock-touch) + var(--dock-gap)) var(--dock-touch) var(--dock-touch);
+ grid-template-rows:auto minmax(92px,1fr) calc(2 * var(--dock-touch) + var(--dock-gap)) var(--dock-touch);
 }
 .dock-expanded .dock-grid{display:contents}
-.dock-expanded .dock-grid>.dock-preview{grid-column:1/-1;grid-row:1}
-.dock-expanded #remoteScroll{grid-row:2/4}
+.dock-expanded .dock-grid>.dock-preview{grid-column:1/-1;grid-row:2}
+.dock-expanded #remoteScroll{grid-row:3}
 .dock-expanded .dock-actions{
- grid-row:2;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:repeat(2,minmax(0,1fr));gap:var(--dock-gap)
+ grid-row:3;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:repeat(2,minmax(0,1fr));gap:var(--dock-gap)
 }
 .dock-expanded .dock-actions>.dock-action-pair:first-of-type{grid-column:1;grid-row:1}
 .dock-expanded #hiresNow{grid-column:1;grid-row:2}
@@ -752,9 +747,7 @@ html{scrollbar-color:#5d3b62 var(--bg-soft)}
 .dock-expanded .dock-action-pair{gap:var(--dock-gap)}
 .dock-expanded .dock-actions button{font-size:clamp(11px,3.2vw,15px);overflow-wrap:anywhere}
 .dock-expanded .dock-actions #runBtn,.dock-expanded .dock-actions #newBtn{font-size:clamp(13px,3.8vw,18px)}
-.dock-expanded .dock-inner>.dock-nav{grid-row:3;height:auto;margin:0;padding:2px}
-.dock-expanded .dock-nav-items{height:100%}
-.dock-expanded .workspace-tab.seed-tab{height:100%;max-width:112px}
+.dock-expanded .dock-inner>.dock-nav{grid-column:1/-1;margin:0}
 .dock-expanded .dock-gallery{grid-row:4;margin:0;padding:0;border:0;gap:var(--dock-gap)}
 .dock-expanded .gallery-list{height:100%;min-height:0}
 .dock-expanded .gallery-thumb{height:100%;width:calc(var(--dock-touch) * 1.55)}
@@ -766,10 +759,9 @@ html{scrollbar-color:#5d3b62 var(--bg-soft)}
 }
 @media(max-height:560px){
  .generation-dock.footer.dock-expanded{--dock-touch:34px;--dock-gap:3px}
- .dock-expanded .dock-inner>.dock-nav{padding:1px 2px}
 }
 @media(max-height:480px) and (min-width:560px){
- .generation-dock.dock-expanded>.dock-inner{grid-template-rows:minmax(54px,1fr) 42px 34px 34px}
+ .generation-dock.dock-expanded>.dock-inner{grid-template-rows:auto minmax(54px,1fr) 42px 34px}
  .dock-expanded .dock-actions{grid-template-columns:2.2fr 1fr 2fr;grid-template-rows:1fr}
  .dock-expanded .dock-actions>#hiresNow{grid-column:2;grid-row:1}
  .generation-dock.dock-expanded .dock-actions>.dock-action-pair:last-child{grid-column:3;grid-row:1}

@@ -109,7 +109,11 @@
 <nav class="app-tabs" aria-label="Application sections"><div class="app-tabs-inner"><button id="appGenerate" type="button">Prompt</button><button id="appTimeline" type="button">Timeline</button><button id="appParams" type="button">Params</button><button id="appSliders" type="button">Sliders</button><button id="appSettings" type="button">Panels</button><button id="appViewer" type="button">Browser</button></div></nav>
 </div>
 <section class="footer generation-dock" aria-label="Generation controls">
-<div class="dock-collapse-row"><button type="button" class="dock-collapse-handle" id="dockCollapseHandle" aria-label="Hide generation controls" aria-expanded="true" aria-controls="dockInner" title="Swipe down to hide controls; swipe up to show"></button><button type="button" id="dockExpand" aria-controls="dockInner" aria-pressed="false">Expand</button><button type="button" id="collapsedRunBtn" class="primary" title="Start the generation.">Start</button></div>
+<div class="dock-collapse-row">
+ <button type="button" id="dockReduce" class="dock-arrow" aria-label="Collapse lower pane" title="Collapse lower pane" aria-controls="dockInner"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v16m-7-7 7 7 7-7"/></svg></button>
+ <button type="button" id="collapsedRunBtn" class="primary" title="Start the generation.">Start</button>
+ <button type="button" id="dockExpand" class="dock-arrow" aria-label="Expand lower pane" title="Expand lower pane" aria-controls="dockInner"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
+</div>
 <div class="dock-inner" id="dockInner">
  <nav class="dock-nav" aria-label="Workspace navigation">
   <div class="dock-nav-items tab-scroll" id="tabStrip" role="tablist" aria-label="Starting seed collections"></div>

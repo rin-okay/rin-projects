@@ -924,7 +924,24 @@ function cfgEvents(st,n){
  if(!resolveCfg(tag,st.steps))return [];
  return (resolveCfg(tag,n)||[]).map((p,i)=>({id:st.id+'-cfg-'+i,type:'change',setting:'cfg',clock:'executed',at:p.at,value:p.value,cfgTag:tag,cfgPart:i,imported:true}));
 }
+function hiresPixels(size,scale){return Math.round(size*scale/8)*8}
+function hiresScaleLimit(size){return Math.max(1,Math.min(8,Math.floor(2048/size*10)/10))}
+function fitFutureHires(){
+ // Each pass starts from the previous rounded output. Imported and queued
+ // passes bypass the draft slider, so check them before building the plan.
+ let size=Math.max(config.width,config.height),changed=false
+ for(let i=1;i<stages.length;i++){
+  const pass=stages[i]
+  if(i>activeStage&&hiresPixels(size,pass.scale)>2048&&size<=2048){
+   pass.scale=hiresScaleLimit(size)
+   changed=true
+  }
+  size=hiresPixels(size,pass.scale)
+ }
+ if(changed)syncHiresTags()
+}
 function compile(){
+ fitFutureHires()
  // The master prompt is the source of truth. Reconcile derived schedules
  // and tags even when compiling a restored snapshot or a new generation.
  rebuildPackages();syncTagNodes()
@@ -933,7 +950,7 @@ function compile(){
  for(const id of Object.keys(overrides||{}))if(!ids.has(id))delete overrides[id]
  normalizeImg2img();compilePasses();let counts=stages.map((_,i)=>plan.filter(e=>e.stage===i&&e.type==='step').length);compilePasses(counts);applyEventOrder();
 }
-function compilePasses(counts=null){let out=[],r=[],g=0;let W=config.width,H=config.height;for(let si=0;si<stages.length;si++){let st=stages[si],local=0,p=0,fired=new Set(),events=[...st.nodes.filter(n=>!(n.type==='change'&&n.setting==='package'&&packages.find(p=>p.id===n.package)?.enabled===false)),...promptEvents(st),...controlEvents(st),...(counts?cfgEvents(st,counts[si]):[])],recoveryUntil=0,currentSigma=sigma(st,0);if(si){W=Math.round(W*st.scale/8)*8;H=Math.round(H*st.scale/8)*8;let ev={id:'hires-'+st.id,type:'hires',stage:si,global:g,local,p,from:0,to:currentSigma,noise:currentSigma,width:W,height:H};out.push(ev);r.push({kind:'event',...ev})}r.push({kind:'pass',stage:si,global:g,width:W,height:H});
+function compilePasses(counts=null){let out=[],r=[],g=0;let W=config.width,H=config.height;for(let si=0;si<stages.length;si++){let st=stages[si],local=0,p=0,fired=new Set(),events=[...st.nodes.filter(n=>!(n.type==='change'&&n.setting==='package'&&packages.find(p=>p.id===n.package)?.enabled===false)),...promptEvents(st),...controlEvents(st),...(counts?cfgEvents(st,counts[si]):[])],recoveryUntil=0,currentSigma=sigma(st,0);if(si){W=hiresPixels(W,st.scale);H=hiresPixels(H,st.scale);let ev={id:'hires-'+st.id,type:'hires',stage:si,global:g,local,p,from:0,to:currentSigma,noise:currentSigma,width:W,height:H};out.push(ev);r.push({kind:'event',...ev})}r.push({kind:'pass',stage:si,global:g,width:W,height:H});
 if(!si&&st.img2img){let ev={id:'img2img-'+st.id,type:'img2img',stage:si,global:g,local,p,from:0,to:currentSigma,noise:currentSigma,width:W,height:H};out.push(ev);r.push({kind:'event',...ev})}
 let range=null;const flush=()=>{if(range){r.push(range);range=null}};
 function emit(e){flush();out.push(e);r.push({kind:'event',...e})}
@@ -1359,7 +1376,7 @@ function canHiresNow(){return !expiredSelection()&&!liveLock&&!running&&!decodin
 function nextHiresScaleLimit(){
  const pass=plan.findLast(e=>e.stage===activeStage)
  const size=Math.max(config._live?.width||pass?.width||config.width,config._live?.height||pass?.height||config.height)
- return Math.max(1,Math.min(8,Math.floor(2048/size*10)/10))
+ return hiresScaleLimit(size)
 }
 function repeatedHiresDraft(){
  const previous=stages.at(-1)
@@ -1980,7 +1997,7 @@ function renderHiresSettings(){
  // Any unattached template (first or repeated hires) edits only the next
  // pass. Never mutate the completed stage, even if restored from a gallery.
  const draft=!stages.includes(st),next=activeStage>0||canHiresNow(),passIndex=draft?stages.length:stages.indexOf(st)
- const limit=draft?nextHiresScaleLimit():8
+ const limit=Math.max(nextHiresScaleLimit(),draft?1:st.scale)
  if(draft)st.scale=Math.min(st.scale,limit)
  checkbox.checked=enabled;checkbox.disabled=!canToggleHires()
  $('.hirescheck').hidden=activeStage>0
@@ -2706,7 +2723,9 @@ async function hiresNow(){
    if(stages.length>32)return failLive(Error('Maximum 32 Hiresfix passes per recipe.'))
    const draft=repeatedHiresDraft(),hs=stage('Hiresfix '+stages.length,draft.steps,draft.cfg,draft.strength,draft.scale)
    hs.upscaler=draft.upscaler
-   const width=Math.round(config._live.width*hs.scale/8)*8,height=Math.round(config._live.height*hs.scale/8)*8
+   const size=Math.max(config._live.width,config._live.height)
+   if(hiresPixels(size,hs.scale)>2048)hs.scale=hiresScaleLimit(size)
+   const width=hiresPixels(config._live.width,hs.scale),height=hiresPixels(config._live.height,hs.scale)
    if(width>2048||height>2048)return failLive(Error('Hiresfix exceeds 2048 pixels. Reduce the next pass upscale in Params.'))
    stages.push(hs);delete config.nextHires
    recompileFuture();scheduleWorkspaceSave()

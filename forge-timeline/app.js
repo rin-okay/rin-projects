@@ -3312,7 +3312,7 @@ function recheckPromptViewport(){
 $('#keyboardDone').onpointerdown=e=>e.preventDefault()
 $('#keyboardDone').onclick=()=>{$('#masterPrompt').blur();recheckPromptViewport()}
 // Safari may leave a dismissed textarea focused. Retry within the tap
-// itself, after native caret placement, never from a timer or resize.
+// itself, never from a timer or resize. Leave native caret placement enabled.
 let retryingPromptFocus=false
 function retryPromptFocus(field){
   const caret=field.selectionStart,top=field.scrollTop,left=field.scrollLeft
@@ -3343,27 +3343,40 @@ function bindPromptKeyboard(field){
   if(tap&&Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>10)tap=null
  })
  field.addEventListener('pointercancel',()=>{tap=null})
- field.addEventListener('click',e=>{
-  const start=tap,ignored=hadPointerDown&&!tap
-  tap=null;hadPointerDown=false
-  if(ignored||e.defaultPrevented||e.detail>1||composing||!editablePrompt(field))return
-  // A mobile browser can deliver a native click without a pointer sequence.
-  if(!start){
-   if(!e.isTrusted||!isHiresKey(currentMasterKey())||
-      !(e.pointerType==='touch'||(!e.pointerType&&matchMedia('(pointer: coarse)').matches)))return
-   if(document.activeElement!==field)field.focus({preventScroll:true})
-   else if(performance.now()-focusedAt>650&&!promptKeyboardVisible()&&field.selectionStart===field.selectionEnd)
-    retryPromptFocus(field)
-   return
-  }
-  if(performance.now()-start.time>500)return
+ field.addEventListener('touchcancel',()=>{tap=null})
+ function focusForTap(start){
+  if(composing||!editablePrompt(field)||performance.now()-start.time>500)return
   if(document.activeElement!==field){field.focus({preventScroll:true});return}
   if(!start.retry||focusedAt>start.time||promptKeyboardVisible()||field.selectionStart!==field.selectionEnd)return
   retryPromptFocus(field)
+ }
+ // A viewport or pane resize can leave a touch without a subsequent click.
+ // Focus while the touch is still a user gesture, before measuring the editor.
+ field.addEventListener('touchend',e=>{
+  const start=tap
+  tap=null
+  if(!start||!e.isTrusted||e.defaultPrevented||e.touches.length||e.changedTouches.length!==1)return
+  const end=e.changedTouches[0]
+  if(Math.hypot(end.clientX-start.x,end.clientY-start.y)>10)return
+  hadPointerDown=false
+  focusForTap(start)
+  recheckPromptViewport()
+ },{passive:true})
+ field.addEventListener('click',e=>{
+  const start=tap,ignored=hadPointerDown&&!tap
+  tap=null;hadPointerDown=false
+  if(ignored||e.defaultPrevented||e.detail>1)return
+  if(start)focusForTap(start)
+  else{
+   // Click-only touch events are possible in every prompt mode.
+   if(!e.isTrusted||!(e.pointerType==='touch'||(!e.pointerType&&matchMedia('(pointer: coarse)').matches)))return
+   const time=performance.now()
+   focusForTap({time,retry:time-focusedAt>650})
+  }
+  recheckPromptViewport()
  })
 }
 bindPromptKeyboard($('#masterPrompt'))
-$('#masterPrompt').addEventListener('pointerup',recheckPromptViewport)
 $('#masterPrompt').addEventListener('blur',()=>queueMicrotask(recheckPromptViewport))
 window.addEventListener('pageshow',recheckPromptViewport)
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)recheckPromptViewport()})

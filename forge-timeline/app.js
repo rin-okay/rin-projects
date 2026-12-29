@@ -667,6 +667,11 @@ function assignPromptColors(next,old){
  }
 }
 function rebuildPackages(){
+ // Use the same inheritance marker for typing, imports and saved drafts.
+ // Only explicit overrides are persisted in the Hires metadata.
+ for(const key of ['hrpositive','hrnegative']){
+  if(!config.master[key]?.trim())config.master[key]=null
+ }
  let old=packages||[],used=new Set(),next=[];
  for(let key of masterKeys){
   let parts=sourceParts(masterText(key),isNegativeKey(key));
@@ -1208,13 +1213,15 @@ function loraSliderRow(l,i,disabled){
  let on=l.weight!==0;
  return '<div class="lorarow'+(on?'':' lora-off')+'" style="--row-color:#a7d6ff"><div class="timing-name-wrap"><button type="button" class="prompt-toggle" data-lora-toggle="'+i+'" aria-pressed="'+on+'" aria-label="'+esc((on?'Disable ':'Enable ')+l.name)+'" title="'+(on?'Set weight to zero':'Restore LoRA weight')+'" '+disabled+'>'+(on?'✓':'○')+'</button><span class="timing-name" title="'+esc(l.name)+'">'+esc(l.name)+'</span></div><input type="range" aria-label="'+esc(l.name+' weight')+'" min="'+Math.min(prefs.loraMin,l.weight)+'" max="'+Math.max(prefs.loraMax,l.weight)+'" step=".05" value="'+l.weight+'" data-lora="'+i+'" '+disabled+'><output>'+l.weight.toFixed(2)+'</output></div>';
 }
-function renderPackages(){
+function renderPackages(keepBlankDraft=false){
  if(!config.master)return;
  let key=currentMasterKey(),field=$('#masterPrompt'),value=masterText(key),switched=promptDisplayedKey!==key||promptDisplayedBranch!==branchID;
- if(field.value!==value||switched){field.value=value;if(switched)field.scrollTop=0;}
+ const inherited=isHiresKey(key)&&config.master[key]==null
+ // Let the user type a replacement without reinserting base text mid-edit.
+ if(switched||field.value!==value&&!(keepBlankDraft&&inherited&&!field.value.trim())){field.value=value;if(switched)field.scrollTop=0;}
  promptDisplayedKey=key;promptDisplayedBranch=branchID;promptDisplayedValue=field.value;
  // Inherited Hires fields show the effective text; edits make an independent field.
- $('#promptModeLabel').textContent=masterLabel(key);$('#promptModeLabel').title=isHiresKey(key)&&config.master[key]==null?'Inherited from base prompt until edited':'';
+ $('#promptModeLabel').textContent=masterLabel(key)+(inherited?' · from base':'');$('#promptModeLabel').title=inherited?'Inherited from base prompt until edited':'';
  field.setAttribute('aria-label',masterLabel(key)+' prompt');field.readOnly=running;updatePromptLabel();
  $('#cloneRegular').hidden=!isHiresKey(key)
  $('#negativeMode').setAttribute('aria-pressed',String(isNegativeKey(key)));$('#hiresMode').setAttribute('aria-pressed',String(isHiresKey(key)));
@@ -2777,7 +2784,7 @@ function preserveBoundaryHistory(previous,oldCursor){
  }
  if(changed)compile()
 }
-function recompileFuture(newPromptId=null,syncTags=true){
+function recompileFuture(newPromptId=null,syncTags=true,keepBlankDraft=false){
  ++galleryRestoreRevision
  if(syncTags)syncHiresTags()
  const completed=!!config._live&&config._live.sigma===0&&cursor>=plan.length
@@ -2797,7 +2804,7 @@ function recompileFuture(newPromptId=null,syncTags=true){
   while(cursor<plan.length&&plan[cursor].node&&doneEvents.has(plan[cursor].node.id))cursor++
   paused=cursor<plan.length
  }
- renderTimeline();renderPackages();configUI();uiState();
+ renderTimeline();renderPackages(keepBlankDraft);configUI();uiState();
 }
 function dialog(html,{confirmation=false}={}){
  let body=$('#dialogBody');body.innerHTML=html;
@@ -4070,8 +4077,8 @@ setupDockCollapse();
 setupRemoteScroll();
 
 $('#masterPrompt').addEventListener('scroll',updatePromptLabel);
-$('#masterPrompt').addEventListener('input',()=>{if(running)return;let key=currentMasterKey();config.master[key]=$('#masterPrompt').value;rebuildPackages();syncTagNodes();recompileFuture(null,false);scheduleWorkspaceSave()});
-$('#masterPrompt').addEventListener('blur',()=>{commitPromptField();let key=currentMasterKey();if(key==='positive'){try{applyHiresTags(config.master.positive);rebuildPackages();syncTagNodes();recompileFuture()}catch(e){failLive(e)}return}if(isHiresKey(key)&&config.master[key]===''){config.master[key]=null;rebuildPackages();syncTagNodes();recompileFuture()}});
+$('#masterPrompt').addEventListener('input',()=>{if(running)return;let key=currentMasterKey();config.master[key]=$('#masterPrompt').value;recompileFuture(null,false,true);scheduleWorkspaceSave()});
+$('#masterPrompt').addEventListener('blur',()=>{commitPromptField();let key=currentMasterKey();if(key==='positive'){try{applyHiresTags(config.master.positive);rebuildPackages();syncTagNodes();recompileFuture()}catch(e){failLive(e)}return}if(isHiresKey(key)&&config.master[key]==null)renderPackages()});
 $('#negativeMode').onclick=()=>changePromptMode('negative');$('#hiresMode').onclick=()=>changePromptMode('hires');
 $('#hiresEnabled').addEventListener('click',e=>e.stopPropagation());
 $('.hirescheck').addEventListener('click',e=>e.stopPropagation());

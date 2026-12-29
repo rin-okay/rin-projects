@@ -16,7 +16,7 @@ function hiresTags(text){
   for(const part of parts.slice(4)){
    const [key,...rest]=part.split('='),v=rest.join('=')
    if(key==='upscaler'&&v)result.upscaler=decodeURIComponent(v)
-   else if(key==='seed'&&/^\d+$/.test(v)&&Number(v)<=4294967295)result.seed=Number(v)
+   else if(key==='seed'&&validSeedOption(v))result.seed=Number(v)
    else throw Error('Invalid Hiresfix option: '+part)
   }
   return result
@@ -159,7 +159,7 @@ function applyEffects(e,ctx,effects){
  }
  if(e.type==='noise'&&e.target<e.p){
   const explicit=e.node.noiseSeed!=null&&e.node.noiseSeed!==''&&e.node.noiseSeed!=='auto'
-  c._reset={fromBase:!explicit&&c._noiseSeed==null,autoSeed:!explicit,target:e.target,beforeSeed:c._reseed,seed:injectionSeed(e,c),mode:explicit&&e.node.mode==='shared'?'exact':e.node.mode}
+  c._reset={noiseSource:!explicit?c._noiseSeed:undefined,fromBase:!explicit&&c._noiseSeed==null,autoSeed:!explicit,target:e.target,beforeSeed:c._reseed,seed:injectionSeed(e,c),mode:explicit&&e.node.mode==='shared'?'exact':e.node.mode}
   delete c._reseed
  }
  if(e.type==='hires'){
@@ -403,6 +403,18 @@ function requestTabClosure(id){
 }
 // The five visible collections group independent editor branches by their base
 // seed. Scheduled reseeds and per-pass noise never affect this key.
+function validSeedOption(value){return value==='-1'||seedKey(value)!==null}
+function rollButton(id,disabled=false){
+ return '<button type="button" class="roll-seed" id="'+id+'" title="Random seed at start" aria-label="Set seed to minus one for a random seed at start" '+(disabled?'disabled':'')+'>−1</button>'
+}
+function bindRoll(id,field,commit){
+ $('#'+id).onclick=()=>{
+  const input=$('#'+field)
+  if(input.disabled)return
+  input.value='-1'
+  commit?.()
+ }
+}
 function seedKey(value){
  const raw=String(value??'').trim()
  return /^\d+$/.test(raw)&&Number(raw)<2**32?String(Number(raw)):null
@@ -733,7 +745,7 @@ function resetSource(text){
  return [...maskPromptComments(text).matchAll(/<((?:hr\d*)?(?:reset|rewind))\s*:\s*([^:>]+):([^:>]+)(?::([^>]*))?>/gi)].map(m=>{
   const options=(m[4]||'').split(':').filter(Boolean),mode=['matched','exact','shared'].includes(options[0])?options.shift():(/^abs/i.test(m[3].trim())?'exact':'matched')
   const t={kind:m[1].toLowerCase(),pass:tagPass(m[1]),trigger:m[2].trim(),target:m[3].trim(),mode,text:m[0],start:m.index,end:m.index+m[0].length}
-  for(const option of options){let [k,v]=option.split('=');if(k==='steps'&&/^\d+$/.test(v)&&Number(v)<=300){t.recovery='custom';t.added=Number(v)}else if(k==='seed'&&/^\d+$/.test(v)&&Number(v)<=4294967295)t.noiseSeed=v}
+  for(const option of options){let [k,v]=option.split('=');if(k==='steps'&&/^\d+$/.test(v)&&Number(v)<=300){t.recovery='custom';t.added=Number(v)}else if(k==='seed'&&validSeedOption(v))t.noiseSeed=v}
   return t
  })
 }
@@ -1600,7 +1612,7 @@ function renderControl(){
  check('cnExact','Exact scheduler steps',u.exact)+
  descriptor('processor_res','Preprocessor resolution',64,2048,8)+descriptor('threshold_a','Threshold A',-1,4096,1)+descriptor('threshold_b','Threshold B',-1,4096,1)+
  '<button id="cnDetect" '+(!u.key?'disabled':'')+'>Preview preprocessor</button><small id="cnDetectStatus"></small><img id="cnDetected" hidden alt="Preprocessed image">'+nativeRadio('cnMode','Control Mode',cat.modes,u.control_mode)+nativeRadio('cnResize','Resize Mode',cat.resize,u.resize_mode)+
- (cat.seeds?check('cnVary','Vary preprocessor per image',u.vary_seed)+'<label>Preprocessor seed (−1 for image seed)<input id="cnSeed" type="number" min="-1" max="4294967295" value="'+u.seed+'"></label>':''))
+ (cat.seeds?check('cnVary','Vary preprocessor per image',u.vary_seed)+'<label>Preprocessor seed<div class="row"><input id="cnSeed" type="number" min="-1" max="4294967295" value="'+u.seed+'">'+rollButton('rollControlSeed')+'</div></label>':''))
  $('#cnEnabled').onchange=e=>{u.enabled=e.target.checked;commit()}
  $('#cnPixel').onchange=e=>{u.pixel_perfect=e.target.checked;commit();renderControl()}
  $('#cnExact').onchange=e=>{u.exact=e.target.checked;commit();renderControl()}
@@ -1616,7 +1628,9 @@ function renderControl(){
  root.querySelectorAll('[data-control]').forEach(el=>el.onchange=()=>{u[el.dataset.control]=el.value;if(el.dataset.control==='module'){resetPreprocessor();commit();renderControl()}else commit()})
  for(const [name,key] of [['cnMode','control_mode'],['cnResize','resize_mode']])root.querySelectorAll('input[name="'+name+'"]').forEach(el=>el.onchange=()=>{u[key]=el.value;commit()})
  for(const k of ['weight','processor_res','threshold_a','threshold_b'])bindNativeSlider(root,'cn_'+k,v=>{u[k]=v;commit()})
- if(cat.seeds){$('#cnSeed').onchange=e=>{if(e.target.checkValidity()){u.seed=e.target.valueAsNumber;commit()}};$('#cnVary').onchange=e=>{u.vary_seed=e.target.checked;commit()}}
+ if(cat.seeds){
+  bindRoll('rollControlSeed','cnSeed',()=>{u.seed=-1;u.randomSeed=true;u.vary_seed=false;$('#cnVary').checked=false;commit()})
+  $('#cnSeed').onchange=e=>{if(e.target.checkValidity()){u.seed=e.target.valueAsNumber;if(u.seed===-1)u.randomSeed=true;else delete u.randomSeed;commit()}};$('#cnVary').onchange=e=>{u.vary_seed=e.target.checked;commit()}}
  const x=$('#cnStart'),y=$('#cnEnd'),xn=$('#cnStartNum'),yn=$('#cnEndNum'),track=x.parentNode
  function rangeChanged(el,save){
   let a=Number(x.value),b=Number(y.value)
@@ -1641,8 +1655,9 @@ function renderControl(){
   const width=pass?.width??config.width,height=pass?.height??config.height
   button.disabled=true;status.textContent='Running preprocessor…';image.hidden=true
   try{
-   const result=await apiLive({action:'controlDetect',unit:u,width,height,seed:Number(u.seed>=0?u.seed:st.seed??config.seed)})
-   if(root.contains(status)&&JSON.stringify(u)===snapshot){image.src='data:image/png;base64,'+result.preview;image.hidden=false;status.textContent='Preprocessor preview'}
+   const seed=u.randomSeed&&u.seed===-1?Number(newGenerationSeed({})):Number(u.seed>=0?u.seed:st.seed??config.seed)
+   const result=await apiLive({action:'controlDetect',unit:u,width,height,seed})
+   if(root.contains(status)&&JSON.stringify(u)===snapshot){image.src='data:image/png;base64,'+result.preview;image.hidden=false;status.textContent='Preprocessor preview · Seed '+seed}
   }catch(error){status.textContent=error.message}finally{button.disabled=false}
  }
  $('#cnClear').onclick=()=>{u.key='';commit();renderControl()}
@@ -1675,7 +1690,7 @@ function renderLumex(){
  field('lumGrid')+field('lumAmount')+field('lumContrast')+'<label>Splotch mode<select id="lumInterp">'+panelOptions(['nearest','bilinear','bicubic'],interp)+'</select></label></div>'+
  field('lumStrength')+field('lumDenoise')+field('lumLegacy')+
  '<details class="native-group"><summary>Prompt tag</summary><label>Tag<input id="lumTag" value="'+esc(tag||'<lumex:mode=tonal:lum=0:strength=1>')+'"></label></details><div class="panel-top"><button id="lumApply">Add / update prompt tag</button><button id="lumRemove">Remove</button></div>'+
- '<details class="native-group"><summary>Reference / influence preview</summary><div class="native-pair"><label>Width<input id="lumWidth" type="number" min="64" max="2048" step="8" value="'+clamp(config.width,64,2048)+'"></label><label>Height<input id="lumHeight" type="number" min="64" max="2048" step="8" value="'+clamp(config.height,64,2048)+'"></label></div><label>Preview seed<input id="lumSeed" type="number" min="-1" max="4294967295" value="'+esc(config.seed??-1)+'"></label><button id="lumPreview">Generate preview</button><small id="lumStatus">Grayscale proxy, not a generated image.</small><div id="lumImages" class="native-pair" hidden><figure><img id="lumReference" alt="Reference"><figcaption>Reference</figcaption></figure><figure><img id="lumInfluence" alt="Influence"><figcaption>Influence</figcaption></figure></div></details>'
+ '<details class="native-group"><summary>Reference / influence preview</summary><div class="native-pair"><label>Width<input id="lumWidth" type="number" min="64" max="2048" step="8" value="'+clamp(config.width,64,2048)+'"></label><label>Height<input id="lumHeight" type="number" min="64" max="2048" step="8" value="'+clamp(config.height,64,2048)+'"></label></div><label>Preview seed<div class="row"><input id="lumSeed" type="number" min="-1" max="4294967295" value="'+esc(config.seed??-1)+'">'+rollButton('rollLumSeed')+'</div></label><button id="lumPreview">Generate preview</button><small id="lumStatus">Grayscale proxy, not a generated image.</small><div id="lumImages" class="native-pair" hidden><figure><img id="lumReference" alt="Reference"><figcaption>Reference</figcaption></figure><figure><img id="lumInfluence" alt="Influence"><figcaption>Influence</figcaption></figure></div></details>'
  function selectedMode(){return root.querySelector('input[name="lumMode"]:checked').value}
  function visibility(){const m=selectedMode();$('#lumSplotches').hidden=!$('#lumPattern').checked;$('#lumDenoise').parentNode.hidden=m!=='tonal';$('#lumLegacy').parentNode.hidden=m!=='legacy'}
  function sync(){
@@ -1697,6 +1712,7 @@ function renderLumex(){
   update(value)
  }
  $('#lumRemove').onclick=()=>update('')
+ bindRoll('rollLumSeed','lumSeed')
  $('#lumPreview').onclick=async()=>{
   const status=$('#lumStatus'),button=$('#lumPreview'),inputs=['lumWidth','lumHeight','lumSeed'].map(id=>$('#'+id))
   if(inputs.some(el=>!el.reportValidity()||!el.value))return
@@ -1706,6 +1722,7 @@ function renderLumex(){
    const data=await apiLive({action:'lumexPreview',tag:$('#lumTag').value,width,height,seed})
    if(!root.contains(status))return
    $('#lumReference').src='data:image/png;base64,'+data.reference;$('#lumInfluence').src='data:image/png;base64,'+data.influence
+   if(seed===-1&&inputs[2].value==='-1')inputs[2].value=data.seed
    $('#lumImages').hidden=false;status.textContent='Seed '+data.seed+' · grayscale proxy'
   }catch(error){status.textContent=error.message}finally{button.disabled=false}
  }
@@ -2029,6 +2046,7 @@ function swapResolution(){
 function toggleSeedLock(){
  if(liveLock||running||decodingNow)return
  config.seedLocked=!config.seedLocked
+ delete config.randomNextSeed
  configUI();uiState();scheduleWorkspaceSave()
 }
 function resetSeed(){
@@ -2037,7 +2055,53 @@ function resetSeed(){
  // The current latent belongs to its original seed. Reset only a fresh
  // request's seed, or unlock New to select a fresh random seed next time.
  if(canEditImg2img()&&!config._live)config.seed='-1'
+ else config.randomNextSeed=true
  configUI();uiState();scheduleWorkspaceSave()
+}
+// Resolve once per submitted generation. Store concrete values in both the
+// editable tags and the snapshot so a resumed checkpoint reuses the same noise.
+function rollPendingSeeds(){
+ const used=new Set([Number(config.seed)]),rolled=[]
+ for(const st of stages){
+  used.add(st.seed);used.add(st.control?.seed)
+  for(const n of st.nodes)used.add(Number(n.type==='seed'?n.value:n.noiseSeed))
+ }
+ function roll(){
+  let seed
+  do{seed=crypto.getRandomValues(new Uint32Array(1))[0]}while(used.has(seed))
+  used.add(seed);rolled.push(seed)
+  return seed
+ }
+ for(const [i,st] of stages.entries()){
+  if(i&&st.seed===-1)st.seed=roll()
+  if(st.control?.enabled&&st.control.randomSeed&&st.control.seed===-1){
+   st.control.seed=roll()
+   delete st.control.randomSeed
+  }
+ }
+ // The same HR tag may appear in both prompts. Match copies by occurrence,
+ // while giving separate nodes at the same position independent seeds.
+ const copies=new Map()
+ for(const key of ['positive','hrpositive']){
+  let text=config.master[key]
+  if(!text)continue
+  const tags=[...extensionTags(text,key).filter(t=>t.type==='seed'&&t.value===-1),
+   ...resetSource(text).filter(t=>t.noiseSeed==='-1')].sort((a,b)=>a.start-b.start)
+  for(const t of tags){
+   if(!stages[t.pass]||(!t.pass&&key==='hrpositive'))continue
+   const matches=copies.get(t.text)||[]
+   const seed=key==='hrpositive'&&matches.length?matches.shift():roll()
+   if(key==='positive'){matches.push(seed);copies.set(t.text,matches)}
+   const replacement=t.type==='seed'?t.text.replace(/:\s*-1\s*:/,':'+seed+':'):t.text.replace(/:seed=-1(?=:|>)/g,':seed='+seed)
+   const node=stages[t.pass].nodes.find(n=>n.tagKey===key&&n.tag===t.text)
+   if(node)node.tag=replacement
+   t.replacement=replacement
+  }
+  for(const t of tags.reverse())if(t.replacement)text=text.slice(0,t.start)+t.replacement+text.slice(t.end)
+  config.master[key]=text
+ }
+ if(rolled.length)syncHiresTags()
+ return rolled
 }
 function newGenerationSeed(c){
  return c.seedLocked&&String(c.seed).trim()!==''&&Number.isInteger(Number(c.seed))&&Number(c.seed)>=0&&Number(c.seed)<2**32
@@ -2047,7 +2111,7 @@ function configUI(){
  renderImg2imgSettings();renderHiresSettings();$('#configSummary').textContent=config.width+'×'+config.height+' · '+config.sampler;
  let locked=!!(running||paused||activeStep),options=[['steps','Base steps','range',1,300,1],['cfg','CFG','range',0,30,.1],['sampler','Sampler','text'],['scheduler','Scheduler','text'],['width','Width','range',64,resolutionRange(config.width),8],['height','Height','range',64,resolutionRange(config.height),8],['seed','Seed','text'],['model','Model','text']];
  const choices={sampler:['Euler','Euler a'],scheduler:['Automatic','Karras','Exponential','Normal','Simple','SGM Uniform']}
- $('#configFields').innerHTML=options.map(([key,label,type,min,max,step])=>key==='width'?'<div class="wide resolution-controls">'+sliderMarkup('config','width','Width',config.width,64,resolutionRange(config.width),8,locked)+'<button type="button" id="swapResolution" aria-label="Swap width and height" title="Swap horizontal and vertical resolution" '+(locked?'disabled':'')+'>⇄</button>'+sliderMarkup('config','height','Height',config.height,64,resolutionRange(config.height),8,locked)+'</div>':key==='height'?'':key==='seed'?'<div class="wide seed-controls"><label>Seed<input inputmode="numeric" data-config="seed" type="text" value="'+esc(config.seed)+'" '+(locked?'disabled':'')+'></label><button type="button" id="seedLock" aria-pressed="'+!!config.seedLocked+'" title="Keep this seed when starting New" '+(liveLock||running||decodingNow?'disabled':'')+'>'+(config.seedLocked?'Locked':'Lock')+'</button><button type="button" id="seedReset" title="Unlock and select a random seed for the next generation" '+(liveLock||running||decodingNow?'disabled':'')+'>Reset</button></div>':choices[key]?'<label>'+label+'<select '+(locked?'disabled':'')+' data-config="'+key+'">'+[...new Set([config[key],...choices[key]])].map(v=>'<option>'+esc(v)+'</option>').join('')+'</select></label>':type==='range'?sliderMarkup('config',key,label,config[key],min,max,step,locked):'<label>'+label+'<input '+(locked?'disabled':'')+' data-config="'+key+'" type="'+type+'" value="'+esc(config[key])+'"></label>').join('');
+ $('#configFields').innerHTML=options.map(([key,label,type,min,max,step])=>key==='width'?'<div class="wide resolution-controls">'+sliderMarkup('config','width','Width',config.width,64,resolutionRange(config.width),8,locked)+'<button type="button" id="swapResolution" aria-label="Swap width and height" title="Swap horizontal and vertical resolution" '+(locked?'disabled':'')+'>⇄</button>'+sliderMarkup('config','height','Height',config.height,64,resolutionRange(config.height),8,locked)+'</div>':key==='height'?'':key==='seed'?'<div class="wide seed-controls"><label>Seed<input inputmode="numeric" data-config="seed" type="text" value="'+esc(config.randomNextSeed?'-1':config.seed)+'" '+(locked?'disabled':'')+'></label><button type="button" id="seedLock" aria-pressed="'+!!config.seedLocked+'" title="Keep this seed when starting New" '+(liveLock||running||decodingNow?'disabled':'')+'>'+(config.seedLocked?'Locked':'Lock')+'</button><button type="button" id="seedReset" title="Unlock and select a random seed for the next generation" '+(liveLock||running||decodingNow?'disabled':'')+'>−1</button></div>':choices[key]?'<label>'+label+'<select '+(locked?'disabled':'')+' data-config="'+key+'">'+[...new Set([config[key],...choices[key]])].map(v=>'<option>'+esc(v)+'</option>').join('')+'</select></label>':type==='range'?sliderMarkup('config',key,label,config[key],min,max,step,locked):'<label>'+label+'<input '+(locked?'disabled':'')+' data-config="'+key+'" type="'+type+'" value="'+esc(config[key])+'"></label>').join('');
  $('#swapResolution').onclick=swapResolution
  $('#seedLock').onclick=toggleSeedLock
  $('#seedReset').onclick=resetSeed
@@ -2249,6 +2313,7 @@ function resetRun({keepDisplay=false}={}){if(config)$('#liveMessage').hidden=tru
  clearInterval(timer);pauseRequested=false;running=false;paused=false;cursor=0;activeStep=0;activeStage=0;doneEvents=new Set();overrides={};liveCfg=null;latentKey=0;lastNoiseSeed=null;previewSpec=null
  ++paintRevision
  if(!keepDisplay){paintedPreviewBranch=null;paintedPreviewSpec=null}
+ if(config.randomNextSeed){config.seed='-1';delete config.randomNextSeed}
  clearPassNodes();delete config._live;delete config._reset;delete config._baseImage;delete config._pending;delete config.boundaryNewNodes
 }
 const RUN_KEY='forge-timeline-active-v1',RUN_LINKS='forge-timeline-run-links-v2'
@@ -2441,7 +2506,7 @@ async function buildWorkflow(forceHires=false){
   // Explicit pass and scheduled noise seeds stay fixed when the PC rolls another seed.
   const useBaseSeed=st.seed==null
   const seedMask=reset?.fromBase?(route.seed^(Number(c.seed)||123))>>>0:undefined
-  ops.push({type:'segment',useBaseSeed,seedMask,config:settingsAt(e,ctx),route,recipe:recipes[e.stage],hires:!hasParent&&!!e.stage,local:e.local-1,global:e.global-1})
+  ops.push({type:'segment',useBaseSeed,seedMask,noiseSource:reset?.noiseSource,config:settingsAt(e,ctx),route,recipe:recipes[e.stage],hires:!hasParent&&!!e.stage,local:e.local-1,global:e.global-1})
   hasParent=true;position=points.at(-1);delete c._reset;delete c._reseed
  }
  return {base,ops}
@@ -2750,6 +2815,7 @@ async function run(forceHires=false,sourceBranch=null,count=0){
   config.generationId??=uid()+uid()
  if(stages[0].img2img&&!config.img2imgImage&&!config._live&&activeStage===0)return failLive(Error('Choose an img2img source image first.'))
  if(String(config.seed).trim()==='-1'||!String(config.seed).trim())config.seed=String(crypto.getRandomValues(new Uint32Array(1))[0])
+ const rolledSeeds=rollPendingSeeds()
  compile()
  const slot=startingSlot({branchID,config})
  if(slot){
@@ -2761,7 +2827,7 @@ async function run(forceHires=false,sourceBranch=null,count=0){
  try{
   for(const key of ['positive','hrpositive']){
    const remaining=removeExtensionTags(maskPromptComments(masterText(key)))
-   if(/<(?:hr\d*)?seed:/i.test(remaining))throw Error('Use <seed:123:0.5> or <hrseed:123:10> with a seed from 0 to 4294967295.')
+   if(/<(?:hr\d*)?seed:/i.test(remaining))throw Error('Use <seed:123:0.5> or <hrseed:123:10> with −1 or a seed from 0 to 4294967295.')
   }
   const payload=await buildWorkflow(forceHires===true)
   const key=seedKey(config.seed)
@@ -2771,6 +2837,7 @@ async function run(forceHires=false,sourceBranch=null,count=0){
   remoteId=uid()+uid()+uid();remoteOffset=0;remoteReady=true;paused=false;remoteAnchor=gallerySelected;remoteStatus=backgroundRuns.size?'queued':'running'
   rememberRun(remoteId);saveRunLinks();persistSaves()
   if(count){
+   if(rolledSeeds.length)payload.base.rolledSeeds=rolledSeeds
    ++manyVersion;payload.many=count;payload.avoidSeeds=seedOrder.slice()
    many={id:remoteId,current:remoteId,generation:config.generationId,index:1,total:count}
    manyFollow=branchID
@@ -2919,17 +2986,18 @@ $('#nAt').disabled=false;
 if(type==='luminance'){changeClock('executed');luminanceEditor(old?.type==='luminance'?old:null,Number($('#nAt').value),Number($('#nPass').value));return}
 if(plug){
  changeClock('scheduler')
- $('#extra').innerHTML='<label class="label">'+esc(plug.field||plug.title)+'</label><div class="row"><input id="nodeValue" style="flex:1" type="number" inputmode="numeric" value="'+esc(old?.type===type?old.value:plug.defaultValue??0)+'">'+(type==='seed'?'<button id="randomNodeSeed">Randomize</button>':'')+'</div>'
+ $('#extra').innerHTML='<label class="label">'+esc(plug.field||plug.title)+'</label><div class="row"><input id="nodeValue" style="flex:1;min-width:0" type="number" inputmode="numeric" value="'+esc(old?.type===type?old.value:plug.defaultValue??0)+'">'+(type==='seed'?'<button id="randomNodeSeed">Randomize</button>'+rollButton('rollNodeSeed'):'')+'</div>'
+ if(type==='seed')bindRoll('rollNodeSeed','nodeValue')
  if(type==='seed')$('#randomNodeSeed').onclick=()=>$('#nodeValue').value=crypto.getRandomValues(new Uint32Array(1))[0]
  return
-}if(type==='noise')changeClock('scheduler');$('#extra').innerHTML=type==='noise'?'<div class="fields" style="margin-top:12px"><label>Reset target<input id="nTarget" value="'+esc(n.target??'0.2')+'"></label><label>Noise mode<select id="nMode"><option>matched</option><option>exact</option><option>shared</option></select></label><label>Added steps<select id="nRecovery"><option value="auto">Original trajectory</option><option value="custom">Custom step count</option></select></label><label>Custom step count<input type="number" min="1" max="300" id="nAdded" value="'+(n.added||6)+'"></label><label class="wide">Noise injection seed (blank = automatic)<div class="row"><input style="flex:1" id="nSeed" inputmode="numeric" placeholder="Automatic" value="'+esc(n.noiseSeed??'')+'"><button id="randomNoiseSeed" type="button">Randomize</button></div></label></div><p class="info">Decimal target is a scheduler fraction. Integer is a position. abs0.8 is full-grid denoise strength (approximate here); 50% moves toward starting sigma.</p>':type==='checkpoint'?'<label class="label">Checkpoint name</label><input id="nCheckpointName" value="'+esc(n.name||'Checkpoint')+'"><p class="info">Automatically saves state when reached, without pausing.</p>':type==='change'?'<div class="fields" style="margin-top:12px"><label>Setting<select id="nSetting"><option value="cfg">CFG scale</option><option value="package">Prompt package</option></select></label><label id="changeValue">Value<input id="nValue" type="number" step=".1" value="'+esc(n.setting==='cfg'?n.value:3)+'"></label><label id="pkgSelect" class="wide hide">Package<select id="nPackage">'+packages.map(p=>'<option value="'+p.id+'">'+esc(p.name)+'</option>')+'</select></label></div>':'';if(type==='noise'){$('#nMode').value=n.mode||'matched';$('#nRecovery').value=n.recovery||'auto';let toggle=()=>$('#nAdded').disabled=$('#nRecovery').value==='auto';$('#nRecovery').onchange=toggle;$('#randomNoiseSeed').onclick=()=>{$('#nSeed').value=String(Math.floor(Math.random()*4294967296))};toggle()}if(type==='change'){let set=$('#nSetting');set.value=n.setting||'cfg';let toggle=()=>{let pkg=set.value==='package';$('#pkgSelect').classList.toggle('hide',!pkg);$('#changeValue').innerHTML=pkg?'State<select id="nValue"><option value="on">On</option><option value="off">Off</option></select>':'CFG scale<input id="nValue" type="number" step=".1" value="'+esc(n.setting==='cfg'?n.value:3)+'">';if(pkg){$('#nPackage').value=n.package||packages[0]?.id;$('#nValue').value=n.value==='off'?'off':'on'}};set.onchange=toggle;toggle()}}
+}if(type==='noise')changeClock('scheduler');$('#extra').innerHTML=type==='noise'?'<div class="fields" style="margin-top:12px"><label>Reset target<input id="nTarget" value="'+esc(n.target??'0.2')+'"></label><label>Noise mode<select id="nMode"><option>matched</option><option>exact</option><option>shared</option></select></label><label>Added steps<select id="nRecovery"><option value="auto">Original trajectory</option><option value="custom">Custom step count</option></select></label><label>Custom step count<input type="number" min="1" max="300" id="nAdded" value="'+(n.added||6)+'"></label><label class="wide">Noise injection seed (blank = automatic)<div class="row"><input style="flex:1;min-width:0" id="nSeed" inputmode="numeric" placeholder="Automatic" value="'+esc(n.noiseSeed??'')+'"><button id="randomNoiseSeed" type="button">Randomize</button>'+rollButton('rollNoiseSeed')+'</div></label></div><p class="info">Decimal target is a scheduler fraction. Integer is a position. abs0.8 is full-grid denoise strength (approximate here); 50% moves toward starting sigma.</p>':type==='checkpoint'?'<label class="label">Checkpoint name</label><input id="nCheckpointName" value="'+esc(n.name||'Checkpoint')+'"><p class="info">Automatically saves state when reached, without pausing.</p>':type==='change'?'<div class="fields" style="margin-top:12px"><label>Setting<select id="nSetting"><option value="cfg">CFG scale</option><option value="package">Prompt package</option></select></label><label id="changeValue">Value<input id="nValue" type="number" step=".1" value="'+esc(n.setting==='cfg'?n.value:3)+'"></label><label id="pkgSelect" class="wide hide">Package<select id="nPackage">'+packages.map(p=>'<option value="'+p.id+'">'+esc(p.name)+'</option>')+'</select></label></div>':'';if(type==='noise'){$('#nMode').value=n.mode||'matched';$('#nRecovery').value=n.recovery||'auto';let toggle=()=>$('#nAdded').disabled=$('#nRecovery').value==='auto';$('#nRecovery').onchange=toggle;bindRoll('rollNoiseSeed','nSeed');$('#randomNoiseSeed').onclick=()=>{$('#nSeed').value=String(Math.floor(Math.random()*4294967296))};toggle()}if(type==='change'){let set=$('#nSetting');set.value=n.setting||'cfg';let toggle=()=>{let pkg=set.value==='package';$('#pkgSelect').classList.toggle('hide',!pkg);$('#changeValue').innerHTML=pkg?'State<select id="nValue"><option value="on">On</option><option value="off">Off</option></select>':'CFG scale<input id="nValue" type="number" step=".1" value="'+esc(n.setting==='cfg'?n.value:3)+'">';if(pkg){$('#nPackage').value=n.package||packages[0]?.id;$('#nValue').value=n.value==='off'?'off':'on'}};set.onchange=toggle;toggle()}}
 $('#nPass').onchange=()=>{if($('#nType').value==='luminance')extra()};$('#nType').onchange=()=>{if($('#nType').value.startsWith('control-')){$('#nClock').value='scheduler';if(anchor)$('#nAt').value=anchor.scheduler}extra()};extra();$('#save').onclick=()=>{let s=Number($('#nPass').value),st=stages[s],type=$('#nType').value,clock=$('#nClock').value,position=Number($('#nAt').value),err=$('#nError');let relative=anchor?.relative&&s===si&&position===anchor[clock]?anchor.relative:null;if(!Number.isInteger(position)||position<0||(clock==='scheduler'&&position>st.steps)){err.textContent='Enter a valid position in this pass.';return}if(paused||activeStep){let state=stateAt(),bound=clock==='executed'?state.local:state.p;if(s<activeStage||s===activeStage&&position<bound){err.textContent='Choose the current position or later. Restore an earlier checkpoint to edit the past.';return}}
 if(type==='control-add'||type==='control-remove'){
  if(clock!=='scheduler'){err.textContent='ControlNet nodes use scheduler positions.';return}
  try{setControlNode(st,type==='control-add'?'on':'off',position)}catch(error){err.textContent=error.message;return}
  $('#dialog').close();recompileFuture();scheduleWorkspaceSave();return
 }
-Object.assign(n,{type,clock,at:position});if(type==='noise'){n.target=$('#nTarget').value.trim();if(!/^(?:abs)?\d*\.?\d+%?$/i.test(n.target)){err.textContent='Invalid reset target.';return}n.mode=$('#nMode').value;n.recovery=$('#nRecovery').value;n.added=clamp(Number($('#nAdded').value),1,300);let seed=$('#nSeed').value.trim();if(seed!==''&&(!/^\d+$/.test(seed)||Number(seed)>4294967295)){err.textContent='Seed must be an integer from 0 to 4294967295, or blank.';return}n.noiseSeed=seed}if(type==='checkpoint'){n.name=$('#nCheckpointName').value.trim()||'Checkpoint'}if(type==='change'){n.setting=$('#nSetting').value;n.value=n.setting==='cfg'?Number($('#nValue').value):$('#nValue').value;n.package=$('#nPackage').value}let rollback=relative?copyState({config,stages,packages}):null;let prevTag=old?.tag,sourceKey=old?.tagKey||'positive',source=masterText(sourceKey);
+Object.assign(n,{type,clock,at:position});if(type==='noise'){n.target=$('#nTarget').value.trim();if(!/^(?:abs)?\d*\.?\d+%?$/i.test(n.target)){err.textContent='Invalid reset target.';return}n.mode=$('#nMode').value;n.recovery=$('#nRecovery').value;n.added=clamp(Number($('#nAdded').value),1,300);let seed=$('#nSeed').value.trim();if(seed!==''&&!validSeedOption(seed)){err.textContent='Enter −1, a seed from 0 to 4294967295, or leave blank.';return}n.noiseSeed=seed}if(type==='checkpoint'){n.name=$('#nCheckpointName').value.trim()||'Checkpoint'}if(type==='change'){n.setting=$('#nSetting').value;n.value=n.setting==='cfg'?Number($('#nValue').value):$('#nValue').value;n.package=$('#nPackage').value}let rollback=relative?copyState({config,stages,packages}):null;let prevTag=old?.tag,sourceKey=old?.tagKey||'positive',source=masterText(sourceKey);
 if(type==='luminance'){
  if($('#nLumApplication').value==='initial'&&(s!==0||st.img2img||position!==0)){err.textContent='Initial luminance requires step zero of a fresh txt2img pass.';return}
  const length=plan.filter(e=>e.type==='step'&&e.stage===s).length
@@ -2962,15 +3030,16 @@ if(relative){let previousPlan=plan,previousRows=rows,previousTotal=total;compile
  }plan=previousPlan;rows=previousRows;total=previousTotal;}
 $('#dialog').close();recompileFuture();scheduleWorkspaceSave()};if(old)$('#remove').onclick=()=>{stages[si].nodes=stages[si].nodes.filter(x=>x.id!==n.id);if(old.tag){let key=old.tagKey||'positive',source=masterText(key),m=locateTag(source,old);if(m)config.master[key]=source.slice(0,m.start)+source.slice(m.end);rebuildPackages();syncTagNodes()}$('#dialog').close();recompileFuture()}}
 function hiresDialog(i=-1){if(running)return;let st=i>=0?stages[i]:stage('Hiresfix',24,5,.25,1.5);const seedLocked=i>0&&i<=activeStage
- const seedField='<label class="wide">Seed<input id="hSeed" type="text" inputmode="numeric" autocomplete="off" placeholder="Inherit base seed" value="'+esc(st.seed??'')+'" '+(seedLocked?'disabled':'')+' aria-describedby="hSeedError"></label><span id="hSeedError" class="wide" role="alert" hidden></span>'
+ const seedField='<label class="wide">Seed<div class="row"><input style="flex:1;min-width:0" id="hSeed" type="text" inputmode="numeric" autocomplete="off" placeholder="Inherit base seed" value="'+esc(st.seed??'')+'" '+(seedLocked?'disabled':'')+' aria-describedby="hSeedError">'+rollButton('rollHiresSeed',seedLocked)+'</div></label><span id="hSeedError" class="wide" role="alert" hidden></span>'
  dialog('<div class="sectionhead"><h2>Hiresfix node</h2><button id="cancel">Close</button></div><div class="fields"><label>Upscale<input id="hScale" type="number" step=".1" min="1" value="'+st.scale+'"></label><label>Denoising strength<input id="hStrength" type="number" step=".05" min="0.01" max="1" value="'+st.strength+'"></label><label>Steps<input id="hSteps" type="number" min="1" value="'+st.steps+'"></label><label>CFG<input id="hCfg" type="number" step=".1" value="'+st.cfg+'"></label><label class="wide">Upscaler<select id="hUp">'+upscalerOptions(st.upscaler)+'</select></label>'+seedField+'</div><p class="info">Starts a new pass at the end of the preceding pass. Add any node type to its timeline.</p><div class="actions">'+(i>0&&i>activeStage?'<button id="remove" class="danger">Delete pass</button>':'')+'<button id="save" class="primary">Save pass</button></div>')
+ bindRoll('rollHiresSeed','hSeed')
  $('#save').onclick=()=>{
   if(!seedLocked){
    const field=$('#hSeed'),seed=field.value.trim()
-   if(seed!==''&&(!/^\d+$/.test(seed)||Number(seed)>4294967295)){
+   if(seed!==''&&!validSeedOption(seed)){
     const error=$('#hSeedError')
     error.hidden=false
-    error.textContent='Enter a whole number from 0 to 4294967295, or leave blank to inherit the base seed.'
+    error.textContent='Enter −1, a seed from 0 to 4294967295, or leave blank to inherit the base seed.'
     field.setAttribute('aria-invalid','true')
     field.focus()
     return

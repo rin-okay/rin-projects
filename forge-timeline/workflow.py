@@ -8,6 +8,82 @@ import time
 from urllib import request, error
 
 
+def reroll_batch_seeds(base, ops):
+    """Keep the next automatic image's routes, replay state and metadata in sync."""
+    originals = base.pop('rolledSeeds', [])
+    if not originals:
+        return
+    if not isinstance(originals, list) or any(type(v) is not int or not 0 <= v < 2**32 for v in originals):
+        raise ValueError('Invalid random seed list')
+    replacements = {v: secrets.randbits(32) for v in originals}
+    # Only rewrite seed arguments, never matching digits in prompt prose.
+    pattern = re.compile(r'(<(?:hr\d*)?seed:\s*|:seed=)(\d+)(?=\s*[:>])', re.I)
+
+    def tags(text):
+        return pattern.sub(lambda m: m[1] + str(replacements.get(int(m[2]), m[2])), text)
+
+    def update(obj, *keys):
+        for key in keys:
+            value = obj.get(key)
+            if isinstance(value, (int, str)) and str(value).isdigit() and int(value) in replacements:
+                obj[key] = type(value)(replacements[int(value)])
+
+    def recipe(item):
+        if not item:
+            return
+        for key in ('prompt', 'tags'):
+            if key in item:
+                item[key] = tags(item[key])
+        fields = item['fields']
+        if 'Hires prompt' in fields:
+            fields['Hires prompt'] = tags(fields['Hires prompt'])
+        for key in fields:
+            if re.fullmatch(r'CN Seed Tools \d+ Base', key):
+                update(fields, key)
+        if 'Timeline ControlNet' in fields:
+            from urllib.parse import quote, unquote
+            units = json.loads(unquote(fields['Timeline ControlNet']))
+            for unit in units:
+                if unit:
+                    update(unit, 'seed')
+            fields['Timeline ControlNet'] = quote(json.dumps(units, separators=(',', ':')), safe='')
+
+    master = base['config']['master']
+    for key in ('positive', 'hrpositive'):
+        if master.get(key):
+            master[key] = tags(master[key])
+    for stage in base['stages']:
+        update(stage, 'seed')
+        update(stage.get('control') or {}, 'seed')
+        for node in stage['nodes']:
+            if node['type'] == 'seed':
+                update(node, 'value')
+            elif node['type'] == 'noise':
+                update(node, 'noiseSeed')
+            if node.get('tag'):
+                node['tag'] = tags(node['tag'])
+    recipe(base.get('recipe'))
+    for op in ops:
+        if op['type'] == 'event':
+            effects = op.get('effects', {})
+            if 'reseed' in effects:
+                update(effects, 'reseed')
+                update(effects.get('state') or {}, 'active')
+            continue
+        recipe(op.get('recipe'))
+        route = op['route']
+        update(route.get('control') or {}, 'seed')
+        update(route, 'reseed', 'afterSeed')
+        if not op.get('useBaseSeed'):
+            update(op['config'], 'seed')
+        if route.get('reset') and route.get('autoSeed'):
+            source = op.get('noiseSource')
+            if source in replacements:
+                route['seed'] ^= source ^ replacements[source]
+        elif route.get('reset') or not op.get('useBaseSeed'):
+            update(route, 'seed')
+
+
 def batches(ops, enabled):
     """Group compatible work. Keep the logical event order for browser replay."""
     i = 0
@@ -97,8 +173,9 @@ class Workflow:
         for old in history[:-4]:
             self.runs.pop(old['id'], None)
         try:
+            reroll_batch_seeds(base, ops)
             self.command(dict(action='start',id=uid,base=base,ops=ops,enqueue=True))
-        except ValueError as exc:
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
             run.update(status='error',error=str(exc))
             del self.many[workspace]
             return

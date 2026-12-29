@@ -780,3 +780,5 @@ html{scrollbar-color:#5d3b62 var(--bg-soft)}
  .dock-expanded .dock-actions button{font-size:12px}
  .dock-expanded .dock-actions #runBtn,.dock-expanded .dock-actions #newBtn{font-size:14px}
 }
+.roll-seed{flex:none;min-width:42px;min-height:38px;padding:4px 8px;font-weight:600}
+.row:has(>.roll-seed)>input{flex:1;min-width:0}

@@ -2961,7 +2961,26 @@ if(relative){let previousPlan=plan,previousRows=rows,previousTotal=total;compile
  ({config,stages,packages}=rollback);compile();err.textContent='This node cannot be placed on that side of the selected event with the current sigma resets. Choose another position or type.';return;
  }plan=previousPlan;rows=previousRows;total=previousTotal;}
 $('#dialog').close();recompileFuture();scheduleWorkspaceSave()};if(old)$('#remove').onclick=()=>{stages[si].nodes=stages[si].nodes.filter(x=>x.id!==n.id);if(old.tag){let key=old.tagKey||'positive',source=masterText(key),m=locateTag(source,old);if(m)config.master[key]=source.slice(0,m.start)+source.slice(m.end);rebuildPackages();syncTagNodes()}$('#dialog').close();recompileFuture()}}
-function hiresDialog(i=-1){if(running)return;let st=i>=0?stages[i]:stage('Hiresfix',24,5,.25,1.5);dialog('<div class="sectionhead"><h2>Hiresfix node</h2><button id="cancel">Close</button></div><div class="fields"><label>Upscale<input id="hScale" type="number" step=".1" min="1" value="'+st.scale+'"></label><label>Denoising strength<input id="hStrength" type="number" step=".05" min="0.01" max="1" value="'+st.strength+'"></label><label>Steps<input id="hSteps" type="number" min="1" value="'+st.steps+'"></label><label>CFG<input id="hCfg" type="number" step=".1" value="'+st.cfg+'"></label><label class="wide">Upscaler<select id="hUp">'+upscalerOptions(st.upscaler)+'</select></label></div><p class="info">Starts a new pass at the end of the preceding pass. Add any node type to its timeline.</p><div class="actions">'+(i>0&&i>activeStage?'<button id="remove" class="danger">Delete pass</button>':'')+'<button id="save" class="primary">Save pass</button></div>');$('#save').onclick=()=>{st.scale=clamp(number($('#hScale').value,1.5),1,8);st.strength=clamp(number($('#hStrength').value,.25),.01,1);st.steps=clamp(Math.round(number($('#hSteps').value,24)),1,300);st.cfg=number($('#hCfg').value,5);st.upscaler=$('#hUp').value;st.nodes.forEach(n=>n.at=clamp(n.at,0,st.steps));if(i<0)stages.push(st);syncTagNodes();$('#dialog').close();recompileFuture()};if($('#remove'))$('#remove').onclick=()=>{if(i===1&&stages.length===2){$('#dialog').close();setHiresEnabled(false)}else{stages.splice(i,1);$('#dialog').close();recompileFuture()}}}
+function hiresDialog(i=-1){if(running)return;let st=i>=0?stages[i]:stage('Hiresfix',24,5,.25,1.5);const seedLocked=i>0&&i<=activeStage
+ const seedField='<label class="wide">Seed<input id="hSeed" type="text" inputmode="numeric" autocomplete="off" placeholder="Inherit base seed" value="'+esc(st.seed??'')+'" '+(seedLocked?'disabled':'')+' aria-describedby="hSeedError"></label><span id="hSeedError" class="wide" role="alert" hidden></span>'
+ dialog('<div class="sectionhead"><h2>Hiresfix node</h2><button id="cancel">Close</button></div><div class="fields"><label>Upscale<input id="hScale" type="number" step=".1" min="1" value="'+st.scale+'"></label><label>Denoising strength<input id="hStrength" type="number" step=".05" min="0.01" max="1" value="'+st.strength+'"></label><label>Steps<input id="hSteps" type="number" min="1" value="'+st.steps+'"></label><label>CFG<input id="hCfg" type="number" step=".1" value="'+st.cfg+'"></label><label class="wide">Upscaler<select id="hUp">'+upscalerOptions(st.upscaler)+'</select></label>'+seedField+'</div><p class="info">Starts a new pass at the end of the preceding pass. Add any node type to its timeline.</p><div class="actions">'+(i>0&&i>activeStage?'<button id="remove" class="danger">Delete pass</button>':'')+'<button id="save" class="primary">Save pass</button></div>')
+ $('#save').onclick=()=>{
+  if(!seedLocked){
+   const field=$('#hSeed'),seed=field.value.trim()
+   if(seed!==''&&(!/^\d+$/.test(seed)||Number(seed)>4294967295)){
+    const error=$('#hSeedError')
+    error.hidden=false
+    error.textContent='Enter a whole number from 0 to 4294967295, or leave blank to inherit the base seed.'
+    field.setAttribute('aria-invalid','true')
+    field.focus()
+    return
+   }
+   if(seed==='')delete st.seed
+   else st.seed=Number(seed)
+  }
+  st.scale=clamp(number($('#hScale').value,1.5),1,8);st.strength=clamp(number($('#hStrength').value,.25),.01,1);st.steps=clamp(Math.round(number($('#hSteps').value,24)),1,300);st.cfg=number($('#hCfg').value,5);st.upscaler=$('#hUp').value;st.nodes.forEach(n=>n.at=clamp(n.at,0,st.steps));if(i<0)stages.push(st);syncTagNodes();$('#dialog').close();recompileFuture();scheduleWorkspaceSave()
+ }
+ if($('#remove'))$('#remove').onclick=()=>{if(i===1&&stages.length===2){$('#dialog').close();setHiresEnabled(false)}else{stages.splice(i,1);$('#dialog').close();recompileFuture()}}}
 function nextPromptPosition(){
  if(running)return null;
  let next=plan.slice(cursor).find(e=>e.type==='step');if(!next)return null;

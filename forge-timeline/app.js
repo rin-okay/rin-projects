@@ -925,23 +925,7 @@ function cfgEvents(st,n){
  return (resolveCfg(tag,n)||[]).map((p,i)=>({id:st.id+'-cfg-'+i,type:'change',setting:'cfg',clock:'executed',at:p.at,value:p.value,cfgTag:tag,cfgPart:i,imported:true}));
 }
 function hiresPixels(size,scale){return Math.round(size*scale/8)*8}
-function hiresScaleLimit(size){return Math.max(1,Math.min(8,Math.floor(2048/size*10)/10))}
-function fitFutureHires(){
- // Each pass starts from the previous rounded output. Imported and queued
- // passes bypass the draft slider, so check them before building the plan.
- let size=Math.max(config.width,config.height),changed=false
- for(let i=1;i<stages.length;i++){
-  const pass=stages[i]
-  if(i>activeStage&&hiresPixels(size,pass.scale)>2048&&size<=2048){
-   pass.scale=hiresScaleLimit(size)
-   changed=true
-  }
-  size=hiresPixels(size,pass.scale)
- }
- if(changed)syncHiresTags()
-}
 function compile(){
- fitFutureHires()
  // The master prompt is the source of truth. Reconcile derived schedules
  // and tags even when compiling a restored snapshot or a new generation.
  rebuildPackages();syncTagNodes()
@@ -1373,16 +1357,13 @@ function canEditHires(){return !liveLock&&!running&&!decodingNow&&(activeStage==
 const expiredLatents=new Set()
 function expiredSelection(){return expiredLatents.has(config._live?.id)}
 function canHiresNow(){return !expiredSelection()&&!liveLock&&!running&&!decodingNow&&config._live?.sigma===0}
-function nextHiresScaleLimit(){
- const pass=plan.findLast(e=>e.stage===activeStage)
- const size=Math.max(config._live?.width||pass?.width||config.width,config._live?.height||pass?.height||config.height)
- return hiresScaleLimit(size)
-}
+// The recipe format accepts up to 8x per pass, independent of resolution.
+function nextHiresScaleLimit(){return 8}
 function repeatedHiresDraft(){
  const previous=stages.at(-1)
  if(!config.nextHires||config.nextHires.from!==previous.id){
   config.nextHires={from:previous.id,steps:previous.steps,cfg:previous.cfg,strength:previous.strength,
-   scale:Math.min(previous.scale,nextHiresScaleLimit()),upscaler:previous.upscaler||'Latent'}
+   scale:previous.scale,upscaler:previous.upscaler||'Latent'}
  }
  return config.nextHires
 }
@@ -1948,6 +1929,8 @@ function syncImg2imgLocks(){
  let msg=!editable?'Reset this branch before changing its initial image or noise.':enabled?'Image-to-image enabled. Select a source before generating.':'Enable the checkbox to apply these settings to the timeline.';
  if($('#imgModeNotice').textContent!==msg)$('#imgModeNotice').textContent=msg;
 }
+// Keep sliders precise at ordinary sizes and extend their range on commit.
+function resolutionRange(value){return Math.max(2048,Math.ceil((Number(value)+256)/1024)*1024)}
 function imgReadout(){
  let draft=clamp(Number($('#imgStrength').value),1,100)/100;
  $('#imgStrengthValue').textContent=Math.round(draft*100)+'%';
@@ -1958,7 +1941,7 @@ function imgReadout(){
 function renderImg2imgSettings(){
  normalizeImg2img();let source=config.img2imgImage,img=$('#imgSourcePreview');
  $('#imgStrength').value=Math.round(config.img2imgStrength*100);$('#imgResize').value=config.img2imgResize;
- for(let [id,key] of [['imgWidth','width'],['imgHeight','height']]){let el=$('#'+id);el.min=Math.min(64,config[key]);el.max=Math.max(2048,config[key]);el.value=config[key]}
+ for(let [id,key] of [['imgWidth','width'],['imgHeight','height']]){let el=$('#'+id);el.min=Math.min(64,config[key]);el.max=resolutionRange(config[key]);el.value=config[key]}
  img.hidden=!source;$('#imgSourceEmpty').hidden=!!source;
  if(source&&img.getAttribute('src')!==source.data)img.src=source.data;if(!source)img.removeAttribute('src');
  $('#imgSourceName').textContent=source?source.name+' · '+source.width+'×'+source.height:'';
@@ -1976,7 +1959,7 @@ $('#imgStrength').onchange=e=>{if(!canEditImg2img())return;config.img2imgStrengt
 $('#imgResize').onchange=e=>{if(!canEditImg2img())return;config.img2imgResize=e.target.value;updateImg2img()};
 for(let [id,key] of [['imgWidth','width'],['imgHeight','height']])$('#'+id).onchange=e=>{if(!canEditImg2img())return;config[key]=Number(e.target.value);updateImg2img()};
 $('#imgSourceClear').onclick=()=>{if(!canEditImg2img())return;config.img2imgImage=null;updateImg2img()};
-$('#imgUseSize').onclick=()=>{if(!canEditImg2img()||!config.img2imgImage)return;let img=config.img2imgImage;config.width=clamp(Math.round(img.width/8)*8,64,2048);config.height=clamp(Math.round(img.height/8)*8,64,2048);updateImg2img()};
+$('#imgUseSize').onclick=()=>{if(!canEditImg2img()||!config.img2imgImage)return;let img=config.img2imgImage;config.width=Math.max(64,Math.round(img.width/8)*8);config.height=Math.max(64,Math.round(img.height/8)*8);updateImg2img()};
 $('#imgSourceFile').onchange=async e=>{
  let file=e.target.files?.[0];e.target.value='';if(!file||!canEditImg2img())return;
  let branch=branchID;
@@ -1997,8 +1980,7 @@ function renderHiresSettings(){
  // Any unattached template (first or repeated hires) edits only the next
  // pass. Never mutate the completed stage, even if restored from a gallery.
  const draft=!stages.includes(st),next=activeStage>0||canHiresNow(),passIndex=draft?stages.length:stages.indexOf(st)
- const limit=Math.max(nextHiresScaleLimit(),draft?1:st.scale)
- if(draft)st.scale=Math.min(st.scale,limit)
+ const limit=nextHiresScaleLimit()
  checkbox.checked=enabled;checkbox.disabled=!canToggleHires()
  $('.hirescheck').hidden=activeStage>0
  $('#hiresSettingsTitle').textContent=next?'Next Hiresfix':'Hires fix'
@@ -2041,9 +2023,9 @@ function newGenerationSeed(c){
 }
 function configUI(){
  renderImg2imgSettings();renderHiresSettings();$('#configSummary').textContent=config.width+'×'+config.height+' · '+config.sampler;
- let locked=!!(running||paused||activeStep),options=[['steps','Base steps','range',1,300,1],['cfg','CFG','range',0,30,.1],['sampler','Sampler','text'],['scheduler','Scheduler','text'],['width','Width','range',64,2048,8],['height','Height','range',64,2048,8],['seed','Seed','text'],['model','Model','text']];
+ let locked=!!(running||paused||activeStep),options=[['steps','Base steps','range',1,300,1],['cfg','CFG','range',0,30,.1],['sampler','Sampler','text'],['scheduler','Scheduler','text'],['width','Width','range',64,resolutionRange(config.width),8],['height','Height','range',64,resolutionRange(config.height),8],['seed','Seed','text'],['model','Model','text']];
  const choices={sampler:['Euler','Euler a'],scheduler:['Automatic','Karras','Exponential','Normal','Simple','SGM Uniform']}
- $('#configFields').innerHTML=options.map(([key,label,type,min,max,step])=>key==='width'?'<div class="wide resolution-controls">'+sliderMarkup('config','width','Width',config.width,64,2048,8,locked)+'<button type="button" id="swapResolution" aria-label="Swap width and height" title="Swap horizontal and vertical resolution" '+(locked?'disabled':'')+'>⇄</button>'+sliderMarkup('config','height','Height',config.height,64,2048,8,locked)+'</div>':key==='height'?'':key==='seed'?'<div class="wide seed-controls"><label>Seed<input inputmode="numeric" data-config="seed" type="text" value="'+esc(config.seed)+'" '+(locked?'disabled':'')+'></label><button type="button" id="seedLock" aria-pressed="'+!!config.seedLocked+'" title="Keep this seed when starting New" '+(liveLock||running||decodingNow?'disabled':'')+'>'+(config.seedLocked?'Locked':'Lock')+'</button><button type="button" id="seedReset" title="Unlock and select a random seed for the next generation" '+(liveLock||running||decodingNow?'disabled':'')+'>Reset</button></div>':choices[key]?'<label>'+label+'<select '+(locked?'disabled':'')+' data-config="'+key+'">'+[...new Set([config[key],...choices[key]])].map(v=>'<option>'+esc(v)+'</option>').join('')+'</select></label>':type==='range'?sliderMarkup('config',key,label,config[key],min,max,step,locked):'<label>'+label+'<input '+(locked?'disabled':'')+' data-config="'+key+'" type="'+type+'" value="'+esc(config[key])+'"></label>').join('');
+ $('#configFields').innerHTML=options.map(([key,label,type,min,max,step])=>key==='width'?'<div class="wide resolution-controls">'+sliderMarkup('config','width','Width',config.width,64,resolutionRange(config.width),8,locked)+'<button type="button" id="swapResolution" aria-label="Swap width and height" title="Swap horizontal and vertical resolution" '+(locked?'disabled':'')+'>⇄</button>'+sliderMarkup('config','height','Height',config.height,64,resolutionRange(config.height),8,locked)+'</div>':key==='height'?'':key==='seed'?'<div class="wide seed-controls"><label>Seed<input inputmode="numeric" data-config="seed" type="text" value="'+esc(config.seed)+'" '+(locked?'disabled':'')+'></label><button type="button" id="seedLock" aria-pressed="'+!!config.seedLocked+'" title="Keep this seed when starting New" '+(liveLock||running||decodingNow?'disabled':'')+'>'+(config.seedLocked?'Locked':'Lock')+'</button><button type="button" id="seedReset" title="Unlock and select a random seed for the next generation" '+(liveLock||running||decodingNow?'disabled':'')+'>Reset</button></div>':choices[key]?'<label>'+label+'<select '+(locked?'disabled':'')+' data-config="'+key+'">'+[...new Set([config[key],...choices[key]])].map(v=>'<option>'+esc(v)+'</option>').join('')+'</select></label>':type==='range'?sliderMarkup('config',key,label,config[key],min,max,step,locked):'<label>'+label+'<input '+(locked?'disabled':'')+' data-config="'+key+'" type="'+type+'" value="'+esc(config[key])+'"></label>').join('');
  $('#swapResolution').onclick=swapResolution
  $('#seedLock').onclick=toggleSeedLock
  $('#seedReset').onclick=resetSeed
@@ -2723,10 +2705,6 @@ async function hiresNow(){
    if(stages.length>32)return failLive(Error('Maximum 32 Hiresfix passes per recipe.'))
    const draft=repeatedHiresDraft(),hs=stage('Hiresfix '+stages.length,draft.steps,draft.cfg,draft.strength,draft.scale)
    hs.upscaler=draft.upscaler
-   const size=Math.max(config._live.width,config._live.height)
-   if(hiresPixels(size,hs.scale)>2048)hs.scale=hiresScaleLimit(size)
-   const width=hiresPixels(config._live.width,hs.scale),height=hiresPixels(config._live.height,hs.scale)
-   if(width>2048||height>2048)return failLive(Error('Hiresfix exceeds 2048 pixels. Reduce the next pass upscale in Params.'))
    stages.push(hs);delete config.nextHires
    recompileFuture();scheduleWorkspaceSave()
   }

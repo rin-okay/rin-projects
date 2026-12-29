@@ -1135,7 +1135,29 @@ function quickSummaryHtml(){
   return '<button type="button" class="quick-step" style="--quick-color:'+item.color+'" data-quick-jump="'+item.target+'" title="'+esc(detail)+'" aria-label="'+esc(item.label+' · '+detail)+'">'+esc(item.label)+'</button>'
  }).join('');
 }
+function renderProgressMarkers(){
+ // Match the fill's executed-step clock, including recovery steps and later passes.
+ const marks=new Map()
+ function add(step,kind){
+  if(!marks.has(step))marks.set(step,new Set())
+  marks.get(step).add(kind)
+ }
+ if(total>0)for(const e of plan){
+  if(e.type==='pause'||(e.type==='hires'&&uiSettings.pauseBeforeHires))add(e.global,'pause')
+  if(e.type==='noise'&&e.to>e.from)add(e.global,'sigma')
+  if(e.type==='hires')add(e.global,'hires')
+ }
+ const labels={pause:'Pause',sigma:'Sigma addition',hires:'Hiresfix start'}
+ const html=[]
+ for(const [step,kinds] of marks){
+  const types=[...kinds],label=types.map(k=>labels[k]).join(', ')+' at step '+step
+  const ticks=types.map(k=>'<span class="tick-'+k+'"></span>').join('')
+  html.push('<span class="progress-tick" role="img" aria-label="'+label+'" style="left:'+step/total*100+'%">'+ticks+'</span>')
+ }
+ $('#progressMarkers').innerHTML=html.join('')
+}
 function renderTimeline(){
+ renderProgressMarkers()
  if(dockMenuAnchor?.closest('#timeline'))closeDockMenu();
  let html='',scheduledCfg=0,passOpen=false;let tracks=promptTrackStates(rows),views=new Map(),leading=precedingRanges(rows);
  for(let [i,e] of rows.entries()){
@@ -1388,7 +1410,7 @@ function setHiresEnabled(enabled){
 const uiSettingsKey='forge-timeline-ui-settings-v1';
 let uiSettings={confirmCheckpoint:false,confirmTab:false,pauseBeforeHires:false};try{let x=JSON.parse(localStorage.getItem(uiSettingsKey)||'{}');uiSettings.segmented=x?.segmented===true;uiSettings.promptButtonsCollapsed=x?.promptButtonsCollapsed===true;uiSettings.confirmCheckpoint=x?.confirmCheckpoint===true;uiSettings.confirmTab=x?.confirmTab===true;uiSettings.pauseBeforeHires=x?.pauseBeforeHires===true}catch{}
 function renderUiSettings(){$("#segmentedOption").checked=!!uiSettings.segmented;refreshMemory().catch(failLive);$('#confirmCheckpointOption').checked=uiSettings.confirmCheckpoint;$('#confirmTabOption').checked=uiSettings.confirmTab;$('#pauseBeforeHiresOption').checked=uiSettings.pauseBeforeHires}
-for(let [id,key] of [['confirmCheckpointOption','confirmCheckpoint'],['confirmTabOption','confirmTab'],['pauseBeforeHiresOption','pauseBeforeHires'],['segmentedOption','segmented']])$('#'+id).onchange=e=>{uiSettings[key]=e.target.checked;try{localStorage.setItem(uiSettingsKey,JSON.stringify(uiSettings))}catch{}};
+for(let [id,key] of [['confirmCheckpointOption','confirmCheckpoint'],['confirmTabOption','confirmTab'],['pauseBeforeHiresOption','pauseBeforeHires'],['segmentedOption','segmented']])$('#'+id).onchange=e=>{uiSettings[key]=e.target.checked;if(key==='pauseBeforeHires')renderProgressMarkers();try{localStorage.setItem(uiSettingsKey,JSON.stringify(uiSettings))}catch{}};
 const panelDefaults={scale:100,loraMin:-1,loraMax:2,showStyles:false,promptExtras:false,enableHiresPrompt:true,hiresInParams:true,lockedGenerate:true,mirrorDock:false,ezScroll:true,performance:false}
 function panelPreferences(input){
  const result={}
@@ -1864,7 +1886,7 @@ $('#settingsFile').onchange=async e=>{
   prefs=panelPreferences(input.panels)
   for(const key of ['segmented','confirmCheckpoint','confirmTab','pauseBeforeHires','promptButtonsCollapsed'])if(typeof input[key]==='boolean')uiSettings[key]=input[key]
   selectedPanels={txt2img:input.selectedPanels?.txt2img,img2img:input.selectedPanels?.img2img}
-  savePanels();setPromptButtonsCollapsed(uiSettings.promptButtonsCollapsed,false);renderUiSettings();applyPanelPrefs()
+  savePanels();setPromptButtonsCollapsed(uiSettings.promptButtonsCollapsed,false);renderUiSettings();renderProgressMarkers();applyPanelPrefs()
  }catch(error){alert(error.message)}
  e.target.value=''
 }

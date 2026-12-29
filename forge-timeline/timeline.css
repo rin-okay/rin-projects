@@ -312,6 +312,15 @@ input.setting-slider{width:100%;min-width:0;padding:0;accent-color:var(--slider)
 .dock-status{position:absolute;inset:0;z-index:1;pointer-events:none;user-select:none;display:flex;flex-direction:column;justify-content:flex-end;padding:0 5px 5px;gap:2px;background:linear-gradient(to top,#09070bd9 0,#09070b99 18px,transparent 35px);color:#fff;text-shadow:0 1px 3px #000;font-variant-numeric:tabular-nums}
 #seedDisplay{opacity:.4;position:absolute;top:4px;right:4px;padding:1px 5px;border-radius:5px;background:#09070ba8;font-size:11px;line-height:1.4}
 .dock-status-line{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:1px 3px;font-size:11px;line-height:1.2;white-space:nowrap}
+/* Stack simultaneous events on the same step without covering the fill between ticks. */
+.dock-status .progress{position:relative;overflow:visible;margin:3px 0}
+#progressBar{border-radius:inherit}
+#progressMarkers{position:absolute;inset:0;pointer-events:none}
+.progress-tick{position:absolute;top:50%;transform:translate(-50%,-50%);width:3px;height:10px;display:flex;flex-direction:column;overflow:hidden;border-radius:1px;box-shadow:0 0 0 1px #09070bc9}
+.progress-tick>span{flex:1}
+.tick-pause{background:#fff}
+.tick-sigma{background:#ffdf35}
+.tick-hires{background:#349dff}
 .dock-status-line b{font-weight:600}
 .dock-actions{grid-column:2;grid-row:1;display:grid;grid-template-rows:var(--dock-action-row) var(--dock-hires-row) minmax(0,1fr);gap:3px;min-width:0;min-height:0}
 .generation-dock .dock-actions button{min-width:0;min-height:0;padding:3px 4px;font-size:12px;line-height:1.1;border-radius:6px;white-space:normal}

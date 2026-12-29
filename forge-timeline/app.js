@@ -2922,8 +2922,8 @@ function pkgDialog(id=null){
  let unavailable=fresh&&startToken==null;
  let p=fresh?{key:sourceKey,mode:'on',when:Number(startToken??String(next.stageIndex+1)+'.0'),whenToken:startToken??String(next.stageIndex+1)+'.0',body:'',text:'',enabled:true}:sourcePromptPackage(item);
  let original=promptInterval(p),draft={...p},q={...original},isSwitch=p.mode==='switch',initialName=fresh?'':p.name,body=p.body||'';
- let passRows=isHiresKey(sourceKey)?[1]:[0,1];
- dialog('<div class="sectionhead"><h2>'+(fresh?'New prompt':'Scheduled prompt')+'</h2></div><label class="label">Name</label><input id="pName" value="'+esc(initialName)+'" placeholder="Automatic name"><label class="label">'+esc(masterLabel(key))+' prompt</label><textarea id="pText" placeholder="Prompt content">'+esc(body)+'</textarea>'+(isSwitch?'<label class="label">Before switch</label><textarea id="pBefore">'+esc(p.before||'')+'</textarea>':'')+'<div class="prompt-edit-timing" id="pRows"></div><p class="prompt-edit-note" id="pTimingNote"></p><p class="notice" id="pError"></p><div class="actions prompt-editor-actions">'+(fresh?'':'<button id="remove" class="danger">Delete</button>')+'<button id="cancel">Close</button><button id="save" class="primary">Save</button></div>');
+ const polarity=fresh?'<label class="import-source-option"><input type="checkbox" id="pNegative">Negative</label>':'';
+ dialog('<div class="sectionhead"><h2>'+(fresh?'New prompt':'Scheduled prompt')+'</h2>'+polarity+'</div><label class="label">Name</label><input id="pName" value="'+esc(initialName)+'" placeholder="Automatic name"><label class="label" id="pTextLabel" for="pText">'+esc(masterLabel(key))+' prompt</label><textarea id="pText" placeholder="Prompt content">'+esc(body)+'</textarea>'+(isSwitch?'<label class="label">Before switch</label><textarea id="pBefore">'+esc(p.before||'')+'</textarea>':'')+'<div class="prompt-edit-timing" id="pRows"></div><p class="prompt-edit-note" id="pTimingNote"></p><p class="notice" id="pError"></p><div class="actions prompt-editor-actions">'+(fresh?'':'<button id="remove" class="danger">Delete</button>')+'<button id="cancel">Close</button><button id="save" class="primary">Save</button></div>');
  let name=$('#pName'),text=$('#pText');
  function draftPackage(){
   let mode=isSwitch?'switch':q.a===0&&q.b<2?'off':q.b>=2?'on':'window';
@@ -2932,6 +2932,7 @@ function pkgDialog(id=null){
  }
  function syncRows(){
   draft=draftPackage();
+  const passRows=isHiresKey(sourceKey)?[1]:[0,1];
   $('#pRows').innerHTML=passRows.map(si=>{
    let locked=si===1&&hrRangeLocked(draft),past=fresh&&si<next.stageIndex;
    return timingRow(draft,si,si?'Hiresfix':'Base pass',unavailable||locked||past,false,{bounds:locked?{start:0,end:0,switch:isSwitch}:undefined});
@@ -2947,6 +2948,18 @@ function pkgDialog(id=null){
   if(fresh&&q.a===original.a)first=next.local;
   $('#pTimingNote').textContent=unavailable?'Forge cannot encode a new exact prompt boundary at this paused step with its original conditioning schedule.':fresh?'Add at '+(pass?'hiresfix':'base')+' step '+(Number.isFinite(first)?first:'after this pass')+' · ranges use original pass lengths': '';
   $('#save').disabled=!!unavailable;
+ }
+ if(fresh){
+  const negative=$('#pNegative')
+  negative.checked=isNegativeKey(key)
+  negative.onchange=()=>{
+   key=(next.stageIndex?'hr':'')+(negative.checked?'negative':'positive')
+   sourceKey=isHiresKey(key)&&config.master[key]==null?key.slice(2):key
+   p.key=sourceKey
+   $('#pTextLabel').textContent=masterLabel(key)+' prompt'
+   $('#pError').textContent=''
+   syncRows()
+  }
  }
  syncRows();
  $('#save').onclick=()=>{

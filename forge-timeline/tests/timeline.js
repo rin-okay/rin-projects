@@ -987,6 +987,56 @@ function testWorkflow(text=testSample){
  assert.equal(config.master.hrpositive,null)
  assert.equal(config.master.hrnegative,null)
  console.log('Blank Hires fields follow regular prompts across edits, imports, saved state and New')
+ // The New prompt popup can change polarity without replacing the draft.
+ {
+  const savedDialog=dialog,previousPause=uiSettings.pauseBeforeHires
+  let html
+  dialog=value=>{html=value}
+  const openPrompt=()=>{ $('#galleryContext3').onclick();assert(html.includes('id="pNegative"')) }
+  const toggleNegative=value=>{ $('#pNegative').checked=value;$('#pNegative').onchange() }
+  importMeta('scene\\nNegative prompt: blur\\nSteps: 12, Sampler: Euler a, Seed: 123, Size: 736x432')
+  openPrompt()
+  assert.equal($('#pNegative').checked,false)
+  $('#pText').value='extra noise';$('#pName').value='Noise'
+  toggleNegative(true)
+  assert.equal($('#pTextLabel').textContent,'Negative prompt')
+  assert.equal($('#pText').value,'extra noise')
+  $('#save').onclick()
+  assert.equal(masterText('positive'),'scene')
+  assert.equal(masterText('negative'),'blur,\\n[extra noise:0.0]')
+  assert.equal(currentMasterKey(),'negative')
+  const added=packages.find(p=>p.key==='negative'&&p.body==='extra noise')
+  assert(added?.negative&&added.name==='Noise')
+  assert(plan.some(e=>e.type==='prompt'&&e.node.pkg===added.id))
+  pkgDialog(added.id);assert(!html.includes('id="pNegative"'))
+  openPrompt();assert.equal($('#pNegative').checked,true)
+  toggleNegative(false)
+  $('#pText').value='green';$('#pName').value='';$('#save').onclick()
+  assert.equal(masterText('positive'),'scene,\\n[green:0.0]')
+  const segments=(await buildWorkflow()).ops.filter(o=>o.type==='segment')
+  assert(segments.length&&segments.every(o=>o.config.negative_prompt.includes('[extra noise:0.0]')&&!o.config.prompt.includes('extra noise')))
+  uiSettings.pauseBeforeHires=true
+  for(const independent of [true,false]){
+   importMeta('scene\\nNegative prompt: blur\\nSteps: 12, Sampler: Euler a, Seed: 123, Size: 736x432, Hires upscale: 1.5, Hires steps: 10, Denoising strength: 0.25'+(independent?', Hires negative prompt: "fog"':''))
+   await run()
+   assert(paused&&plan[cursor].type==='hires')
+   const base=masterText('positive')
+   openPrompt();toggleNegative(true)
+   assert.equal($('#pTextLabel').textContent,'Negative hires prompt')
+   assert.equal($('#pRows').innerHTML.includes('Base pass'),!independent)
+   $('#pText').value='glare';$('#pName').value='';$('#save').onclick()
+   assert.equal(currentMasterKey(),'hrnegative')
+   assert.equal(masterText('positive'),base)
+   assert.equal(config.master.hrpositive,null)
+   if(independent)assert.equal(masterText('negative'),'blur')
+   else assert.equal(config.master.hrnegative,null)
+   assert(masterText('hrnegative').includes('[glare:1.0]'))
+   const hiresSegment=(await buildWorkflow(true)).ops.find(o=>o.type==='segment')
+   assert(hiresSegment.config.negative_prompt.includes('glare')&&!hiresSegment.config.prompt.includes('glare'))
+  }
+  dialog=savedDialog;uiSettings.pauseBeforeHires=previousPause
+  console.log('New prompt polarity, negative schedules and inherited/independent Hires targets passed')
+ }
  // Only checkpoints and renders survive in gallery history. Ordinary
  // preview boundaries must not create thumbnails, even across reconnection.
  importMeta('forest\\nNegative prompt: blur\\nSteps: 12, Sampler: Euler a, CFG scale: 5, Seed: 123, Size: 736x432')

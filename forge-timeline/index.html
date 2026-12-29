@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Forge · Timeline</title>
-<link rel="stylesheet" href="/timeline.css"><script defer src="/app.js"></script></head><body>
+<link rel="stylesheet" href="/timeline.css"><script defer src="/workspace.js"></script><script defer src="/app.js"></script></head><body>
 <div class="editor-pane">
 <div class="editor-scroll" id="editorScroll" role="region" aria-label="Generation editor" tabindex="0">
 <div class="shell">
@@ -19,7 +19,7 @@
 
 <section class="panel" id="timelinePanel" aria-label="Timeline"><div class="timeline-bar"><div id="totalSummary" aria-label="Timeline quick links"></div><button id="addBtn">+ Node</button></div><div id="timelineBody">
 <div class="graphhead"><span title="Add node at this step; colors show scheduled prompt activity">Add</span><span title="Click a step to toggle preview before its event">Step</span><span>Events</span><span class="right">Noise →</span></div><div id="timeline"></div><div class="pad divider timeline-legend"><div class="legend"><span><i class="dot" style="background:var(--blue)"></i>Target σ</span><span><i class="dot" style="background:#b9a2ff"></i>Repeat σ</span><span><i class="dot" style="background:#ffb68a"></i>Sampler noise</span><span><i class="dot" style="background:#ff709e"></i>Injection noise</span><span><i class="dot" style="background:#65d9ab"></i>Hiresfix noise</span><span><i class="dot" style="background:#e3d765"></i>Img2img noise</span><span>Log scale · est.</span></div></div></div></section>
-<details class="panel checkpoints" open><summary><h2>Checkpoints & branches</h2><span id="cpCount" class="muted tiny"></span></summary><div class="branchbar"><span>Active branch: <span id="branchName"></span></span><button id="renameTab" class="ghost">Rename</button></div><div id="checkpointList"></div><div id="branchList"></div><div class="pad divider"><button id="checkpointBtn" class="ghost">Save checkpoint</button><p class="info" id="cpNotice">Tabs are saved here. Checkpoints expire when Forge restarts.</p></div></details>
+<details class="panel checkpoints" open><summary><h2>Checkpoints & branches</h2><span id="cpCount" class="muted tiny"></span></summary><div class="branchbar"><span>Active branch: <span id="branchName"></span></span><button id="renameTab" class="ghost">Rename</button></div><div id="checkpointList"></div><div id="branchList"></div><div class="pad divider"><button id="checkpointBtn" class="ghost">Save checkpoint</button><p class="info" id="cpNotice">Connecting to PC storage…</p></div></details>
 </div></div>
 <details class="panel img2img-panel" id="img2imgView" hidden aria-label="Img2img settings">
  <summary class="img2img-head"><h2>Img2img settings</h2><label class="img-mode-toggle"><span>Enable Img2img</span><input type="checkbox" id="img2imgPanelEnabled" aria-label="Enable img2img in settings"></label></summary>

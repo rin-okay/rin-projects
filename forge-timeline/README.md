@@ -38,7 +38,7 @@ The bridge reconciles workspace references when a run starts. Unreferenced manag
 removed or evicted with its seed collection. The PC pins
 the first new-seed preview even if the browser is disconnected. Clearing or
 removing images releases gallery-only references without affecting ordinary
-checkpoints or the active generation. Browser storage limits still apply: gallery snapshots are stored locally and if storage is full, new snapshots survive only in memory for the current page. Restarting Forge clears both backend caches; the saved UI snapshot alone cannot restore a latent.
+checkpoints or the active generation. The companion saves gallery and checkpoint snapshots together on the PC. Restarting Forge clears both backend caches; the saved UI snapshot alone cannot restore a latent.
 
 ## Portable multi-Hiresfix recipes
 
@@ -136,6 +136,24 @@ For a phone on a trusted private network, run the companion on the Forge PC with
 
 The companion on port 7863 opens a blank workflow on first use. Paste a prompt or use Import metadata in the Prompt tab or generation settings. Upload image reads embedded Forge generation parameters from the original image (up to 32 MiB), fills the editable metadata box, and Convert to timeline applies it. Images without generation parameters leave the existing text intact. Importing creates a fresh, selected, blank checkpoint at step zero, in the seed tab matching the imported starting seed (a new tab if that seed is not already present). The original checkpoint and gallery remain unchanged. Press **Resume** to recreate the image from the imported settings; no sampling runs during import. Long-press a completed gallery render and choose **Import recipe**, or use **Import recipe** in the Browser image viewer, for the same behavior. Ordinary gallery selection still restores its saved state. **Import img2img** in the Browser instead uses the selected image as a new input. This imports settings without restoring a latent. When portable img2img metadata refers to a saved source, Timeline offers that input; otherwise copy the exact cached source into the receiving account before importing, or explicitly select a new img2img source to make a different image. Imported schedules and reset tags produce timeline events. Pauses, checkpoints and intermediate previews only occur when requested through nodes or controls. The final render is automatic.
 
+### Moving existing workspaces to the PC
+
+1. Finish active and queued jobs. If an older page reported **Gallery storage is full** or **Local storage unavailable or full**, leave it open. Do not refresh, clear site data or start another Timeline page yet.
+2. Update the whole Timeline folder, including `workspace.js` and `workspace_store.py`. Restart **only the companion** under the same PC account and address. Leave Forge running to keep resumable latents.
+3. For an old page with unsaved entries, transfer its in-memory state **before reloading**. Run the following in the console of that original Timeline page, or use it as a bookmark URL on a mobile browser that supports JavaScript bookmarks. This only loads code from the updated companion on the same address. Wait for **Verified on PC**. If it fails, keep the page open. This operation refuses to overwrite an existing PC workspace.
+
+   ```text
+   javascript:void(import(location.origin+'/workspace.js').then(()=>window.rescueTimelineWorkspace()).then(message=>alert(message),error=>alert(error.message)))
+   ```
+
+4. Reload in the original browser profile at the same address. With no unsaved entries, skip step 3. On first load, the app transfers the saved gallery, checkpoints, branches, archive, tabs, pins and selection. The companion keeps the initial migration snapshot separately. Timeline reads the transfer back and compares it before removing unchanged legacy browser keys. Check **Timeline → Checkpoints & branches** for **Saved on PC**. Repeat for other profiles with their own histories.
+
+The companion uses `~/.rin-forge-timeline/workspaces.sqlite3` on the PC. Stop the companion before copying this database for backup. It includes private prompts and may include input data. The original migration snapshot is retained even if you delete individual entries later. Back up the output and input directories separately. Existing retention rules for new gallery entries, seed tabs and archived checkpoints still apply.
+
+Each browser profile and origin keeps its own random workspace key in IndexedDB. Do not clear site data: losing the key disconnects that profile from its PC history. Only unsent or unconfirmed snapshots are queued in IndexedDB. The browser also keeps small UI preferences and run links. If a save fails, leave the page open for retries. Use one editing page per profile. A conflicting save is rejected rather than overwriting a newer revision. The companion accepts up to 128 MiB per uncompressed workspace request.
+
+The database stores recipes, links and checkpoint state. It cannot recreate deleted files, lost browser-only edits after a refresh, or the live sampler state after a Forge restart. A missing image keeps its gallery record.
+
 ### Timeline output files
 
 Timeline writes under `%USERPROFILE%\.rin-forge-timeline\outputs` on the Forge PC.
@@ -169,7 +187,7 @@ the running arrow and queued clock. Tap the selected tab again to reach
 another active run in the same collection.
 
 The five most recently created seed collections survive page reloads within
-browser storage limits. Reusing a seed does not change its age. The sixth
+the same PC workspace. Reusing a seed does not change its age. The sixth
 distinct seed evicts the oldest unpinned idle collection. Hold a seed tab
 to **Pin** or **Unpin** it. Pinned tabs stay on the left, in creation order. Pins survive reloads and count toward the five
 slots. If all slots are pinned or busy, unpin a tab or wait for a job to finish.
@@ -226,7 +244,7 @@ them clears the outline. Branch links survive browser reloads while the
 PC companion is running; its in-memory queue and Forge latents do not
 survive a service restart.
 
-Pause finishes a sampler step. Enable Always pause before hiresfix in Settings to stop on the completed base latent before the hiresfix transition; Resume continues into the next pass. Wait until Sending… changes to Pause. The PC now runs every segment through the next intentional pause or completion. You can switch apps, lock your phone, or close the page. Reopening the same address or returning to Safari reconnects to the companion and catches up on progress, previews, renders and checkpoint events. Resume submits the edited remainder. Keep Forge and the companion running. The companion retains the latest run in memory, and the browser keeps its tabs and checkpoint list in local storage. A PC restart or service restart interrupts execution. The dock preview displays the latest decoded denoiser prediction. Render current performs a full VAE decode of a copy of the saved noisy latent and adds the result to the gallery without advancing the sampler or changing its RNG. Remove in the viewer removes only the selected gallery entry without deleting browser renders or manual checkpoints. Save copies the active preview’s original encoded image (including native metadata) to Forge Neo’s manual Save / Favorites directory (outdir_save). Timeline files have a tl- prefix and a full record ID, with -latent for full latent decodes. Repeated saves of identical bytes do not create duplicates; existing different files are never overwritten. JXL/HEIF use PNG display copies for browser compatibility while Favorites retains the selected format. WebP images in the preview, lightbox and original image link use the same file bytes, including Forge's configured metadata. On iPhone, press and hold the preview image to use Safari’s native image menu. Image endpoints support HEAD and byte ranges for native image clients. If Save to Photos fails, open the original image link in the image viewer header to access the original image directly, and use the native browser image menu. The browser contains session renders and is initially empty. It does not scan Forge's output directories.
+Pause finishes a sampler step. Enable Always pause before hiresfix in Settings to stop on the completed base latent before the hiresfix transition; Resume continues into the next pass. Wait until Sending… changes to Pause. The PC now runs every segment through the next intentional pause or completion. You can switch apps, lock your phone, or close the page. Reopening the same address or returning to Safari reconnects to the companion and catches up on progress, previews, renders and checkpoint events. Resume submits the edited remainder. Keep Forge and the companion running. The companion retains the latest run in memory and saves tabs, gallery and checkpoint history on disk. A PC restart or service restart interrupts execution. The dock preview displays the latest decoded denoiser prediction. Render current performs a full VAE decode of a copy of the saved noisy latent and adds the result to the gallery without advancing the sampler or changing its RNG. Remove in the viewer removes only the selected gallery entry without deleting browser renders or manual checkpoints. Save copies the active preview’s original encoded image (including native metadata) to Forge Neo’s manual Save / Favorites directory (outdir_save). Timeline files have a tl- prefix and a full record ID, with -latent for full latent decodes. Repeated saves of identical bytes do not create duplicates; existing different files are never overwritten. JXL/HEIF use PNG display copies for browser compatibility while Favorites retains the selected format. WebP images in the preview, lightbox and original image link use the same file bytes, including Forge's configured metadata. On iPhone, press and hold the preview image to use Safari’s native image menu. Image endpoints support HEAD and byte ranges for native image clients. If Save to Photos fails, open the original image link in the image viewer header to access the original image directly, and use the native browser image menu. The browser contains session renders and is initially empty. It does not scan Forge's output directories.
 
 ## Verify with an actual model
 
@@ -246,7 +264,7 @@ Each test spends 75 sampling steps across four jobs. It compares the SHA-256 dig
 
 ## Local tests
 
-Run `python -m unittest discover -s tests` and `node tests/timeline.js` from this folder. The latter uses a simulated bridge and DOM and calls Python to exercise the companion worker. Use verify.py to test the actual Forge sampler.
+Run `python -m unittest discover -s tests`, `node tests/workspace.js` and `node tests/timeline.js` from this folder. The last command uses a simulated bridge and DOM and calls Python to exercise the companion worker. Use verify.py to test the actual Forge sampler.
 
 ## LAN Controller integration
 

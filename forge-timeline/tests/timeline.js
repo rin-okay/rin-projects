@@ -4,6 +4,11 @@ const nodes={}
 global.document=Object.assign(node(),{body:node(),documentElement:node(),querySelector(k){return nodes[k]??=node()},createElement:node})
 global.window=global;global.matchMedia=()=>({matches:true,addEventListener(){}});global.innerHeight=740;global.innerWidth=390;global.addEventListener=()=>{};global.requestAnimationFrame=()=>{};global.ResizeObserver=class{observe(){}}
 global.localStorage={getItem(){return null},setItem(){}}
+global.TimelineStorage={open:async()=>({
+ async load(){return {gallery:[],saves:{}}},
+ finishMigration(){},
+ async save(text){global.savedWorkspace=JSON.parse(text)}
+})}
 global.Image=class{set src(v){this.width=864;this.height=488;this.onload()}}
 global.MutationObserver=global.ResizeObserver;global.Element=class{}
 global.alert=console.log
@@ -44,7 +49,7 @@ workflowRequest=async request=>{
   jobs=simulation.jobs;records=simulation.records
   return {id:request.id}
  }
- return simulation.state
+ return simulation?.state||{status:"missing"}
 }
 imageBytes=async(src)=> {if(!src)throw Error('Choose an img2img source image first.');return 'xxx'}
 const displayError=failLive
@@ -56,6 +61,7 @@ function testWorkflow(text=testSample){
  draw()
 }
 ;(async()=>{
+ await timelineReady
  const beforeUpload=global.fetch, beforeMetadataReader=global.FileReader
  const file={size:40000}, originalBytes=new ArrayBuffer(file.size), uploadStatus=[]
  new Uint8Array(originalBytes)[0]=42
@@ -546,14 +552,14 @@ function testWorkflow(text=testSample){
  const savedGet=localStorage.getItem,savedSet=localStorage.setItem,savedRemove=localStorage.removeItem,storage=new Map()
  localStorage.getItem=k=>storage.get(k)||null;localStorage.setItem=(k,v)=>storage.set(k,v);localStorage.removeItem=k=>storage.delete(k)
  persistSaves()
- let loadedId=loadSaves()
+ let loadedId=loadSaves(copyState(savedWorkspace.saves))
  loadTabState(workspaceTabs.find(t=>t.id===loadedId))
  await run()
  if(!paused||activeStep!==9||tabCheckpoints().length!==2)throw Error('Loaded configuration did not capture both scheduled checkpoints')
  const firstTwo=tabCheckpoints().map(c=>[c.id,JSON.stringify(c.state),c.state.config._live.id])
  if(firstTwo[0][2]===firstTwo[1][2])throw Error('Scheduled checkpoints share an incorrect latent')
  // A second page reload at the pause, then resume while disconnected.
- persistSaves();loadedId=loadSaves();loadTabState(workspaceTabs.find(t=>t.id===loadedId))
+ persistSaves();loadedId=loadSaves(copyState(savedWorkspace.saves));loadTabState(workspaceTabs.find(t=>t.id===loadedId))
  document.visibilityState='hidden';await run()
  document.visibilityState='visible';remoteReady=false;remoteOffset=0
  await syncRemote()
@@ -1241,7 +1247,7 @@ function testWorkflow(text=testSample){
  registerSeed(coverSeed)
  assert(seedOrder.length===5&&seedOrder[0]===oldKey)
  localStorage.getItem=k=>storage.get(k)||null;localStorage.setItem=(k,v)=>storage.set(k,v)
- persistSaves();seedOrder=[];loadSaves();migrateSeedTabs()
+ persistSaves();seedOrder=[];loadSaves(copyState(savedWorkspace.saves));migrateSeedTabs()
  assert(seedOrder.join(',')===[oldKey,coverSeed,'101','102','103'].join(','))
  registerSeed('104')
  assert(!seedGallery(oldKey).length&&!workspaceTabs.some(t=>tabSeed(t)===oldKey))
@@ -1259,12 +1265,12 @@ function testWorkflow(text=testSample){
  assert(seedOrder.join(',')===chronological)
  renderWorkspaceTabs()
  assert($('#tabStrip').innerHTML.indexOf('data-seed-tab="102"')<$('#tabStrip').innerHTML.indexOf('data-seed-tab="9876"'))
- pinnedSeeds.clear();loadSaves();migrateSeedTabs()
+ pinnedSeeds.clear();loadSaves(copyState(savedWorkspace.saves));migrateSeedTabs()
  assert(displayedSeedOrder().join(',')==='102,104,9876,103,105')
  toggleSeedPin('102');toggleSeedPin('104')
  assert(displayedSeedOrder().join(',')===chronological)
  toggleSeedPin(coverSeed)
- pinnedSeeds.clear();loadSaves();migrateSeedTabs()
+ pinnedSeeds.clear();loadSaves(copyState(savedWorkspace.saves));migrateSeedTabs()
  assert(pinnedSeeds.has(coverSeed)&&seedTabMarkup(coverSeed).includes('seed-pin'))
  registerSeed('106')
  assert(seedOrder.join(',')==='9876,103,104,105,106')
@@ -1287,7 +1293,7 @@ function testWorkflow(text=testSample){
  deleteSeed(coverSeed)
  assert(branchID==='sibling'&&seedKey(config.seed)==='109'&&!seedGallery(coverSeed).length&&!pinnedSeeds.size)
  deleteSeed('109')
- loadSaves();migrateSeedTabs()
+ loadSaves(copyState(savedWorkspace.saves));migrateSeedTabs()
  assert(!seedOrder.length&&!config._live&&seedKey(config.seed)===null&&!previewSpec)
  console.log('Seed pin persistence, capacity, unpin, protected jobs and deleting inactive, selected and last tabs passed')
 
@@ -1599,7 +1605,9 @@ function testWorkflow(text=testSample){
  assert(gallery.length===2&&!gallery.some(galleryRestorable)&&protectedRecords().includes(diskId))
  assert(seedTabMarkup('101').includes(imagePath(diskId,true)))
  reconcileImages([],[{id:diskId,decoded:true}])
- assert(gallery.length===1&&gallery[0].id==='disk-output')
+ assert(gallery.length===2&&gallery[0].imageMissing&&!gallery[1].imageMissing)
+ reconcileImages(inventory.records,inventory.images)
+ assert(!gallery[0].imageMissing)
  apiLive=savedDiskApi
  console.log('Disk-only checkpoint and render survive restart without claiming latent availability')
 })().catch(e=>{console.error(e);process.exitCode=1})

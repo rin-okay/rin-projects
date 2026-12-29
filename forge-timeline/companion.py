@@ -1,6 +1,11 @@
 """Run alongside Forge with Python 3.10+. No pip packages required."""
 import argparse
 import workflow
+import workspace_store
+import gzip
+import io
+import sqlite3
+import zlib
 import json
 import hashlib
 import re
@@ -46,6 +51,10 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection=True
             self.send_header('Connection','close')
         self.send_header('Content-Type',mime)
+        if self.path=='/workspace' and len(data)>4096 and 'gzip' in self.headers.get('Accept-Encoding',''):
+            data=gzip.compress(data,compresslevel=3)
+            self.send_header('Content-Encoding','gzip')
+            self.send_header('Vary','Accept-Encoding')
         self.send_header('Content-Length',str(len(data)))
         self.send_header('Cache-Control','private, max-age=60' if filename else 'no-store')
         if filename:
@@ -77,8 +86,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.path in scripts:
                 return self.reply(200,scripts[self.path].read_bytes(),'text/javascript; charset=utf-8')
             return self.reply(404,b'{}')
-        if self.command=='GET' and self.path in ('/app.js','/timeline.css'):
-            name,mime={'/':('index.html','text/html; charset=utf-8'),'/app.js':('app.js','text/javascript'),'/timeline.css':('timeline.css','text/css')}[self.path]
+        if self.command=='GET' and self.path in ('/app.js','/timeline.css','/workspace.js'):
+            name,mime={'/workspace.js':('workspace.js','text/javascript'),'/':('index.html','text/html; charset=utf-8'),'/app.js':('app.js','text/javascript'),'/timeline.css':('timeline.css','text/css')}[self.path]
             return self.reply(200,(ROOT/name).read_bytes(),mime)
         body=None
         if self.command=='POST' and self.path=='/metadata':
@@ -98,11 +107,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.connection.settimeout(old_timeout)
             if len(body)!=int(size):
                 return self.reply(400,b'{"detail":"Incomplete image upload. Please retry."}')
-        elif self.command=='POST' and self.path in ('/command','/workflow'):
+        elif self.command=='POST' and self.path in ('/command','/workflow','/workspace'):
             if self.headers.get_content_type()!='application/json':
                 return self.reply(415,b'{"detail":"Expected application/json"}')
             size=self.headers.get('Content-Length','')
-            if not re.fullmatch('[0-9]{1,8}',size) or not 0<int(size)<=(33554432 if self.path=='/workflow' else 12582912):
+            limit={'/workspace':workspace_store.MAX_BYTES,'/workflow':33554432}.get(self.path,12582912)
+            if not re.fullmatch('[0-9]{1,9}',size) or not 0<int(size)<=limit:
                 return self.reply(400,b'{"detail":"Invalid command size"}')
             # A disconnected client must not execute a partial command or
             # leave a worker blocked waiting for the missing request bytes.
@@ -116,6 +126,25 @@ class Handler(BaseHTTPRequestHandler):
                 self.connection.settimeout(old_timeout)
             if len(body)!=int(size):
                 return self.reply(400,b'{"detail":"Incomplete command upload. Please retry."}')
+            if self.path=='/workspace':
+                try:
+                    if self.headers.get('X-Timeline-Compression')=='gzip':
+                        with gzip.GzipFile(fileobj=io.BytesIO(body)) as stream:
+                            body=stream.read(limit+1)
+                        if len(body)>limit:
+                            return self.reply(413,b'{"detail":"Workspace exceeds 128 MiB"}')
+                    payload=json.loads(body)
+                except (ValueError,RecursionError,OSError,EOFError,zlib.error):
+                    return self.reply(400,b'{"detail":"Invalid workspace upload"}')
+                try:
+                    result=workspace_store.command(payload,getattr(self.server,'workspace_path',None))
+                    return self.reply(200,json.dumps(result,ensure_ascii=False).encode())
+                except workspace_store.Conflict:
+                    return self.reply(409,b'{"detail":"Workspace changed in another page. Reload before editing."}')
+                except (ValueError,RecursionError,TypeError):
+                    return self.reply(400,b'{"detail":"Invalid workspace data"}')
+                except (sqlite3.Error,OSError,EOFError,zlib.error):
+                    return self.reply(503,b'{"detail":"PC workspace unavailable. Check disk space and permissions."}')
             if self.path=='/workflow':
                 try:
                     result=self.server.workflow.command(json.loads(body))

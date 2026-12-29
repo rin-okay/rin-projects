@@ -3208,10 +3208,13 @@ function detectPromptKeyboard(baseline,{width,height,visualHeight,scale=1,focuse
  const threshold=Math.max(120,Math.min(180,baseline.height*.18))
  return !!(focused&&touch&&baseline.height-visible>=threshold)
 }
-function updateViewport(){
- const v=window.visualViewport,root=document.documentElement
+function promptKeyboardVisible(){
+ const v=window.visualViewport
  const focused=document.activeElement===$('#masterPrompt')&&appView==='generate'&&!$('#promptDeck').hidden&&!activePopout
- const editing=detectPromptKeyboard(promptViewportBaseline,{width:innerWidth,height:innerHeight,visualHeight:v?.height,scale:v?.scale,focused,touch:matchMedia('(pointer: coarse)').matches})
+ return detectPromptKeyboard(promptViewportBaseline,{width:innerWidth,height:innerHeight,visualHeight:v?.height,scale:v?.scale,focused,touch:matchMedia('(pointer: coarse)').matches})
+}
+function updateViewport(){
+ const v=window.visualViewport,root=document.documentElement,editing=promptKeyboardVisible()
  document.body.classList.toggle('prompt-editing',editing)
  // A zoomed visual viewport is smaller in CSS pixels even without a
  // keyboard. Keep the editor in layout coordinates at that scale, so it
@@ -3245,7 +3248,7 @@ $('#promptGroupsToggle').onclick=()=>setPromptButtonsCollapsed(!$('#promptGroups
 setPromptButtonsCollapsed(!!uiSettings.promptButtonsCollapsed,false)
 // iOS can deliver the focus event before its keyboard/viewport animation,
 // or fail to send a resize notification on dismissal. Recheck briefly after
-// genuine prompt interactions without forcing blur/refocus or moving the caret.
+// genuine prompt interactions. Timers only measure the viewport.
 let promptViewportTimers=[]
 function recheckPromptViewport(){
  updateViewport()
@@ -3254,7 +3257,42 @@ function recheckPromptViewport(){
 }
 $('#keyboardDone').onpointerdown=e=>e.preventDefault()
 $('#keyboardDone').onclick=()=>{$('#masterPrompt').blur();recheckPromptViewport()}
-$('#masterPrompt').addEventListener('focus',recheckPromptViewport)
+// Safari may leave a dismissed textarea focused. Retry within the tap
+// itself, after native caret placement, never from a timer or resize.
+let retryingPromptFocus=false
+function bindPromptKeyboard(field){
+ let tap=null,focusedAt=-Infinity,composing=false
+ field.addEventListener('focus',()=>{focusedAt=performance.now();recheckPromptViewport()})
+ field.addEventListener('compositionstart',()=>{composing=true;tap=null})
+ field.addEventListener('compositionend',()=>{composing=false})
+ field.addEventListener('pointerdown',e=>{
+  tap=null
+  if(e.pointerType!=='touch'||!e.isPrimary||e.button!==0||composing||field.readOnly)return
+  const time=performance.now()
+  tap={time,x:e.clientX,y:e.clientY,retry:document.activeElement===field&&time-focusedAt>650&&!promptKeyboardVisible()}
+ })
+ field.addEventListener('pointermove',e=>{
+  if(tap&&Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>10)tap=null
+ })
+ field.addEventListener('pointercancel',()=>{tap=null})
+ field.addEventListener('click',e=>{
+  const start=tap;tap=null
+  if(!start||e.defaultPrevented||e.detail>1||performance.now()-start.time>500||
+     composing||running||liveLock||field.readOnly||field.disabled||activePopout||
+     appView!=='generate'||$('#promptDeck').hidden)return
+  if(document.activeElement!==field){field.focus({preventScroll:true});return}
+  if(!start.retry||focusedAt>start.time||promptKeyboardVisible()||field.selectionStart!==field.selectionEnd)return
+  const caret=field.selectionStart,top=field.scrollTop,left=field.scrollLeft
+  retryingPromptFocus=true
+  try{
+   field.blur()
+   field.focus({preventScroll:true})
+   field.setSelectionRange(caret,caret)
+   field.scrollTop=top;field.scrollLeft=left
+  }finally{retryingPromptFocus=false}
+ })
+}
+bindPromptKeyboard($('#masterPrompt'))
 $('#masterPrompt').addEventListener('pointerup',recheckPromptViewport)
 $('#masterPrompt').addEventListener('blur',()=>queueMicrotask(recheckPromptViewport))
 window.addEventListener('pageshow',recheckPromptViewport)
@@ -4078,7 +4116,7 @@ setupRemoteScroll();
 
 $('#masterPrompt').addEventListener('scroll',updatePromptLabel);
 $('#masterPrompt').addEventListener('input',()=>{if(running)return;let key=currentMasterKey();config.master[key]=$('#masterPrompt').value;recompileFuture(null,false,true);scheduleWorkspaceSave()});
-$('#masterPrompt').addEventListener('blur',()=>{commitPromptField();let key=currentMasterKey();if(key==='positive'){try{applyHiresTags(config.master.positive);rebuildPackages();syncTagNodes();recompileFuture()}catch(e){failLive(e)}return}if(isHiresKey(key)&&config.master[key]==null)renderPackages()});
+$('#masterPrompt').addEventListener('blur',()=>{if(retryingPromptFocus)return;commitPromptField();let key=currentMasterKey();if(key==='positive'){try{applyHiresTags(config.master.positive);rebuildPackages();syncTagNodes();recompileFuture()}catch(e){failLive(e)}return}if(isHiresKey(key)&&config.master[key]==null)renderPackages()});
 $('#negativeMode').onclick=()=>changePromptMode('negative');$('#hiresMode').onclick=()=>changePromptMode('hires');
 $('#hiresEnabled').addEventListener('click',e=>e.stopPropagation());
 $('.hirescheck').addEventListener('click',e=>e.stopPropagation());

@@ -199,6 +199,43 @@ function testWorkflow(text=testSample){
  if(!promptEditing)throw Error('Visible keyboard failed to hide the dock')
  window.visualViewport.height=740;updateViewport()
  if(promptEditing)throw Error('Dismissed keyboard left the dock hidden')
+ // Retry only an ordinary touch tap after dismissal without a blur.
+ {
+ const promptField=$('#masterPrompt'),handlers=promptField.listeners
+ const oldFocus=promptField.focus,oldBlur=promptField.blur,oldSelection=promptField.setSelectionRange
+ const touch={pointerType:'touch',button:0,isPrimary:true,clientX:13,clientY:35}
+ const tapPrompt=(event=touch)=>{handlers.pointerdown(event);handlers.click({detail:1})}
+ let retries=0,refocuses=0
+ promptField.disabled=false;promptField.selectionStart=promptField.selectionEnd=4
+ promptField.scrollTop=25;promptField.scrollLeft=1
+ promptField.blur=()=>{
+  assert(retryingPromptFocus)
+  retries++;document.activeElement=null;handlers.blur()
+  promptField.selectionStart=promptField.selectionEnd=0;promptField.scrollTop=0
+ }
+ promptField.focus=opts=>{assert(opts.preventScroll);refocuses++;document.activeElement=promptField;handlers.focus()}
+ promptField.setSelectionRange=(a,b)=>{promptField.selectionStart=a;promptField.selectionEnd=b}
+ window.visualViewport.height=430;tapPrompt()
+ window.visualViewport.height=740
+ handlers.pointerdown(touch);handlers.pointercancel();handlers.click({detail:1})
+ handlers.pointerdown(touch);handlers.pointermove({...touch,clientY:75});handlers.click({detail:1})
+ handlers.pointerdown(touch);handlers.click({detail:2})
+ tapPrompt({...touch,pointerType:'mouse'})
+ handlers.compositionstart();tapPrompt();handlers.compositionend()
+ promptField.selectionEnd=7;tapPrompt();promptField.selectionEnd=4
+ promptField.readOnly=true;tapPrompt();promptField.readOnly=false
+ assert.equal(retries,0)
+ tapPrompt()
+ assert.equal(retries,1);assert.equal(refocuses,1)
+ assert.equal(promptField.selectionStart,4);assert.equal(promptField.scrollTop,25)
+ assert(!retryingPromptFocus)
+ tapPrompt();assert.equal(retries,1,'Allow time for the keyboard to open')
+ document.activeElement=null;tapPrompt()
+ assert.equal(refocuses,2);assert.equal(retries,1)
+ promptField.focus=oldFocus;promptField.blur=oldBlur;promptField.setSelectionRange=oldSelection
+ promptField.scrollTop=0
+ console.log('Touch keyboard retry preserves caret, skips active keyboard, gestures, selection and IME')
+ }
  // A pre-existing page zoom plus real keyboard occlusion must not
  // resize the layout to the reduced visual viewport width.
  const rootStyle=document.documentElement.style,oldSetProperty=rootStyle.setProperty,viewportCSS={}

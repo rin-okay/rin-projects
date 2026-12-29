@@ -838,6 +838,78 @@ function testWorkflow(text=testSample){
  assert.equal(stages[1].cfg,7)
  assert.equal(stages[1].scale,1.25)
  console.log('New commits latest prompt text and scheduled nodes without modifying the original render')
+ // Exact reported workflow: finish image, Reset, edit text, New.
+ importMeta('first [old jacket:0.25] [old shoes::0.75]\\nSteps: 12, Sampler: Euler a, CFG scale: 5, Seed: 123, Size: 736x432')
+ await run()
+ const priorResetImage=gallery.find(g=>g.spec.render&&g.state.config.master.positive.includes('old jacket'))
+ const priorResetSnapshot=JSON.stringify(priorResetImage)
+ $('#resetBtn').onclick()
+ assert.equal(cursor,0)
+ assert(!config._live)
+ $('#masterPrompt').value='second [new hat:0.5] [new boots::0.9]'
+ $('#masterPrompt').listeners.input()
+ $('#masterPrompt').listeners.blur()
+ assert.equal(masterText('positive'),'second [new hat:0.5] [new boots::0.9]')
+ assert(plan.filter(e=>e.type==='prompt').every(e=>packages.some(p=>p.id===e.node.pkg&&p.body.startsWith('new'))))
+ const resetEditJobs=jobs.length
+ await $('#newBtn').onclick()
+ assert(jobs.slice(resetEditJobs).length>0)
+ assert(jobs.slice(resetEditJobs).every(j=>j.config.prompt==='second [new hat:0.5] [new boots::0.9]'))
+ assert.equal(JSON.stringify(priorResetImage),priorResetSnapshot)
+ assert(gallery.some(g=>g.spec.render&&g.spec.metadata.includes('second [new hat:0.5] [new boots::0.9]')))
+ // A delayed checkpoint verification must never restore the old prompt
+ // over a reset draft after the user starts typing.
+ const liveBeforeReset=apiLive
+ let resolveOldRestore
+ apiLive=d=>d?liveBeforeReset(d):new Promise(resolve=>{resolveOldRestore=resolve})
+ const pendingOldRestore=restoreGalleryImage(priorResetImage.id)
+ assert(resolveOldRestore)
+ $('#resetBtn').onclick()
+ $('#masterPrompt').value='third [fresh coat:0.25]'
+ $('#masterPrompt').listeners.input()
+ resolveOldRestore({records})
+ assert.equal(await pendingOldRestore,false)
+ apiLive=liveBeforeReset
+ assert.equal(masterText('positive'),'third [fresh coat:0.25]')
+ assert.equal(cursor,0)
+ // Editing a timeline schedule node rewrites the visible prompt and the
+ // exact prompt submitted in the next generation, rather than a stale cache.
+ const freshNode=plan.find(e=>e.type==='prompt'&&e.stage===0)
+ assert(freshNode)
+ const freshPackage=packages.find(p=>p.id===freshNode.node.pkg)
+ const nodeEditDialog=dialog
+ dialog=()=>{}
+ pkgDialog(freshPackage.id)
+ dialog=nodeEditDialog
+ $('#pName').value=freshPackage.name
+ $('#pText').value='edited blue coat'
+ $('#save').onclick()
+ assert.equal(masterText('positive'),'third [edited blue coat:0.25]')
+ assert.equal($('#masterPrompt').value,masterText('positive'))
+ assert(packages.some(p=>p.body==='edited blue coat')&&!packages.some(p=>p.body==='fresh coat'))
+ const editedNode=plan.find(e=>e.type==='prompt'&&e.stage===0)
+ assert(editedNode&&describe(editedNode).join(' ').includes('edited blue coat'))
+ const editedNodeJobs=jobs.length
+ await $('#newBtn').onclick()
+ assert(jobs.slice(editedNodeJobs).length>0)
+ assert(jobs.slice(editedNodeJobs).every(j=>j.config.prompt==='third [edited blue coat:0.25]'))
+ $('#resetBtn').onclick()
+ removeTimelineEvent(plan.find(e=>e.type==='prompt'&&e.stage===0))
+ assert.equal(masterText('positive').trim(),'third')
+ assert.equal($('#masterPrompt').value,masterText('positive'))
+ assert(!plan.some(e=>e.type==='prompt'))
+ // Recompilation must derive schedules from the current source rather than
+ // reusing cached packages from an older draft/snapshot.
+ config.master.positive='fourth [final coat:0.5]'
+ compile();renderPackages()
+ assert(plan.some(e=>e.type==='prompt'&&packages.find(p=>p.id===e.node.pkg)?.body==='final coat'))
+ assert(!packages.some(p=>p.body==='edited blue coat'))
+ const rebuiltJobs=jobs.length
+ await $('#newBtn').onclick()
+ assert(jobs.slice(rebuiltJobs).length>0)
+ assert(jobs.slice(rebuiltJobs).every(j=>j.config.prompt==='fourth [final coat:0.5]'))
+ console.log('Reset followed by direct prompt edits and New uses the updated schedules')
+ console.log('Schedule node edit/delete and recompilation synchronize text, nodes and submitted jobs')
  // Only checkpoints and renders survive in gallery history. Ordinary
  // preview boundaries must not create thumbnails, even across reconnection.
  importMeta('forest\\nNegative prompt: blur\\nSteps: 12, Sampler: Euler a, CFG scale: 5, Seed: 123, Size: 736x432')

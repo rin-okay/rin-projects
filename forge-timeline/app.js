@@ -673,7 +673,7 @@ function rebuildPackages(){
   let matches=new Map();
   let available=p=>(p.key||(p.negative?'negative':'positive'))===key&&!used.has(p.id)&&p.mode!=='static';
   // Exact text gets first claim on its prior identity, even after insertions/reordering.
-  for(let item of parts){let found=old.find(p=>available(p)&&p.text===item.text);if(found){matches.set(item.id,found);used.add(found.id)}}
+  for(let item of parts){let found=old.find(p=>available(p)&&p.text===item.text&&p.start===item.start)||old.find(p=>available(p)&&p.text===item.text);if(found){matches.set(item.id,found);used.add(found.id)}}
   for(let item of parts){if(matches.has(item.id))continue;let found=old.find(p=>available(p)&&p.start===item.start);if(found){matches.set(item.id,found);used.add(found.id)}}
   for(let item of parts){item.key=key;let found=matches.get(item.id);
    if(found){let oldId=item.id;item.id=found.id;if(found.customName){item.name=found.name;item.customName=true}for(let child of parts)if(child.parent===oldId)child.parent=item.id;}
@@ -717,7 +717,7 @@ function syncTagNodes(){
  for(let [si,st] of stages.entries()){
   let old=st.nodes.filter(n=>n.tag),used=new Set();let tags=passResetTags(si);
   let nodes=tags.map(t=>{let found=old.find(n=>!used.has(n.id)&&n.tag===t.text&&(!n.tagKey||n.tagKey===t.key))||old.find(n=>!used.has(n.id)&&n.at===posOf(t.trigger,st.steps)&&n.target===t.target);
-    if(found)used.add(found.id);return {...found,id:found?.id||uid(),type:'noise',clock:'scheduler',at:posOf(t.trigger,st.steps),target:t.target,mode:t.mode,recovery:t.recovery||found?.recovery||'auto',added:t.added??found?.added??0,noiseSeed:t.noiseSeed??found?.noiseSeed,tag:t.text,tagKey:t.key};});
+    if(found)used.add(found.id);return {...found,id:found?.id||uid(),type:'noise',clock:'scheduler',at:posOf(t.trigger,st.steps),target:t.target,mode:t.mode,recovery:t.recovery||'auto',added:t.added??0,noiseSeed:t.noiseSeed,tag:t.text,tagKey:t.key};});
   st.nodes=[...st.nodes.filter(n=>!n.tag),...nodes,...extensionNodes(si,st,old,used),...luminanceNodes(si,old,used)];
  }
 }
@@ -726,7 +726,7 @@ function syncTagNodes(){
 function commitPromptField(){
  if(running||liveLock||!config.master)return false
  const key=currentMasterKey(),field=$('#masterPrompt')
- if(promptDisplayedBranch!==branchID||promptDisplayedKey!==key||field.value===masterText(key))return false
+ if(promptDisplayedBranch!==branchID||promptDisplayedKey!==key||field.value===masterText(key)||field.value===promptDisplayedValue)return false
  config.master[key]=isHiresKey(key)&&!field.value.trim()?null:field.value
  rebuildPackages();syncTagNodes();recompileFuture(null,false);scheduleWorkspaceSave()
  return true
@@ -887,6 +887,12 @@ function cfgEvents(st,n){
  return (resolveCfg(tag,n)||[]).map((p,i)=>({id:st.id+'-cfg-'+i,type:'change',setting:'cfg',clock:'executed',at:p.at,value:p.value,cfgTag:tag,cfgPart:i,imported:true}));
 }
 function compile(){
+ // The master prompt is the source of truth. Reconcile derived schedules
+ // and tags even when compiling a restored snapshot or a new generation.
+ rebuildPackages();syncTagNodes()
+ const ids=new Set(packages.map(p=>p.id))
+ for(const st of stages)st.nodes=st.nodes.filter(n=>n.type!=='change'||n.setting!=='package'||ids.has(n.package))
+ for(const id of Object.keys(overrides||{}))if(!ids.has(id))delete overrides[id]
  normalizeImg2img();compilePasses();let counts=stages.map((_,i)=>plan.filter(e=>e.stage===i&&e.type==='step').length);compilePasses(counts);applyEventOrder();
 }
 function compilePasses(counts=null){let out=[],r=[],g=0;let W=config.width,H=config.height;for(let si=0;si<stages.length;si++){let st=stages[si],local=0,p=0,fired=new Set(),events=[...st.nodes.filter(n=>!(n.type==='change'&&n.setting==='package'&&packages.find(p=>p.id===n.package)?.enabled===false)),...promptEvents(st),...controlEvents(st),...(counts?cfgEvents(st,counts[si]):[])],recoveryUntil=0,currentSigma=sigma(st,0);if(si){W=Math.round(W*st.scale/8)*8;H=Math.round(H*st.scale/8)*8;let ev={id:'hires-'+st.id,type:'hires',stage:si,global:g,local,p,from:0,to:currentSigma,noise:currentSigma,width:W,height:H};out.push(ev);r.push({kind:'event',...ev})}r.push({kind:'pass',stage:si,global:g,width:W,height:H});
@@ -967,7 +973,7 @@ function restoreTimelineCheckpoint(e){
  restoreSnapshot(cp,false,true);return true
 }
 function editAllowed(e){return !running&&(!activeStep&&!paused||e.global>=activeStep&&!doneEvents.has(e.node?.id)&&(e.type!=='hires'||activeStage<e.stage))}
-function describe(e){let n=e.node||{},p=packages.find(x=>x.id===n.pkg);switch(e.type){case'luminance':return ['Luminance',n.range?'Executed steps '+n.at+'–'+n.end:'Initial noise'];case'control':return [n.action==='on'?'Add ControlNet':'Remove ControlNet','ControlNet'];case'preview':return ['Preview','Update image preview'];case'checkpoint':return ['Checkpoint',n.name||'Save latent state'];case'pause':return ['Pause','Inspect and edit future nodes'];case'change':return ['Change settings',n.setting==='cfg'?'CFG → '+n.value:(packages.find(p=>p.id===n.package)?.name||'Package')+' → '+(n.value==='on'?'on':'off')];case'prompt':return ['Prompt '+(n.action==='off'?'off':n.action==='on'?'on':'switch'),(p?.name||'')+(p?.negative?' (negative)':'')];case'noise':return [e.target>e.p?'Noise skip':'Noise injection','σ '+e.from.toFixed(2)+' → '+e.to.toFixed(2)+' · '+(e.target>e.p?'skip '+(e.target-e.p):'+'+e.added+' steps')+' · '+n.mode+' · seed '+(n.noiseSeed==null||n.noiseSeed===''?'auto':n.noiseSeed)];case'render':return ['Render','Decode current latent'];case'img2img':return ['Img2img',Math.round(stages[e.stage].strength*100)+'% denoise · σ 0 → '+e.to.toFixed(2)];case'hires':return ['Hiresfix',e.width+' × '+e.height+' · '+Math.round(stages[e.stage].strength*100)+'% denoise'];default:return[e.type,'']}}
+function describe(e){let n=e.node||{},p=packages.find(x=>x.id===n.pkg);switch(e.type){case'luminance':return ['Luminance',n.range?'Executed steps '+n.at+'–'+n.end:'Initial noise'];case'control':return [n.action==='on'?'Add ControlNet':'Remove ControlNet','ControlNet'];case'preview':return ['Preview','Update image preview'];case'checkpoint':return ['Checkpoint',n.name||'Save latent state'];case'pause':return ['Pause','Inspect and edit future nodes'];case'change':return ['Change settings',n.setting==='cfg'?'CFG → '+n.value:(packages.find(p=>p.id===n.package)?.name||'Package')+' → '+(n.value==='on'?'on':'off')];case'prompt':return ['Prompt '+(n.action==='off'?'off':n.action==='on'?'on':'switch'),(p?.customName?p.name+' · ':'')+(p?.text||'')+(p?.negative?' (negative)':'')];case'noise':return [e.target>e.p?'Noise skip':'Noise injection','σ '+e.from.toFixed(2)+' → '+e.to.toFixed(2)+' · '+(e.target>e.p?'skip '+(e.target-e.p):'+'+e.added+' steps')+' · '+n.mode+' · seed '+(n.noiseSeed==null||n.noiseSeed===''?'auto':n.noiseSeed)];case'render':return ['Render','Decode current latent'];case'img2img':return ['Img2img',Math.round(stages[e.stage].strength*100)+'% denoise · σ 0 → '+e.to.toFixed(2)];case'hires':return ['Hiresfix',e.width+' × '+e.height+' · '+Math.round(stages[e.stage].strength*100)+'% denoise'];default:return[e.type,'']}}
 // Compress the denoise transitions into the adjacent event plot, not a separate row.
 function graph(e,leading=[]){
  let max=14.614,x=v=>4+90*Math.log1p(Math.max(0,v)*8)/Math.log1p(max*8);
@@ -998,7 +1004,7 @@ function compactNode(e,previousCfg){
  let [title,detail]=describe(e),n=e.node||{},color=colors[e.type]||'#aa98a8',badge=title,main=detail,badgeColor=null,scheduleColor=null,qualifier='';
  switch(e.type){
  case'control':badge=n.action==='on'?'add':'remove';badgeColor=n.action==='on'?'#a8dfbe':'#ff8f96';color='#75cbbb';main='ControlNet';break;
- case'prompt':badge=n.action==='off'?'remove':n.action==='on'?'add':'switch';badgeColor=n.action==='off'?'#ff8f96':n.action==='on'?'#a8dfbe':'#f2cf82';let p=packages.find(p=>p.id===n.pkg);scheduleColor=promptScheduleColor(p);color=scheduleColor;main=p?.name||'Prompt package';qualifier=p?.negative?'(negative)':'';break;
+ case'prompt':badge=n.action==='off'?'remove':n.action==='on'?'add':'switch';badgeColor=n.action==='off'?'#ff8f96':n.action==='on'?'#a8dfbe':'#f2cf82';let p=packages.find(p=>p.id===n.pkg);scheduleColor=promptScheduleColor(p);color=scheduleColor;main=p?.customName?p.name:p?.mode==='switch'?p.before+' → '+p.after:p?.body||'Prompt package';qualifier=p?.negative?'(negative)':'';break;
  case'change':
   if(n.setting==='cfg'){let value=Number(n.value),before=Number(previousCfg);badge=value>before?'CFG ↑':value<before?'CFG ↓':'CFG';color=value>before?'#a8dfbe':value<before?'#ff8f96':'#b9a2ff';main=before+' → '+value}
   else{badge=n.value==='on'?'add':'remove';badgeColor=n.value==='on'?'#a8dfbe':'#ff8f96';let pkg=packages.find(p=>p.id===n.package);scheduleColor=promptScheduleColor(pkg);color=scheduleColor;main=pkg?.name||'Package';qualifier=pkg?.negative?'(negative)':''}break;
@@ -1119,7 +1125,7 @@ function renderTimeline(){
 }
 function packageActive(p){let st=stages[activeStage]||stages[0],now=activeStep-plan.filter(e=>e.type==='step'&&e.stage<activeStage).length;if(!p.enabled||isHiresKey(p.key)!==(activeStage!==0))return false;if(p.parent&&packages.some(x=>x.id===p.parent)&&!packageActive(packages.find(x=>x.id===p.parent)))return false;if(overrides[p.id]!=null)return overrides[p.id];if(p.mode==='window')return now>=promptBoundary(p,st)&&now<promptBoundary({when:p.until,whenToken:p.untilToken},st);if(p.mode==='on')return now>=promptBoundary(p,st);if(p.mode==='off')return now<promptBoundary(p,st);return true}
 function updatePromptLabel(){let field=$('#masterPrompt');$('#promptModeLabel').classList.toggle('scrolled',field.scrollTop>1)}
-let promptDisplayedKey=null,promptDisplayedBranch=null,sliderView='prompts';
+let promptDisplayedKey=null,promptDisplayedBranch=null,promptDisplayedValue=null,sliderView='prompts';
 function sourcePromptPackage(p){
  if(!isHiresKey(p.key)||config.master[p.key]!=null)return p;
  return packages.find(q=>q.key===p.key.slice(2)&&q.start===p.start&&q.text===p.text)||p;
@@ -1206,7 +1212,7 @@ function renderPackages(){
  if(!config.master)return;
  let key=currentMasterKey(),field=$('#masterPrompt'),value=masterText(key),switched=promptDisplayedKey!==key||promptDisplayedBranch!==branchID;
  if(field.value!==value||switched){field.value=value;if(switched)field.scrollTop=0;}
- promptDisplayedKey=key;promptDisplayedBranch=branchID;
+ promptDisplayedKey=key;promptDisplayedBranch=branchID;promptDisplayedValue=field.value;
  // Inherited Hires fields show the effective text; edits make an independent field.
  $('#promptModeLabel').textContent=masterLabel(key);$('#promptModeLabel').title=isHiresKey(key)&&config.master[key]==null?'Inherited from base prompt until edited':'';
  field.setAttribute('aria-label',masterLabel(key)+' prompt');field.readOnly=running;updatePromptLabel();
@@ -2175,6 +2181,7 @@ function addToBrowser(id,folder,decoded=false,snapshot=null){
 }
 function resetRun({keepDisplay=false}={}){if(config)$('#liveMessage').hidden=true;
  if(liveLock)return
+ ++galleryRestoreRevision;gallerySelected=null
  clearInterval(timer);pauseRequested=false;running=false;paused=false;cursor=0;activeStep=0;activeStage=0;doneEvents=new Set();overrides={};liveCfg=null;latentKey=0;lastNoiseSeed=null;previewSpec=null
  ++paintRevision
  if(!keepDisplay){paintedPreviewBranch=null;paintedPreviewSpec=null}
@@ -2664,6 +2671,7 @@ async function hiresNow(){
 async function run(forceHires=false,sourceBranch=null,count=0){
  if(running)return pauseLive()
  if(liveLock)return
+ ++galleryRestoreRevision
  commitPromptField()
  if(expiredSelection())return failLive(Error('This image is viewable only. Start a new generation or reset to replay.'))
  ++watchVersion;clearTimeout(watchTimer)
@@ -2770,6 +2778,7 @@ function preserveBoundaryHistory(previous,oldCursor){
  if(changed)compile()
 }
 function recompileFuture(newPromptId=null,syncTags=true){
+ ++galleryRestoreRevision
  if(syncTags)syncHiresTags()
  const completed=!!config._live&&config._live.sigma===0&&cursor>=plan.length
  const previous=plan,oldCursor=cursor,prev=previous[oldCursor-1]

@@ -1391,7 +1391,7 @@ const uiSettingsKey='forge-timeline-ui-settings-v1';
 let uiSettings={confirmCheckpoint:false,confirmTab:false,pauseBeforeHires:false};try{let x=JSON.parse(localStorage.getItem(uiSettingsKey)||'{}');uiSettings.segmented=x?.segmented===true;uiSettings.promptButtonsCollapsed=x?.promptButtonsCollapsed===true;uiSettings.confirmCheckpoint=x?.confirmCheckpoint===true;uiSettings.confirmTab=x?.confirmTab===true;uiSettings.pauseBeforeHires=x?.pauseBeforeHires===true}catch{}
 function renderUiSettings(){$("#segmentedOption").checked=!!uiSettings.segmented;refreshMemory().catch(failLive);$('#confirmCheckpointOption').checked=uiSettings.confirmCheckpoint;$('#confirmTabOption').checked=uiSettings.confirmTab;$('#pauseBeforeHiresOption').checked=uiSettings.pauseBeforeHires}
 for(let [id,key] of [['confirmCheckpointOption','confirmCheckpoint'],['confirmTabOption','confirmTab'],['pauseBeforeHiresOption','pauseBeforeHires'],['segmentedOption','segmented']])$('#'+id).onchange=e=>{uiSettings[key]=e.target.checked;try{localStorage.setItem(uiSettingsKey,JSON.stringify(uiSettings))}catch{}};
-const panelDefaults={scale:100,loraMin:-1,loraMax:2,showStyles:false,promptExtras:false,enableHiresPrompt:true,hiresInParams:true,lockedGenerate:true,ezScroll:true,performance:false}
+const panelDefaults={scale:100,loraMin:-1,loraMax:2,showStyles:false,promptExtras:false,enableHiresPrompt:true,hiresInParams:true,lockedGenerate:true,mirrorDock:false,ezScroll:true,performance:false}
 function panelPreferences(input){
  const result={}
  for(const [key,value] of Object.entries(panelDefaults))result[key]=typeof input?.[key]===typeof value?input[key]:value
@@ -1826,12 +1826,14 @@ function applyPanelPrefs(){
  shell.style.zoom=prefs.scale/100
  shell.style.setProperty('--prompt-focus-font-size',promptFocusFontSize(prefs.scale)+'px')
  $('#scaleOutput').textContent=prefs.scale+'%'
- for(const [key,value] of Object.entries(prefs))if(key!=='scale')$('#pref_'+key)[typeof value==='boolean'?'checked':'value']=value
+ for(const [key,value] of Object.entries(prefs))if(key!=='scale'&&key!=='mirrorDock')$('#pref_'+key)[typeof value==='boolean'?'checked':'value']=value
  $('#promptExtras').hidden=!prefs.promptExtras
  $('#stylePicker').hidden=!prefs.showStyles
  $('#hiresMode').hidden=!prefs.enableHiresPrompt
  if(!prefs.enableHiresPrompt&&isHiresKey(currentMasterKey()))changePromptMode('hires')
  document.body.classList.toggle('hide-collapsed-run',!prefs.lockedGenerate)
+ $('#pref_mirrorDock').setAttribute('aria-pressed',String(prefs.mirrorDock))
+ $('.generation-dock').classList.toggle('dock-mirrored',prefs.mirrorDock)
  $('#remoteScroll').hidden=!prefs.ezScroll
  $('#dockInner').classList.toggle('no-ez-scroll',!prefs.ezScroll)
  $('#performanceLog').hidden=!prefs.performance
@@ -1847,7 +1849,8 @@ function changePrefs(delta){
  try{prefs=panelPreferences({...prefs,...delta});savePanels();applyPanelPrefs()}
  catch(error){alert(error.message);applyPanelPrefs()}
 }
-for(const [key,value] of Object.entries(panelDefaults))if(key!=='scale')$('#pref_'+key).onchange=e=>changePrefs({[key]:typeof value==='boolean'?e.target.checked:e.target.valueAsNumber})
+for(const [key,value] of Object.entries(panelDefaults))if(key!=='scale'&&key!=='mirrorDock')$('#pref_'+key).onchange=e=>changePrefs({[key]:typeof value==='boolean'?e.target.checked:e.target.valueAsNumber})
+$('#pref_mirrorDock').onclick=()=>changePrefs({mirrorDock:!prefs.mirrorDock})
 $('#scaleDown').onclick=()=>changePrefs({scale:Math.max(80,prefs.scale-5)})
 $('#scaleUp').onclick=()=>changePrefs({scale:Math.min(120,prefs.scale+5)})
 $('#exportSettings').onclick=()=>{

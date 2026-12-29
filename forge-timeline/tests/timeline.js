@@ -799,6 +799,45 @@ function testWorkflow(text=testSample){
  importMeta(taggedMeta)
  if(stages.length!==3||stages[2].steps!==10||stages[2].nodes.filter(n=>n.type==='seed'||n.type==='noise').length!==2)throw Error('Metadata round trip')
  console.log('Portable tag import, standalone schedule parity, completed-image metadata round-trip passed')
+ // New must commit the textarea even if the mobile browser has not yet
+ // dispatched input/blur for the final edit.
+ importMeta('old prompt [old schedule:0.5]\\nNegative prompt: old negative\\nSteps: 8, Sampler: Euler a, CFG scale: 5, Seed: 123, Size: 736x432')
+ await run()
+ const oldPromptImage=gallery.find(g=>g.spec.render&&g.state.config.master.positive.includes('old prompt'))
+ const oldPromptState=JSON.stringify(oldPromptImage)
+ $('#masterPrompt').value='new prompt [new schedule:0.5] <seed:456:4>'
+ const editedJobs=jobs.length
+ await startNew()
+ assert.equal(jobs[editedJobs].config.prompt,'new prompt [new schedule:0.5]')
+ assert.equal(masterText('positive'),'new prompt [new schedule:0.5] <seed:456:4>')
+ assert(plan.some(e=>e.node?.type==='seed'&&e.node.value===456))
+ assert(packages.some(p=>p.text.includes('new schedule'))&&!packages.some(p=>p.text.includes('old schedule')))
+ assert.equal(JSON.stringify(oldPromptImage),oldPromptState)
+ assert(gallery.some(g=>g.spec.render&&g.spec.metadata.includes('new prompt')))
+ // Normal input/blur edits, and a negative prompt left uncommitted,
+ // must both reach the PC manifest and the saved recipe.
+ $('#masterPrompt').value='another prompt [last schedule:0.25]'
+ $('#masterPrompt').listeners.input()
+ $('#masterPrompt').listeners.blur()
+ changePromptMode('negative')
+ $('#masterPrompt').value='new negative'
+ const negativeJobs=jobs.length
+ await startNew()
+ assert.equal(jobs[negativeJobs].config.prompt,'another prompt [last schedule:0.25]')
+ assert.equal(jobs[negativeJobs].config.negative_prompt,'new negative')
+ assert.equal(masterText('negative'),'new negative')
+ // A prompt-defined new Hiresfix recipe is valid even if the old image
+ // already finished its original hires pass.
+ importMeta('base <hr1fix:1.5:0.25:4:5>\\nSteps: 8, Sampler: Euler a, Seed: 123, Size: 736x432')
+ await run()
+ $('#masterPrompt').value='new base <hr1fix:1.25:0.4:6:7>'
+ const hiresJobs=jobs.length
+ await startNew()
+ assert.equal(jobs[hiresJobs].config.prompt,'new base')
+ assert.equal(stages[1].steps,6)
+ assert.equal(stages[1].cfg,7)
+ assert.equal(stages[1].scale,1.25)
+ console.log('New commits latest prompt text and scheduled nodes without modifying the original render')
  // Only checkpoints and renders survive in gallery history. Ordinary
  // preview boundaries must not create thumbnails, even across reconnection.
  importMeta('forest\\nNegative prompt: blur\\nSteps: 12, Sampler: Euler a, CFG scale: 5, Seed: 123, Size: 736x432')

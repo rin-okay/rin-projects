@@ -721,6 +721,16 @@ function syncTagNodes(){
   st.nodes=[...st.nodes.filter(n=>!n.tag),...nodes,...extensionNodes(si,st,old,used),...luminanceNodes(si,old,used)];
  }
 }
+// The textarea can contain a newer value than the saved recipe (e.g. a
+// mobile keyboard commits text while the user presses a dock button).
+function commitPromptField(){
+ if(running||liveLock||!config.master)return false
+ const key=currentMasterKey(),field=$('#masterPrompt')
+ if(promptDisplayedBranch!==branchID||promptDisplayedKey!==key||field.value===masterText(key))return false
+ config.master[key]=isHiresKey(key)&&!field.value.trim()?null:field.value
+ rebuildPackages();syncTagNodes();recompileFuture(null,false);scheduleWorkspaceSave()
+ return true
+}
 function setMaster(key,value){config.master[key]=isHiresKey(key)&&!value.trim()?null:value;rebuildPackages();syncTagNodes();recompileFuture()}
 function replaceSource(key,start,end,text){if(typeof key==='boolean')key=key?'negative':'positive';let old=masterText(key);setMaster(key,old.slice(0,start)+text+old.slice(end))}
 function metadata(s){let match=s.match(/(?:^|\n)Steps:\s*/i);if(!match)throw Error('Metadata needs a Steps: line.');let prompts=s.slice(0,match.index).trim(), neg=prompts.match(/(?:^|\n)Negative prompt:\s*/i),pos=neg?prompts.slice(0,neg.index):prompts,negative=neg?prompts.slice(neg.index+neg[0].length):'';let line=s.slice(match.index).split(/\r?\nTimeline: /,1)[0].trim(), fields={};let re=/(?:^|,\s*)([\w][\w /.-]*?):\s*("(?:[^"\\]|\\.)*"|[^,]*)/g,m;while((m=re.exec(line))){let v=m[2].trim();if(v.startsWith('"')){try{v=JSON.parse(v)}catch{v=v.slice(1,-1)}}fields[m[1]]=v}return {pos,negative,fields}}
@@ -1259,6 +1269,7 @@ function renderPackages(){
  document.querySelectorAll('[data-cfg-tag]').forEach(b=>b.onclick=()=>cfgTagDialog(cfgs[Number(b.dataset.cfgTag)],Number(b.dataset.cfgPart)));
 }
 function changePromptMode(which){
+ commitPromptField()
  let key=currentMasterKey(),negative=isNegativeKey(key),hires=isHiresKey(key);
  if(which==='negative')negative=!negative;else hires=!hires;
  config.promptView=(hires?'hr':'')+(negative?'negative':'positive');renderPackages();scheduleWorkspaceSave();
@@ -2596,6 +2607,19 @@ async function startNew(count=0){
   do{nextSeed=newGenerationSeed({})}while(used.has(nextSeed))
  }else nextSeed=newGenerationSeed(config)
  if(seedCapacityFull(seedKey(nextSeed)))return queueFull()
+ commitPromptField()
+ // Resolve prompt-defined Hiresfix settings for the new generation before
+ // clearing the current checkpoint. A completed pass is editable in New.
+ let freshStages=null
+ if(!sourceBranch&&hiresTags(masterText('positive')).length){
+  const currentStages=stages
+  try{
+   stages=copyState(stages)
+   applyHiresTags(masterText('positive'),{initial:true})
+   freshStages=stages
+  }catch(e){return failLive(e)}
+  finally{stages=currentStages}
+ }
  if(sourceBranch){
   if(!leaveEditor())return
   branchID=uid();branchName='Original';gallerySelected=null
@@ -2608,6 +2632,7 @@ async function startNew(count=0){
   }else archiveCurrent()
  }
  resetRun({keepDisplay:true})
+ if(freshStages){stages=freshStages;syncTagNodes()}
  config.generationId=uid()+uid()
  if(backgroundRuns.size)config.parallelGallery=true
  if(count)config.seedLocked=false
@@ -2639,6 +2664,7 @@ async function hiresNow(){
 async function run(forceHires=false,sourceBranch=null,count=0){
  if(running)return pauseLive()
  if(liveLock)return
+ commitPromptField()
  if(expiredSelection())return failLive(Error('This image is viewable only. Start a new generation or reset to replay.'))
  ++watchVersion;clearTimeout(watchTimer)
  $('#liveMessage').hidden=true
@@ -4036,7 +4062,7 @@ setupRemoteScroll();
 
 $('#masterPrompt').addEventListener('scroll',updatePromptLabel);
 $('#masterPrompt').addEventListener('input',()=>{if(running)return;let key=currentMasterKey();config.master[key]=$('#masterPrompt').value;rebuildPackages();syncTagNodes();recompileFuture(null,false);scheduleWorkspaceSave()});
-$('#masterPrompt').addEventListener('blur',()=>{let key=currentMasterKey();if(key==='positive'){try{applyHiresTags(config.master.positive);rebuildPackages();syncTagNodes();recompileFuture()}catch(e){failLive(e)}return}if(isHiresKey(key)&&config.master[key]===''){config.master[key]=null;rebuildPackages();syncTagNodes();recompileFuture()}});
+$('#masterPrompt').addEventListener('blur',()=>{commitPromptField();let key=currentMasterKey();if(key==='positive'){try{applyHiresTags(config.master.positive);rebuildPackages();syncTagNodes();recompileFuture()}catch(e){failLive(e)}return}if(isHiresKey(key)&&config.master[key]===''){config.master[key]=null;rebuildPackages();syncTagNodes();recompileFuture()}});
 $('#negativeMode').onclick=()=>changePromptMode('negative');$('#hiresMode').onclick=()=>changePromptMode('hires');
 $('#hiresEnabled').addEventListener('click',e=>e.stopPropagation());
 $('.hirescheck').addEventListener('click',e=>e.stopPropagation());

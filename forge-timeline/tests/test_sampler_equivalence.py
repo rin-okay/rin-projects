@@ -43,6 +43,11 @@ def dpm_pair(model, x, pair, extra_args, callback, disable):
     return Tensor((b/a)*x + (1-b/a)*denoised)
 
 
+class SigmaPath(list):
+    def __truediv__(self,scale):return SigmaPath(Tensor(x/scale) for x in self)
+    def __mul__(self,scale):return SigmaPath(Tensor(x*scale) for x in self)
+
+
 class Schedule(list):
     def detach(self):return self
     def cpu(self):return self
@@ -96,7 +101,7 @@ class Parity(unittest.TestCase):
                    shared=shared,sd_samplers=NS(create_sampler=sampler),images=NS(save_image_with_geninfo=None))
         stack.enter_context(patch.dict(sys.modules,{'modules':modules,'modules.rng':NS(create_generator=random.Random),
             'modules.call_queue':NS(queue_lock=threading.Lock()),'modules.sd_models':NS(apply_token_merging=lambda *x:None),
-            'torch':NS(no_grad=lambda:lambda f:f,stack=list,equal=lambda x,y:x==y,uint8=None)}))
+            'torch':NS(no_grad=lambda:lambda f:f,stack=SigmaPath,isfinite=lambda path:NS(all=lambda:all(map(math.isfinite,path))),equal=lambda x,y:x==y,uint8=None)}))
         stack.enter_context(patch.dict(api['generate'].__globals__,encode_image=lambda *a:(b'', 'png',None)))
         stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
 
@@ -204,3 +209,31 @@ class Parity(unittest.TestCase):
         self.assertEqual(normal['digest'],run(corrupt,reset)['digest'])
         continuous=dict(points=[3,4,5])
         self.assertNotEqual(run(cp,continuous)['digest'],run(corrupt,continuous)['digest'])
+
+    def test_direct_sigma_on_existing_latent(self):
+        c=dict(C,steps=21,sampler_name='Euler')
+        def run(parent,points,anchor=None,reset=False):
+            raw=dict(points=points,sigmaAnchor=anchor,reset=reset,mode='exact',autoSeed=True)
+            route=api['route_options']({'route':raw},c,parent)
+            out=api['generate'](c,parent,points[-1],threading.Event(),lambda _:None,route)
+            out['history']=[]
+            return out
+        cp=run(None,[0,1,2,3])
+        for target in (.12345,cp['sigma'],3.456):
+            anchor=dict(at=3,value=target)
+            self.trace.clear()
+            first=run(cp,[3,4],anchor,True)
+            self.assertEqual(self.trace[0][1],target)
+            if target<=cp['sigma']:
+                self.assertEqual(first['x'],cp['x']*.91+c['cfg_scale']*.01)
+                self.assertEqual(first['rng'].getstate(),cp['rng'].getstate())
+            else:
+                self.assertNotEqual(first['rng'].getstate(),cp['rng'].getstate())
+            tail=run(first,list(range(4,22)),anchor)
+            full=run(cp,list(range(3,22)),anchor,True)
+            self.assertEqual(tail['digest'],full['digest'])
+            self.assertEqual(full['sigma'],0)
+            self.assertEqual(full['step'],21)
+        for bad in (0,-1,float('nan'),float('inf'),'abc'):
+            with self.assertRaisesRegex(ValueError,'direct sigma'):
+                run(cp,[3,4],dict(at=3,value=bad),True)

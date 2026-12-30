@@ -53,6 +53,9 @@ global.refs=vm.runInThisContext('importReferences')
 const base='watercolor painting of a blue vase and sunflowers'
 const common='\nNegative prompt: blurry\nSteps: 8, Sampler: Euler a, Schedule type: Automatic, CFG scale: 5, Seed: 123456, Size: 384x256'
 const cases=[
+ ['sigma-lower','<reset:3:sigma=0.12345>',{sampler:'DPM++ 2M'}],
+ ['sigma-raise','<reset:6:sigma=3.75:seed=77>'],
+ ['sigma-hires','<hr1fix:1.5:0.4:6:5> <hrreset:4:sigma=0.25>',{hires:true}],
  ['dpmpp2m','',{sampler:'DPM++ 2M'}],
  ['dpmpp2m-seed','<seed:123:3>',{sampler:'DPM++ 2M'}],
  ['dpmpp2m-reset','<reset:5:2:exact:seed=77>',{sampler:'DPM++ 2M'}],

@@ -782,3 +782,5 @@ html{scrollbar-color:#5d3b62 var(--bg-soft)}
 }
 .roll-seed{flex:none;min-width:42px;min-height:38px;padding:4px 8px;font-weight:600}
 .row:has(>.roll-seed)>input{flex:1;min-width:0}
+
+#extra [hidden]{display:none!important}

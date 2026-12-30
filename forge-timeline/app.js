@@ -169,7 +169,7 @@ function applyEffects(e,ctx,effects){
   if(e.node.setting==='cfg')ctx.cfg=e.node.value
   else ctx.overrides[e.node.package]=e.node.value==='on'
  }
- if(e.type==='noise'&&e.target<e.p){
+ if(e.type==='noise'&&(e.target<e.p||e.direct)){
   const explicit=e.node.noiseSeed!=null&&e.node.noiseSeed!==''&&e.node.noiseSeed!=='auto'
   c._reset={noiseSource:!explicit?c._noiseSeed:undefined,fromBase:!explicit&&c._noiseSeed==null,autoSeed:!explicit,target:e.target,beforeSeed:c._reseed,seed:injectionSeed(e,c),mode:explicit&&e.node.mode==='shared'?'exact':e.node.mode}
   delete c._reseed
@@ -748,11 +748,18 @@ function importMasters(m){
  config.promptView='positive';
 }
 function ensureMasters(){if(!config.master)importMasters(metadata(raw));if(!('hrpositive' in config.master)){let m=metadata(raw);config.master.hrpositive=m.fields['Hires prompt']||null;config.master.hrnegative=m.fields['Hires negative prompt']||null;}rebuildPackages();syncTagNodes();}
+function directSigma(target){return /^sigma=/i.test(target||'')}
+function validSigma(value){
+ return /^(?:\d+\.?\d*|\.\d+)$/.test(value)&&Number.isFinite(Math.fround(Number(value)))&&Math.fround(Number(value))>0
+}
 function resetSource(text){
  return [...maskPromptComments(text).matchAll(/<((?:hr\d*)?(?:reset|rewind))\s*:\s*([^:>]+):([^:>]+)(?::([^>]*))?>/gi)].map(m=>{
   const options=(m[4]||'').split(':').filter(Boolean),mode=['matched','exact','shared'].includes(options[0])?options.shift():(/^abs/i.test(m[3].trim())?'exact':'matched')
   const t={kind:m[1].toLowerCase(),pass:tagPass(m[1]),trigger:m[2].trim(),target:m[3].trim(),mode,text:m[0],start:m.index,end:m.index+m[0].length}
   for(const option of options){let [k,v]=option.split('=');if(k==='steps'&&/^\d+$/.test(v)&&Number(v)<=300){t.recovery='custom';t.added=Number(v)}else if(k==='seed'&&validSeedOption(v))t.noiseSeed=v}
+  if(directSigma(t.target)){
+   t.mode='exact'
+  }
   return t
  })
 }
@@ -971,9 +978,15 @@ function compile(){
 }
 function compilePasses(counts=null){let out=[],r=[],g=0;let W=config.width,H=config.height;for(let si=0;si<stages.length;si++){let st=stages[si],local=0,p=0,fired=new Set(),events=[...st.nodes.filter(n=>!(n.type==='change'&&n.setting==='package'&&packages.find(p=>p.id===n.package)?.enabled===false)),...promptEvents(st),...controlEvents(st),...(counts?cfgEvents(st,counts[si]):[])],recoveryUntil=0,currentSigma=sigma(st,0);if(si){W=hiresPixels(W,st.scale);H=hiresPixels(H,st.scale);let ev={id:'hires-'+st.id,type:'hires',stage:si,global:g,local,p,from:0,to:currentSigma,noise:currentSigma,width:W,height:H};out.push(ev);r.push({kind:'event',...ev})}r.push({kind:'pass',stage:si,global:g,width:W,height:H});
 if(!si&&st.img2img){let ev={id:'img2img-'+st.id,type:'img2img',stage:si,global:g,local,p,from:0,to:currentSigma,noise:currentSigma,width:W,height:H};out.push(ev);r.push({kind:'event',...ev})}
+let sigmaAnchor=null
+function scaledSigma(position){
+ if(!sigmaAnchor)return sigma(st,position)
+ const {at,value}=sigmaAnchor
+ return position===at?value:value*(sigma(st,position)/sigma(st,at))
+}
 let lastNoise=0,range=null;const flush=()=>{if(range){r.push(range);range=null}};
 function emit(e){flush();out.push(e);r.push({kind:'event',...e})}
-function step(from,to,p0,p1,recovery=false){let fr=ancestral(from,to,st),ev={type:'step',stage:si,global:g+1,local:local+1,p:p1,from,to,noise:fr,width:W,height:H,recovery};out.push(ev);if(!range||range.recovery!==recovery){flush();range={kind:'range',stage:si,global:g,local,p:p0,from,to,noise:fr,end:g+1,endLocal:local+1,endP:p1,recovery,series:[{sigma:from,noise:0},{sigma:to,noise:fr}]}}else{range.to=to;range.end=g+1;range.endLocal=local+1;range.endP=p1;range.series.push({sigma:to,noise:fr})}g++;local++;lastNoise=fr;currentSigma=to}
+function step(from,to,p0,p1,recovery=false){let fr=ancestral(from,to,st),ev={type:'step',stage:si,global:g+1,local:local+1,p:p1,from,to,noise:fr,width:W,height:H,recovery};if(sigmaAnchor)ev.sigmaAnchor=sigmaAnchor;out.push(ev);if(!range||range.recovery!==recovery){flush();range={kind:'range',stage:si,global:g,local,p:p0,from,to,noise:fr,end:g+1,endLocal:local+1,endP:p1,recovery,series:[{sigma:from,noise:0},{sigma:to,noise:fr}]}}else{range.to=to;range.end=g+1;range.endLocal=local+1;range.endP=p1;range.series.push({sigma:to,noise:fr})}g++;local++;lastNoise=fr;currentSigma=to}
 // Index once. A rewind can revisit a position but must never fire a node twice.
 const scheduled=new Map(),executed=new Map()
 const priority={preview:0,checkpoint:1,pause:2,change:3,control:3,noise:4,render:5}
@@ -998,10 +1011,27 @@ while(p<=st.steps&&local<=MAX_PASS_STEPS){
  for(const n of scheduled.get(p)||[]){
   if(fired.has(n.id))continue
   fired.add(n.id)
-  if(n.type==='noise'){let target=targetPos(st,n),a=currentSigma,b=sigma(st,target),delta=p-target,steps=n.recovery==='custom'?clamp(Math.round(n.added),0,300):Math.max(0,delta),budget=Math.sqrt(Math.max(0,b*b-a*a));if(n.mode==='matched'&&ancestral(sigma(st,Math.max(0,target-1)),b,st)>0){let targetNoise=ancestral(sigma(st,Math.max(0,target-1)),b,st),credit=lastNoise;budget=Math.sqrt(Math.max(0,targetNoise*targetNoise-credit*credit));}emit({type:n.type,node:n,stage:si,global:g,local,p,from:a,to:b,noise:budget,target,added:steps,width:W,height:H});currentSigma=b;if(delta>0&&n.recovery==='custom'){for(let k=0;k<steps&&local<=MAX_PASS_STEPS;k++){let q=target+(p-target)*k/steps,qq=target+(p-target)*(k+1)/steps;step(sigma(st,q),sigma(st,qq),q,qq,true);checkExec()}currentSigma=sigma(st,p)}else if(delta!==0){if(delta<0){step(a,b,p,target);p=target}else{recoveryUntil=Math.max(recoveryUntil,p);p=target}rewind=true;break}}else emit({type:n.type,node:n,stage:si,global:g,local,p,from:currentSigma,to:currentSigma,noise:0,width:W,height:H})}
+  if(n.type==='noise'&&directSigma(n.target)){
+   const raw=n.target.slice(6),terminal=p===st.steps
+   const count=terminal?(n.added||6):0
+   const valid=validSigma(raw)&&Number.isInteger(count)&&count>=0&&count<=300
+   const value=valid?Number(raw):currentSigma,at=terminal?0:p
+   emit({type:'noise',node:n,stage:si,global:g,local,p,from:currentSigma,to:value,
+    noise:Math.sqrt(Math.max(0,value**2-currentSigma**2)),target:at,added:count,
+    width:W,height:H,direct:true,invalidSigma:!valid})
+   sigmaAnchor={at,value}
+   currentSigma=value
+   // A completed latent has no remaining steps. Use a separate recovery tail.
+   for(let k=0;k<count&&local<=MAX_PASS_STEPS;k++){
+    const a=p*k/count,b=p*(k+1)/count
+    step(scaledSigma(a),scaledSigma(b),a,b,true);checkExec()
+   }
+   continue
+  }
+  if(n.type==='noise'){sigmaAnchor=null;let target=targetPos(st,n),a=currentSigma,b=sigma(st,target),delta=p-target,steps=n.recovery==='custom'?clamp(Math.round(n.added),0,300):Math.max(0,delta),budget=Math.sqrt(Math.max(0,b*b-a*a));if(n.mode==='matched'&&ancestral(sigma(st,Math.max(0,target-1)),b,st)>0){let targetNoise=ancestral(sigma(st,Math.max(0,target-1)),b,st),credit=lastNoise;budget=Math.sqrt(Math.max(0,targetNoise*targetNoise-credit*credit));}emit({type:n.type,node:n,stage:si,global:g,local,p,from:a,to:b,noise:budget,target,added:steps,width:W,height:H});currentSigma=b;if(delta>0&&n.recovery==='custom'){for(let k=0;k<steps&&local<=MAX_PASS_STEPS;k++){let q=target+(p-target)*k/steps,qq=target+(p-target)*(k+1)/steps;step(sigma(st,q),sigma(st,qq),q,qq,true);checkExec()}currentSigma=sigma(st,p)}else if(delta!==0){if(delta<0){step(a,b,p,target);p=target}else{recoveryUntil=Math.max(recoveryUntil,p);p=target}rewind=true;break}}else emit({type:n.type,node:n,stage:si,global:g,local,p,from:currentSigma,to:currentSigma,noise:0,width:W,height:H})}
  if(rewind)continue
  if(p>=st.steps||local>MAX_PASS_STEPS)break
- step(currentSigma,sigma(st,p+1),p,p+1,p<recoveryUntil)
+ step(currentSigma,scaledSigma(p+1),p,p+1,p<recoveryUntil)
  p++
 }
 flush()
@@ -1076,7 +1106,7 @@ function restoreTimelineCheckpoint(e){
  restoreSnapshot(cp,false,true);return true
 }
 function editAllowed(e){return !running&&(!activeStep&&!paused||e.global>=activeStep&&!doneEvents.has(e.node?.id)&&(e.type!=='hires'||activeStage<e.stage))}
-function describe(e){let n=e.node||{},p=packages.find(x=>x.id===n.pkg);switch(e.type){case'luminance':return ['Luminance',n.range?'Executed steps '+n.at+'–'+n.end:'Initial noise'];case'control':return [n.action==='on'?'Add ControlNet':'Remove ControlNet','ControlNet'];case'preview':return ['Preview','Update image preview'];case'checkpoint':return ['Checkpoint',n.name||'Save latent state'];case'pause':return ['Pause','Inspect and edit future nodes'];case'change':return ['Change settings',n.setting==='cfg'?'CFG → '+n.value:(packages.find(p=>p.id===n.package)?.name||'Package')+' → '+(n.value==='on'?'on':'off')];case'prompt':return ['Prompt '+(n.action==='off'?'off':n.action==='on'?'on':'switch'),(p?.customName?p.name+' · ':'')+(p?.text||'')+(p?.negative?' (negative)':'')];case'noise':return [e.target>e.p?'Noise skip':'Noise injection','σ '+e.from.toFixed(2)+' → '+e.to.toFixed(2)+' · '+(e.target>e.p?'skip '+(e.target-e.p):'+'+e.added+' steps')+' · '+n.mode+' · seed '+(n.noiseSeed==null||n.noiseSeed===''?'auto':n.noiseSeed)];case'render':return ['Render','Decode current latent'];case'img2img':return ['Img2img',Math.round(stages[e.stage].strength*100)+'% denoise · σ 0 → '+e.to.toFixed(2)];case'hires':return ['Hiresfix',e.width+' × '+e.height+' · '+Math.round(stages[e.stage].strength*100)+'% denoise'];default:return[e.type,'']}}
+function describe(e){let n=e.node||{},p=packages.find(x=>x.id===n.pkg);switch(e.type){case'luminance':return ['Luminance',n.range?'Executed steps '+n.at+'–'+n.end:'Initial noise'];case'control':return [n.action==='on'?'Add ControlNet':'Remove ControlNet','ControlNet'];case'preview':return ['Preview','Update image preview'];case'checkpoint':return ['Checkpoint',n.name||'Save latent state'];case'pause':return ['Pause','Inspect and edit future nodes'];case'change':return ['Change settings',n.setting==='cfg'?'CFG → '+n.value:(packages.find(p=>p.id===n.package)?.name||'Package')+' → '+(n.value==='on'?'on':'off')];case'prompt':return ['Prompt '+(n.action==='off'?'off':n.action==='on'?'on':'switch'),(p?.customName?p.name+' · ':'')+(p?.text||'')+(p?.negative?' (negative)':'')];case'noise':return [e.direct?'Set sigma':e.target>e.p?'Noise skip':'Noise injection','σ '+e.from.toFixed(2)+' → '+e.to.toFixed(2)+' · '+(e.target>e.p?'skip '+(e.target-e.p):'+'+e.added+' steps')+' · '+n.mode+' · seed '+(n.noiseSeed==null||n.noiseSeed===''?'auto':n.noiseSeed)];case'render':return ['Render','Decode current latent'];case'img2img':return ['Img2img',Math.round(stages[e.stage].strength*100)+'% denoise · σ 0 → '+e.to.toFixed(2)];case'hires':return ['Hiresfix',e.width+' × '+e.height+' · '+Math.round(stages[e.stage].strength*100)+'% denoise'];default:return[e.type,'']}}
 // Compress the denoise transitions into the adjacent event plot, not a separate row.
 function graph(e,leading=[]){
  let max=14.614,x=v=>4+90*Math.log1p(Math.max(0,v)*8)/Math.log1p(max*8);
@@ -1111,9 +1141,9 @@ function compactNode(e,previousCfg){
  case'change':
   if(n.setting==='cfg'){let value=Number(n.value),before=Number(previousCfg);badge=value>before?'CFG ↑':value<before?'CFG ↓':'CFG';color=value>before?'#a8dfbe':value<before?'#ff8f96':'#b9a2ff';main=before+' → '+value}
   else{badge=n.value==='on'?'add':'remove';badgeColor=n.value==='on'?'#a8dfbe':'#ff8f96';let pkg=packages.find(p=>p.id===n.package);scheduleColor=promptScheduleColor(pkg);color=scheduleColor;main=pkg?.name||'Package';qualifier=pkg?.negative?'(negative)':''}break;
- case'noise':badge=e.target>e.p?'skip':'noise';main='Sigma reset - σ '+e.from.toFixed(2)+' → '+e.to.toFixed(2);
+ case'noise':badge=e.target>e.p?'skip':'noise';main=(e.direct?'Set sigma · σ ':'Sigma reset - σ ')+e.from.toFixed(2)+' → '+(e.direct?n.target.slice(6):e.to.toFixed(2));
   if(n.mode&&n.mode!=='matched')main+=' · '+n.mode;
-  if(n.recovery==='custom')main+=' · +'+e.added+' steps';
+  if(n.recovery==='custom'||e.direct&&e.added)main+=' · +'+e.added+' steps';
   if(n.noiseSeed!=null&&n.noiseSeed!==''&&n.noiseSeed!=='auto')main+=' · seed '+n.noiseSeed;break;
  case'preview':badge='preview';main='Update preview';break;
  case'pause':badge='pause';main='Pause';break;
@@ -2567,6 +2597,7 @@ async function pauseLive(){
 async function buildWorkflow(forceHires=false){
  const ops=[],base=takeSnapshot(),ctx={config:copyState(config),overrides:{...overrides},cfg:liveCfg}
  const counts=executedCounts()
+ if(plan.some(e=>e.invalidSigma))throw Error('Set sigma needs a positive value and a valid step count.')
  const oversized=counts.findIndex(n=>n>MAX_PASS_STEPS)
  if(oversized>=0)throw Error('Pass '+(oversized+1)+' exceeds 2500 sampling steps. Reduce steps or sigma resets.')
  base.workspace=workspaceKey
@@ -2597,9 +2628,10 @@ async function buildWorkflow(forceHires=false){
   const alternating=/\[[^\]]*\|/.test(masterText(e.stage?'hrpositive':'positive')+masterText(e.stage?'hrnegative':'negative'))
   while(i<plan.length&&plan[i].type==='step'&&points.length<=300&&(!alternating||i===start))points.push(plan[i++].p)
   const route={points,total:counts[e.stage],autoSeed:reset?.autoSeed,reseed:reset?reset.beforeSeed:c._reseed,afterSeed:reset?c._reseed:undefined,strength:st.strength,reset:!!reset,mode:reset?.mode,seed:reset?.seed??Number(st.seed??c.seed),resize:c.img2imgResize}
+  if(e.sigmaAnchor)route.sigmaAnchor=e.sigmaAnchor
   for(let j=i;j<plan.length&&plan[j].stage===e.stage&&plan[j].type!=='step';j++){
    const next=plan[j]
-   if(next.type==='noise'&&next.target<next.p){
+   if(next.type==='noise'&&!next.direct&&next.target<next.p){
     route.nextReset={target:next.target,mode:next.node.mode}
     break
    }
@@ -2687,7 +2719,7 @@ function applyRemoteEvent(entry){
  else if(previewBeforeEnabled(e)||effects.preview)captureRemote()
  cursor++;activeStep=e.global;activeStage=e.stage
  if(e.node)doneEvents.add(e.node.id)
- if(e.type==='noise'&&e.target<e.p)applyInjection(e)
+ if(e.type==='noise'&&(e.target<e.p||e.direct))applyInjection(e)
  if(e.type==='hires'){config._baseImage=config._live?.id;delete config._live}
  const ctx={config,overrides,cfg:liveCfg}
  applyEffects(e,ctx,effects);overrides=ctx.overrides;liveCfg=ctx.cfg
@@ -3126,14 +3158,31 @@ if(plug){
  if(type==='seed')bindRoll('rollNodeSeed','nodeValue')
  if(type==='seed')$('#randomNodeSeed').onclick=()=>$('#nodeValue').value=crypto.getRandomValues(new Uint32Array(1))[0]
  return
-}if(type==='noise')changeClock('scheduler');$('#extra').innerHTML=type==='noise'?'<div class="fields" style="margin-top:12px"><label>Reset target<input id="nTarget" value="'+esc(n.target??'0.2')+'"></label><label>Noise mode<select id="nMode"><option>matched</option><option>exact</option><option>shared</option></select></label><label>Added steps<select id="nRecovery"><option value="auto">Original trajectory</option><option value="custom">Custom step count</option></select></label><label>Custom step count<input type="number" min="1" max="300" id="nAdded" value="'+(n.added||6)+'"></label><label class="wide">Noise injection seed (blank = automatic)<div class="row"><input style="flex:1;min-width:0" id="nSeed" inputmode="numeric" placeholder="Automatic" value="'+esc(n.noiseSeed??'')+'"><button id="randomNoiseSeed" type="button">Randomize</button>'+rollButton('rollNoiseSeed')+'</div></label></div><p class="info">Decimal target is a scheduler fraction. Integer is a position. abs0.8 is full-grid denoise strength (approximate here); 50% moves toward starting sigma.</p>':type==='checkpoint'?'<label class="label">Checkpoint name</label><input id="nCheckpointName" value="'+esc(n.name||'Checkpoint')+'"><p class="info">Automatically saves state when reached, without pausing.</p>':type==='change'?'<div class="fields" style="margin-top:12px"><label>Setting<select id="nSetting"><option value="cfg">CFG scale</option><option value="package">Prompt package</option></select></label><label id="changeValue">Value<input id="nValue" type="number" step=".1" value="'+esc(n.setting==='cfg'?n.value:3)+'"></label><label id="pkgSelect" class="wide hide">Package<select id="nPackage">'+packages.map(p=>'<option value="'+p.id+'">'+esc(p.name)+'</option>')+'</select></label></div>':'';if(type==='noise'){$('#nMode').value=n.mode||'matched';$('#nRecovery').value=n.recovery||'auto';let toggle=()=>$('#nAdded').disabled=$('#nRecovery').value==='auto';$('#nRecovery').onchange=toggle;bindRoll('rollNoiseSeed','nSeed');$('#randomNoiseSeed').onclick=()=>{$('#nSeed').value=String(Math.floor(Math.random()*4294967296))};toggle()}if(type==='change'){let set=$('#nSetting');set.value=n.setting||'cfg';let toggle=()=>{let pkg=set.value==='package';$('#pkgSelect').classList.toggle('hide',!pkg);$('#changeValue').innerHTML=pkg?'State<select id="nValue"><option value="on">On</option><option value="off">Off</option></select>':'CFG scale<input id="nValue" type="number" step=".1" value="'+esc(n.setting==='cfg'?n.value:3)+'">';if(pkg){$('#nPackage').value=n.package||packages[0]?.id;$('#nValue').value=n.value==='off'?'off':'on'}};set.onchange=toggle;toggle()}}
-$('#nPass').onchange=()=>{if($('#nType').value==='luminance')extra()};$('#nType').onchange=()=>{if($('#nType').value.startsWith('control-')){$('#nClock').value='scheduler';if(anchor)$('#nAt').value=anchor.scheduler}extra()};extra();$('#save').onclick=()=>{let s=Number($('#nPass').value),st=stages[s],type=$('#nType').value,clock=$('#nClock').value,position=Number($('#nAt').value),err=$('#nError');let relative=anchor?.relative&&s===si&&position===anchor[clock]?anchor.relative:null;if(!Number.isInteger(position)||position<0||(clock==='scheduler'&&position>st.steps)){err.textContent='Enter a valid position in this pass.';return}if(paused||activeStep){let state=stateAt(),bound=clock==='executed'?state.local:state.p;if(s<activeStage||s===activeStage&&position<bound){err.textContent='Choose the current position or later. Restore an earlier checkpoint to edit the past.';return}}
+}if(type==='noise')changeClock('scheduler');$('#extra').innerHTML=type==='noise'?'<div class="fields" style="margin-top:12px"><label class="wide">Target type<select id="nTargetType"><option value="schedule">Scheduler target</option><option value="sigma">Set sigma</option></select></label><label id="nSigmaField">Target σ<input id="nSigma" type="text" inputmode="decimal" placeholder="e.g. 2.5" value="'+esc(directSigma(n.target)?n.target.slice(6):'')+'"></label><label id="nScheduleField">Reset target<input id="nTarget" value="'+esc(directSigma(n.target)?'0.2':n.target??'0.2')+'"></label><label id="nModeField">Noise mode<select id="nMode"><option>matched</option><option>exact</option><option>shared</option></select></label><label id="nRecoveryField">Added steps<select id="nRecovery"><option value="auto">Original trajectory</option><option value="custom">Custom step count</option></select></label><label id="nAddedField">Custom step count<input type="number" min="1" max="300" id="nAdded" value="'+(n.added||6)+'"></label><label class="wide">Noise injection seed (blank = automatic)<div class="row"><input style="flex:1;min-width:0" id="nSeed" inputmode="numeric" placeholder="Automatic" value="'+esc(n.noiseSeed??'')+'"><button id="randomNoiseSeed" type="button">Randomize</button>'+rollButton('rollNoiseSeed')+'</div></label></div><p id="nSigmaHelp" class="info">The remaining steps run from this σ to zero. Lower values keep the current latent. Higher values add noise. At the end of a pass, choose how many steps to add.</p><p id="nScheduleHelp" class="info">Decimal target is a scheduler fraction. Integer is a position. abs0.8 is full-grid denoise strength (approximate here); 50% moves toward starting sigma.</p>':type==='checkpoint'?'<label class="label">Checkpoint name</label><input id="nCheckpointName" value="'+esc(n.name||'Checkpoint')+'"><p class="info">Automatically saves state when reached, without pausing.</p>':type==='change'?'<div class="fields" style="margin-top:12px"><label>Setting<select id="nSetting"><option value="cfg">CFG scale</option><option value="package">Prompt package</option></select></label><label id="changeValue">Value<input id="nValue" type="number" step=".1" value="'+esc(n.setting==='cfg'?n.value:3)+'"></label><label id="pkgSelect" class="wide hide">Package<select id="nPackage">'+packages.map(p=>'<option value="'+p.id+'">'+esc(p.name)+'</option>')+'</select></label></div>':'';if(type==='noise'){$('#nMode').value=n.mode||'matched';$('#nRecovery').value=n.recovery||'auto';$('#nTargetType').value=directSigma(n.target)?'sigma':'schedule'
+ const toggle=()=>{
+  const direct=$('#nTargetType').value==='sigma'
+  for(const id of ['nScheduleField','nModeField','nRecoveryField','nScheduleHelp'])$('#'+id).hidden=direct
+  $('#nSigmaField').hidden=$('#nSigmaHelp').hidden=!direct
+  $('#nAddedField').hidden=direct&&Number($('#nAt').value)!==stages[Number($('#nPass').value)]?.steps
+  $('#nAdded').disabled=!direct&&$('#nRecovery').value==='auto'
+ }
+ $('#nAt').oninput=toggle
+ $('#nTargetType').onchange=$('#nRecovery').onchange=toggle;bindRoll('rollNoiseSeed','nSeed');$('#randomNoiseSeed').onclick=()=>{$('#nSeed').value=String(Math.floor(Math.random()*4294967296))};toggle()}if(type==='change'){let set=$('#nSetting');set.value=n.setting||'cfg';let toggle=()=>{let pkg=set.value==='package';$('#pkgSelect').classList.toggle('hide',!pkg);$('#changeValue').innerHTML=pkg?'State<select id="nValue"><option value="on">On</option><option value="off">Off</option></select>':'CFG scale<input id="nValue" type="number" step=".1" value="'+esc(n.setting==='cfg'?n.value:3)+'">';if(pkg){$('#nPackage').value=n.package||packages[0]?.id;$('#nValue').value=n.value==='off'?'off':'on'}};set.onchange=toggle;toggle()}}
+$('#nPass').onchange=()=>{if($('#nType').value==='luminance')extra();else if($('#nType').value==='noise')$('#nTargetType').onchange()};$('#nType').onchange=()=>{if($('#nType').value.startsWith('control-')){$('#nClock').value='scheduler';if(anchor)$('#nAt').value=anchor.scheduler}extra()};extra();$('#save').onclick=()=>{let s=Number($('#nPass').value),st=stages[s],type=$('#nType').value,clock=$('#nClock').value,position=Number($('#nAt').value),err=$('#nError');let relative=anchor?.relative&&s===si&&position===anchor[clock]?anchor.relative:null;if(!Number.isInteger(position)||position<0||(clock==='scheduler'&&position>st.steps)){err.textContent='Enter a valid position in this pass.';return}if(paused||activeStep){let state=stateAt(),bound=clock==='executed'?state.local:state.p;if(s<activeStage||s===activeStage&&position<bound){err.textContent='Choose the current position or later. Restore an earlier checkpoint to edit the past.';return}}
 if(type==='control-add'||type==='control-remove'){
  if(clock!=='scheduler'){err.textContent='ControlNet nodes use scheduler positions.';return}
  try{setControlNode(st,type==='control-add'?'on':'off',position)}catch(error){err.textContent=error.message;return}
  $('#dialog').close();recompileFuture();scheduleWorkspaceSave();return
 }
-Object.assign(n,{type,clock,at:position});if(type==='noise'){n.target=$('#nTarget').value.trim();if(!/^(?:abs)?\d*\.?\d+%?$/i.test(n.target)){err.textContent='Invalid reset target.';return}n.mode=$('#nMode').value;n.recovery=$('#nRecovery').value;n.added=clamp(Number($('#nAdded').value),1,300);let seed=$('#nSeed').value.trim();if(seed!==''&&!validSeedOption(seed)){err.textContent='Enter −1, a seed from 0 to 4294967295, or leave blank.';return}n.noiseSeed=seed}if(type==='checkpoint'){n.name=$('#nCheckpointName').value.trim()||'Checkpoint'}if(type==='change'){n.setting=$('#nSetting').value;n.value=n.setting==='cfg'?Number($('#nValue').value):$('#nValue').value;n.package=$('#nPackage').value}let rollback=relative?copyState({config,stages,packages}):null;let prevTag=old?.tag,sourceKey=old?.tagKey||'positive',source=masterText(sourceKey);
+Object.assign(n,{type,clock,at:position});if(type==='noise'){
+ if($('#nTargetType').value==='sigma'){
+  const value=$('#nSigma').value.trim().replace(',','.'),count=Number($('#nAdded').value)
+  if(!validSigma(value)){err.textContent='Enter a positive starting sigma.';return}
+  const terminal=position===st.steps
+  if(terminal&&(!Number.isInteger(count)||count<1||count>300)){err.textContent='Choose 1–300 steps.';return}
+  Object.assign(n,{target:'sigma='+value,mode:'exact',recovery:terminal?'custom':'auto',added:terminal?count:0})
+ }else{
+ n.target=$('#nTarget').value.trim();if(!/^(?:abs)?\d*\.?\d+%?$/i.test(n.target)){err.textContent='Invalid reset target.';return}n.mode=$('#nMode').value;n.recovery=$('#nRecovery').value;n.added=clamp(Number($('#nAdded').value),1,300)}let seed=$('#nSeed').value.trim();if(seed!==''&&!validSeedOption(seed)){err.textContent='Enter −1, a seed from 0 to 4294967295, or leave blank.';return}n.noiseSeed=seed}if(type==='checkpoint'){n.name=$('#nCheckpointName').value.trim()||'Checkpoint'}if(type==='change'){n.setting=$('#nSetting').value;n.value=n.setting==='cfg'?Number($('#nValue').value):$('#nValue').value;n.package=$('#nPackage').value}let rollback=relative?copyState({config,stages,packages}):null;let prevTag=old?.tag,sourceKey=old?.tagKey||'positive',source=masterText(sourceKey);
 if(type==='luminance'){
  if($('#nLumApplication').value==='initial'&&(s!==0||st.img2img||position!==0)){err.textContent='Initial luminance requires step zero of a fresh txt2img pass.';return}
  const length=plan.filter(e=>e.type==='step'&&e.stage===s).length

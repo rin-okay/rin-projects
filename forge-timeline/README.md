@@ -284,6 +284,14 @@ Forge bridge changes, stop Timeline, restart Forge, then start Timeline.
 Restarting only the companion leaves latent checkpoints in the Forge process.
 Stopping/restarting Forge clears those checkpoints.
 
+## Set sigma
+
+In a noise node, select **Target type → Set sigma** and enter a positive value such as `0.35`. The prompt form is `<reset:12:sigma=0.35>` for the base pass or `<hrreset:12:sigma=0.35>` for the first Hiresfix pass.
+
+At a sampling boundary, a lower or equal target uses the current latent directly. A higher target adds the noise needed to reach the new level. The next model evaluation uses the entered sigma. Timeline scales the remainder of the actual Forge schedule down to zero, keeping later nodes at their scheduled positions. A new sigma reset replaces that scaling. Multistep samplers start fresh history at the change.
+
+At step zero this sets the initial noise scale. At the end of a pass, specify a recovery length, for example `<reset:30:sigma=1.25:steps=8>` on a 30-step pass. The default end-of-pass recovery is six steps. Update and restart both Forge and the companion before using this option.
+
 ## Change seed
 
 Use `<seed:12345:0.5>` in the positive prompt to reseed future noise at the halfway position of the original base schedule. Use `<hrseed:4321:8>` in the positive or hires positive prompt for position 8 of hires fix. Integers represent positions, decimals from 0.0 to 1.0 represent fractions rounded to the nearest position. Each node fires once per pass. Use + Node → Change seed to insert a tag or tap its button to edit it.

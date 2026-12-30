@@ -120,13 +120,21 @@ def pass_events(prompt,hrprompt,si,st,scheduler):
             at=position(parts[0].strip(),st['steps']);t=parts[1].strip()
             options=[v.strip() for v in parts[2:]]
             mode=options.pop(0) if options and options[0] in ('matched','exact','shared') else ('exact' if t.lower().startswith('abs') else 'matched')
-            node=dict(kind='reset',at=at,target=target(t,st,at,scheduler),mode=mode)
+            if t.lower().startswith('sigma='):
+                if not re.fullmatch(r'(?:[0-9]+\.?[0-9]*|\.[0-9]+)',t[6:]) or not 0<float(t[6:])<=3.4028234663852886e38:
+                    raise ValueError('Invalid sigma target')
+                node=dict(kind='reset',at=at,target=0 if at==st['steps'] else at,
+                          mode='exact',direct=float(t[6:]))
+            else:
+                node=dict(kind='reset',at=at,target=target(t,st,at,scheduler),mode=mode)
             for option in options:
                 k,sep,v=option.partition('=')
                 if not sep or not v.isdigit():raise ValueError('Invalid reset option')
                 if k=='steps' and 0<=int(v)<=300:node['added']=int(v)
                 elif k=='seed' and 0<=int(v)<=4294967295:node['seed']=int(v)
                 else:raise ValueError('Invalid reset option: '+option)
+            if 'direct' in node and at==st['steps']:
+                node['added']=node.get('added') or 6
             nodes.append(node)
     return nodes,cfg
 
@@ -261,6 +269,7 @@ def compile_pass(base,st,si,prompt,negative,hrprompt,hrnegative,base_img=False):
     changes=cfg_events(cfg,total)
     # Timeline requires schedules to fit both original and expanded steps.
     if cfg:cfg_events(cfg,st['steps'])
+    anchor=None
     local=0;current=st['cfg'];reseed=None;reset=None;segments=[];pending=None
     def finish():
         nonlocal pending
@@ -270,8 +279,9 @@ def compile_pass(base,st,si,prompt,negative,hrprompt,hrnegative,base_img=False):
         if kind=='seed':finish();reseed=e['value'];continue
         if kind=='reset':
             finish()
-            if e['target']<e['at']:
-                if segments:segments[-1]['route']['nextReset']=dict(target=e['target'],mode=e['mode'])
+            anchor=dict(at=e['target'],value=e['direct']) if 'direct' in e else None
+            if anchor or e['target']<e['at']:
+                if segments and not anchor:segments[-1]['route']['nextReset']=dict(target=e['target'],mode=e['mode'])
                 reset=dict(target=e['target'],mode=e['mode'],before=reseed,seed=e.get('seed'));reseed=None
             continue
         if local in changes:finish();current=changes[local]
@@ -283,6 +293,7 @@ def compile_pass(base,st,si,prompt,negative,hrprompt,hrnegative,base_img=False):
         else:
             finish()
             r=dict(points=[reset['target'] if reset else e['a'],e['b']],strength=st['strength'],total=total,seed=c['seed'],autoSeed=bool(reset),reset=bool(reset),upscaler=st.get('upscaler','Latent'))
+            if anchor:r['sigmaAnchor']=anchor
             if ranges:r['lumRanges']=ranges
             if initial and local==0:r['lumex']=initial
             if reset:

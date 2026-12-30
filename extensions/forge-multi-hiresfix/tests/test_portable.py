@@ -32,6 +32,17 @@ class Portable(unittest.TestCase):
             self.assertEqual([c['scheduler'] for c in settings],['Automatic','Automatic','Normal'])
             self.assertIn(':sampler='+encoded,core.portable_prompt(prompt,core.hires_passes(prompt),2))
 
+    def test_sigma_value(self):
+        prompt='lake <reset:3:sigma=0.12345> <seed:77:5> <hr1fix:1.5:0.4:8:5> <hrreset:8:sigma=3.7:steps=4>'
+        base,hr=core.compile_recipe(BASE,prompt,'')
+        paths=[op['route'] for op in base[1]]
+        self.assertEqual(paths[1]['sigmaAnchor'],dict(at=3,value=.12345))
+        self.assertEqual(paths[2]['sigmaAnchor'],paths[1]['sigmaAnchor'])
+        self.assertTrue(paths[1]['reset'])
+        self.assertFalse(paths[2]['reset'])
+        self.assertEqual(hr[1][-1]['route']['sigmaAnchor'],dict(at=0,value=3.7))
+        self.assertEqual(hr[1][-1]['route']['total'],12)
+
     def test_tags(self):
         passes=core.hires_passes(PROMPT)
         self.assertEqual(core.hires_passes(core.portable_prompt(PROMPT,passes,2)),passes)

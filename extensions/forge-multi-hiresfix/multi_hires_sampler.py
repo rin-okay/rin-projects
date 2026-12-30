@@ -258,6 +258,13 @@ def route_options(d, c, parent):
     if recipe is not None and 'fields' in recipe and (not isinstance(recipe['fields'],dict) or
             any(not native_recipe_field(k) or not isinstance(v,str) or len(v)>(48000 if k in ('Timeline ControlNet','ControlNet Timeline') else 16000) for k,v in recipe['fields'].items())):
         raise ValueError('Invalid native recipe fields')
+    anchor=route.get('sigmaAnchor')
+    if anchor is not None:
+        if (not isinstance(anchor,dict) or type(anchor.get('at'))!=int
+                or not 0<=anchor['at']<c['steps'] or anchor['at']>points[0]
+                or type(anchor.get('value')) not in (int,float)
+                or not 0<anchor['value']<=3.4028234663852886e38):
+            raise ValueError('Invalid direct sigma target')
     upcoming=route.get('nextReset')
     if upcoming is not None and (not isinstance(upcoming,dict) or
             type(upcoming.get('target')) not in (int,float) or not -100000<=upcoming['target']<=c['steps']):
@@ -276,7 +283,7 @@ def route_options(d, c, parent):
                 if spec.end>total:raise ValueError('Luminance range exceeds executed pass')
             except (KeyError,ValueError) as exc:
                 raise ValueError('Invalid luminance range: '+str(exc)) from exc
-    return dict(control=route.get('control'),lumex=route.get('lumex'),lumRanges=ranges,panels=route.get('panels'),total=total,recipe=recipe,autoSeed=bool(route.get('autoSeed')),nextReset=upcoming,reseed=reseed,afterSeed=after,points=points,strength=strength,seed=seed,image=image,mode=route.get('mode','exact'),
+    return dict(control=route.get('control'),lumex=route.get('lumex'),lumRanges=ranges,panels=route.get('panels'),total=total,recipe=recipe,autoSeed=bool(route.get('autoSeed')),nextReset=upcoming,sigmaAnchor=anchor,reseed=reseed,afterSeed=after,points=points,strength=strength,seed=seed,image=image,mode=route.get('mode','exact'),
                 reset=bool(route.get('reset')),resize=route.get('resize','crop'),upscaler=route.get('upscaler',''))
 
 
@@ -1307,6 +1314,19 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
                         if idx==lo:return sigmas[lo]
                         return sigmas[lo].lerp(sigmas[lo+1],idx-lo)
                     path=torch.stack([value(pos) for pos in points])
+                    anchor=part and part.get('sigmaAnchor')
+                    if anchor:
+                        # Use the real Forge grid even on a resumed segment.
+                        # The ratio at the anchor is exactly one.
+                        origin=value(anchor['at'])
+                        if not float(origin)>0:
+                            raise ValueError('No positive sigma at this scheduler position')
+                        path=(path/origin)*anchor['value']
+                        if not bool(torch.isfinite(path).all()) or not bool(path[0]>0):
+                            raise ValueError('Sigma is outside the sampler precision range')
+                        if not previous and source is None:
+                            x=x*(path[0]/origin)
+
                     if index==0 and source is not None:
                         x=source.to(x)+initial.to(x)*path[0]
                     def amount(a,b):
@@ -1322,7 +1342,12 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
                         # An injected or rewound latent starts a new solver trajectory.
                         if isinstance(solver, Dpmpp2M):
                             solver.previous = None
-                        _,extra=reset_budget(part['mode'],previous['sigma'],points[0],previous.get('fresh',0.))
+                        if anchor:
+                            # Lowering sigma changes the noise level presented to
+                            # the model without drawing noise or modifying x.
+                            extra=budget('exact',previous['sigma'],float(path[0]),0.,0.)[1]
+                        else:
+                            _,extra=reset_budget(part['mode'],previous['sigma'],points[0],previous.get('fresh',0.))
                         if extra:
                             if part['autoSeed'] or part['mode']=='shared':
                                 draw=self.rng.next()

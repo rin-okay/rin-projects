@@ -92,6 +92,10 @@ img2img with the original input and base denoising strength; the selectable
 script preserves the older latent-resize path. A cached portable source takes
 precedence over an unrelated image passed into img2img. Inpainting is rejected.
 
+## Direct sigma targets
+
+Use `<reset:12:sigma=0.35>` or `<hrreset:12:sigma=0.35>` to start the remaining schedule at an exact positive sigma. Lowering the value preserves the latent. Raising it adds noise. At the last step, `:steps=6` specifies the number of extra steps to reach zero.
+
 ## DPM++ 2M
 
 Numbered passes inherit the base sampler by default. For example, `<hr1fix:1.5:0.4:8:5:sampler=DPM%2B%2B%202M>` selects DPM++ 2M for the first Hiresfix pass only. The preceding prediction is retained across segments within each pass and cleared at sigma rewinds. DPM++ 2M was added after the earlier live GPU matrix.

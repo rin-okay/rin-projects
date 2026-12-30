@@ -1372,7 +1372,11 @@ function renderPackages(keepBlankDraft=false){
  promptDisplayedKey=key;promptDisplayedBranch=branchID;promptDisplayedValue=field.value;
  // Inherited Hires fields show the effective text; edits make an independent field.
  $('#promptModeLabel').textContent=masterLabel(key)+(inherited?' · from base':'');$('#promptModeLabel').title=inherited?'Inherited from base prompt until edited':'';
- field.setAttribute('aria-label',masterLabel(key)+' prompt');field.readOnly=running;updatePromptLabel();
+ field.setAttribute('aria-label',masterLabel(key)+' prompt')
+ // A read-only textarea can still take focus, without opening the keyboard.
+ // Don't carry that focus into the next editable session (or vice versa).
+ if(field.readOnly!==running){releasePromptFocus();field.readOnly=running}
+ updatePromptLabel()
  $('#cloneRegular').hidden=!isHiresKey(key)
  $('#negativeMode').setAttribute('aria-pressed',String(isNegativeKey(key)));$('#hiresMode').setAttribute('aria-pressed',String(isHiresKey(key)));
  let disabled=running?'disabled':'',list=packages.filter(p=>p.key===key);
@@ -3626,19 +3630,30 @@ function editablePrompt(field){
   appView==='generate'&&!$('#promptDeck').hidden
 }
 function bindPromptKeyboard(field){
- let tap=null,focusedAt=-Infinity,composing=false,hadPointerDown=false
+ let tap=null,focusedAt=-Infinity,composing=false,hadContact=false
+ function clearContact(){
+  tap=null;hadContact=false;composing=false;focusedAt=-Infinity
+ }
  field.addEventListener('focus',()=>{focusedAt=performance.now();recheckPromptViewport()})
+ field.addEventListener('blur',clearContact)
  field.addEventListener('compositionstart',()=>{composing=true;tap=null})
  field.addEventListener('compositionend',()=>{composing=false})
- field.addEventListener('pointerdown',e=>{
-  tap=null;hadPointerDown=true
-  if(e.pointerType!=='touch'||!e.isPrimary||e.button!==0||composing||field.readOnly)return
+ function beginTap(point){
+  tap=null;hadContact=true
+  if(!point||composing||!editablePrompt(field))return
   const time=performance.now()
-  tap={time,x:e.clientX,y:e.clientY,retry:document.activeElement===field&&time-focusedAt>650&&!promptKeyboardVisible()}
- })
- field.addEventListener('pointermove',e=>{
-  if(tap&&Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>10)tap=null
- })
+  tap={time,x:point.clientX,y:point.clientY,retry:document.activeElement===field&&time-focusedAt>650&&!promptKeyboardVisible()}
+ }
+ function moveTap(point){
+  if(tap&&(!point||Math.hypot(point.clientX-tap.x,point.clientY-tap.y)>10))tap=null
+ }
+ field.addEventListener('pointerdown',e=>beginTap(e.pointerType==='touch'&&e.isPrimary&&e.button===0?e:null))
+ field.addEventListener('pointermove',moveTap)
+ // Some mobile taps arrive as touch events without a pointerdown or click.
+ field.addEventListener('touchstart',e=>{
+  if(!tap||e.touches.length!==1)beginTap(e.touches.length===1?e.touches[0]:null)
+ },{passive:true})
+ field.addEventListener('touchmove',e=>moveTap(e.touches.length===1?e.touches[0]:null),{passive:true})
  field.addEventListener('pointercancel',()=>{tap=null})
  field.addEventListener('touchcancel',()=>{tap=null})
  function focusForTap(start){
@@ -3655,13 +3670,13 @@ function bindPromptKeyboard(field){
   if(!start||!e.isTrusted||e.defaultPrevented||e.touches.length||e.changedTouches.length!==1)return
   const end=e.changedTouches[0]
   if(Math.hypot(end.clientX-start.x,end.clientY-start.y)>10)return
-  hadPointerDown=false
+  hadContact=false
   focusForTap(start)
   recheckPromptViewport()
  },{passive:true})
  field.addEventListener('click',e=>{
-  const start=tap,ignored=hadPointerDown&&!tap
-  tap=null;hadPointerDown=false
+  const start=tap,ignored=hadContact&&!tap
+  tap=null;hadContact=false
   if(ignored||e.defaultPrevented||e.detail>1)return
   if(start)focusForTap(start)
   else{
@@ -3672,8 +3687,12 @@ function bindPromptKeyboard(field){
   }
   recheckPromptViewport()
  })
+ return function releasePromptFocus(){
+  clearContact()
+  if(document.activeElement===field)field.blur()
+ }
 }
-bindPromptKeyboard($('#masterPrompt'))
+const releasePromptFocus=bindPromptKeyboard($('#masterPrompt'))
 $('#masterPrompt').addEventListener('blur',()=>queueMicrotask(recheckPromptViewport))
 window.addEventListener('pageshow',recheckPromptViewport)
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)recheckPromptViewport()})
@@ -4514,7 +4533,7 @@ setupRemoteScroll();
 $('#masterPrompt').addEventListener('scroll',updatePromptLabel);
 $('#masterPrompt').addEventListener('input',()=>{if(running)return;let key=currentMasterKey();config.master[key]=$('#masterPrompt').value;recompileFuture(null,false,true);scheduleWorkspaceSave()});
 function finishPromptEdit(){
- if(retryingPromptFocus)return
+ if(retryingPromptFocus||running||$('#masterPrompt').readOnly)return
  commitPromptField()
  const key=currentMasterKey()
  if(key==='positive'){
@@ -4555,7 +4574,13 @@ $('#extendBtn').onclick=()=>{
  }
 }
 bindDockHold($('#newBtn'),()=>startNew(),manyDialog);$('#hiresNow').onclick=hiresNow;
-$('#checkpointBtn').onclick=checkpointDialog;$('#addBtn').onclick=()=>nodeDialog();$('#liveMessage').onclick=()=>$('#liveMessage').hidden=true;$('#runBtn').onclick=run;$('#collapsedRunBtn').onclick=run;$('#resetBtn').onclick=()=>{archiveCurrent();resetRun();config.generationId=uid()+uid();delete config.waitForPreview;draw();repaint()};$('#renderBtn').onclick=manualDecode;
+$('#checkpointBtn').onclick=checkpointDialog;$('#addBtn').onclick=()=>nodeDialog();$('#liveMessage').onclick=()=>$('#liveMessage').hidden=true;$('#runBtn').onclick=run;$('#collapsedRunBtn').onclick=run;$('#renderBtn').onclick=manualDecode;
+$('#resetBtn').onclick=()=>{
+ // A mobile button tap doesn't necessarily blur the prompt. Finish the
+ // current edit here so the next tap can start editing in its own gesture.
+ releasePromptFocus()
+ archiveCurrent();resetRun();config.generationId=uid()+uid();delete config.waitForPreview;draw();repaint()
+}
 
 async function refreshMemory(){
  const revision=galleryRevision
@@ -4658,7 +4683,7 @@ async function startTimeline(){
   else remoteId=localStorage.getItem(RUN_KEY)
  }catch{}
  migrateSeedTabs();persistSaves();renderGallery()
- if(remoteId){liveLock=running=true;uiState()}
+ if(remoteId){liveLock=running=true;renderPackages();uiState()}
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)scheduleMany(0)})
  window.addEventListener('online',()=>scheduleMany(0))
  scheduleMany(0)

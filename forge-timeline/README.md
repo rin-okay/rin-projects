@@ -27,6 +27,21 @@ has expired, are image-only and cannot restore a timeline. Browser uses the whol
 
 **Phone saving — fixed (user confirmed).** Preview and lightbox continue to use the original metadata-bearing WebP.
 
+### CFG mix (experimental)
+
+After updating, restart Forge and the companion, then refresh Timeline. Choose **Add node → CFG mix (experimental)** on a base or hires pass. Position counts completed sampling steps in that pass, including recovery steps. Position 16 and duration 4 affect updates 17 through 20. Windows cannot overlap. The scheduled CFG resumes automatically.
+
+The node replaces the CFG prediction with `x + a*(u - x) + b*(c - u)`. Here `x` is the current latent, `u` the negative or unconditional prediction and `c` the positive prediction. Both weights accept −30 through 30. Guidance is an absolute weight.
+
+| Reconstruction a | Guidance b | Effect |
+| --- | --- | --- |
+| 1 | 7 | Standard CFG 7 for a single unweighted conditioning |
+| 1 | −7 | Reverse guidance only |
+| 0 | 7 | Guidance only |
+| −1 | −7 | Reverse both prediction terms relative to CFG 7 |
+
+Try one step with Euler from a saved checkpoint. Reversing the prediction can cause artifacts. Sigma still advances, ancestral noise still applies and multistep history carries over. The mix overrides custom CFG combiners during its window and uses the raw predictions before post-CFG hooks. Save the Timeline workspace to retain these nodes. Prompt-only metadata does not include them.
+
 ### Performance and validation
 
 The PC groups compatible segments inside one processing job. Native schedules, CFG changes, reseeds and resets can share the same request. Explicit checkpoints, previews, pauses, renders, changes to resolved conditioning and pass transitions can still split a job. Panels → Use segmented sampler for comparison disables grouping. The Forge console reports per-job processing and export time. Compare warmed runs with identical seeds, model, RNG source, sampler, settings and extension configuration. Compare decoded pixels separately from file metadata.

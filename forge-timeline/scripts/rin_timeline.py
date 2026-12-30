@@ -221,6 +221,25 @@ def walk(native, model, x, sigmas, start, stop, extra_args, callback, noise, pau
     return i+1, x, last
 
 
+def mix_args(extra_args, cfg, part):
+    args = dict(extra_args or {}, cond_scale=cfg)
+    mix = (part or {}).get('cfgMix')
+    if mix is not None:
+        a, b = mix['a'], mix['b']
+
+        def residual(pred):
+            # Neo subtracts this residual from x to form the clean prediction.
+            x = pred['input']
+            u = pred['uncond_denoised']
+            c = pred['cond_denoised']
+            return a * (x - u) - b * (c - u)
+
+        args['model_options'] = dict(args.get('model_options') or {},
+                                     disable_cfg1_optimization=True,
+                                     sampler_cfg_function=residual)
+    return args
+
+
 def route_options(d, c, parent):
     route = d.get('route')
     if route is None:
@@ -266,6 +285,10 @@ def route_options(d, c, parent):
     if recipe is not None and 'fields' in recipe and (not isinstance(recipe['fields'],dict) or
             any(not native_recipe_field(k) or not isinstance(v,str) or len(v)>(48000 if k in ('Timeline ControlNet','ControlNet Timeline') else 16000) for k,v in recipe['fields'].items())):
         raise ValueError('Invalid native recipe fields')
+    mix=route.get('cfgMix')
+    if mix is not None and (not isinstance(mix,dict) or any(
+            type(mix.get(k)) not in (int,float) or not -30 <= mix[k] <= 30 for k in ('a','b'))):
+        raise ValueError('Invalid CFG mix weights')
     anchor=route.get('sigmaAnchor')
     if anchor is not None:
         if (not isinstance(anchor,dict) or type(anchor.get('at'))!=int
@@ -291,7 +314,7 @@ def route_options(d, c, parent):
                 if spec.end>total:raise ValueError('Luminance range exceeds executed pass')
             except (KeyError,ValueError) as exc:
                 raise ValueError('Invalid luminance range: '+str(exc)) from exc
-    return dict(control=route.get('control'),lumex=route.get('lumex'),lumRanges=ranges,panels=route.get('panels'),total=total,recipe=recipe,autoSeed=bool(route.get('autoSeed')),nextReset=upcoming,sigmaAnchor=anchor,reseed=reseed,afterSeed=after,points=points,strength=strength,seed=seed,image=image,mode=route.get('mode','exact'),
+    return dict(cfgMix=mix,control=route.get('control'),lumex=route.get('lumex'),lumRanges=ranges,panels=route.get('panels'),total=total,recipe=recipe,autoSeed=bool(route.get('autoSeed')),nextReset=upcoming,sigmaAnchor=anchor,reseed=reseed,afterSeed=after,points=points,strength=strength,seed=seed,image=image,mode=route.get('mode','exact'),
                 reset=bool(route.get('reset')),resize=route.get('resize','crop'),upscaler=route.get('upscaler',''))
 
 
@@ -1222,7 +1245,8 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
             original=self.cfg_scale
             try:
                 if original==1:
-                    self.cfg_scale=next((cfg for _,cfg in parts if cfg!=1),original)
+                    needs_both=any(part and part.get('cfgMix') for part,_ in parts)
+                    self.cfg_scale=next((cfg for _,cfg in parts if cfg!=1),2. if needs_both else original)
                 return super().setup_conds(*args, **kwargs)
             finally:
                 self.cfg_scale=original
@@ -1307,7 +1331,7 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
                 for index,(part,cfg) in enumerate(parts):
                     if index and pause.is_set():
                         break
-                    extra_args=dict(extra_args or {},cond_scale=cfg)
+                    part_args=mix_args(extra_args,cfg,part)
                     active_seed=restore_noise(rng,previous,part)
                     step_count=0
                     def noise(a,b):
@@ -1380,7 +1404,7 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
                         if residency and last_use==(index,step_count-1):
                             residency.release()
                         return updated
-                    count,latent,preview=walk(step,model,x,path,0,len(path)-1,extra_args,report,
+                    count,latent,preview=walk(step,model,x,path,0,len(path)-1,part_args,report,
                             noise if c['sampler_name']=='Euler a' else None,pause,advance,eta,s_noise)
                     end=offset+count
                     a,b=float(path[count-1]),float(path[count])
@@ -1623,7 +1647,7 @@ class Sessions:
     def status(self):
         with self.lock:
             return dict(protocol=2,output_error=self.output_error,grouped=True,retention=True,
-                        progress_record=True,direct_sigma=True,disk_outputs=self.outputs is not None,
+                        progress_record=True,cfg_mix=True,direct_sigma=True,disk_outputs=self.outputs is not None,
                         upscalers=available_upscalers(),images=[dict(id=k) for k in self.images],
                         seed_nodes=True,latent_decode=True,decode_job=self.decode_job.copy(),
                         job=self.job.copy(),records=[self.public_record(r) for r in self.records.values()])

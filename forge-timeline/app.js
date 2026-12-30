@@ -1116,7 +1116,7 @@ function restoreTimelineCheckpoint(e){
  restoreSnapshot(cp,false,true);return true
 }
 function editAllowed(e){return !running&&(!activeStep&&!paused||e.global>=activeStep&&!doneEvents.has(e.node?.id)&&(e.type!=='hires'||activeStage<e.stage))}
-function describe(e){let n=e.node||{},p=packages.find(x=>x.id===n.pkg);switch(e.type){case'luminance':return ['Luminance',n.range?'Executed steps '+n.at+'–'+n.end:'Initial noise'];case'control':return [n.action==='on'?'Add ControlNet':'Remove ControlNet','ControlNet'];case'preview':return ['Preview','Update image preview'];case'checkpoint':return ['Checkpoint',n.name||'Save latent state'];case'pause':return ['Pause','Inspect and edit future nodes'];case'change':return ['Change settings',n.setting==='cfg'?'CFG → '+n.value:(packages.find(p=>p.id===n.package)?.name||'Package')+' → '+(n.value==='on'?'on':'off')];case'prompt':return ['Prompt '+(n.action==='off'?'off':n.action==='on'?'on':'switch'),(p?.customName?p.name+' · ':'')+(p?.text||'')+(p?.negative?' (negative)':'')];case'noise':return [e.direct?'Set sigma':e.target>e.p?'Noise skip':'Noise injection','σ '+e.from.toFixed(2)+' → '+e.to.toFixed(2)+' · '+(e.target>e.p?'skip '+(e.target-e.p):'+'+e.added+' steps')+' · '+n.mode+' · seed '+(n.noiseSeed==null||n.noiseSeed===''?'auto':n.noiseSeed)];case'render':return ['Render','Decode current latent'];case'img2img':return ['Img2img',Math.round(stages[e.stage].strength*100)+'% denoise · σ 0 → '+e.to.toFixed(2)];case'hires':return ['Hiresfix',e.width+' × '+e.height+' · '+Math.round(stages[e.stage].strength*100)+'% denoise'];default:return[e.type,'']}}
+function describe(e){let n=e.node||{},p=packages.find(x=>x.id===n.pkg);switch(e.type){case'cfgmix':return ['CFG mix','Steps '+n.at+'–'+(n.end-1)+' · Reconstruction '+n.a+' · Guidance '+n.b];case'luminance':return ['Luminance',n.range?'Executed steps '+n.at+'–'+n.end:'Initial noise'];case'control':return [n.action==='on'?'Add ControlNet':'Remove ControlNet','ControlNet'];case'preview':return ['Preview','Update image preview'];case'checkpoint':return ['Checkpoint',n.name||'Save latent state'];case'pause':return ['Pause','Inspect and edit future nodes'];case'change':return ['Change settings',n.setting==='cfg'?'CFG → '+n.value:(packages.find(p=>p.id===n.package)?.name||'Package')+' → '+(n.value==='on'?'on':'off')];case'prompt':return ['Prompt '+(n.action==='off'?'off':n.action==='on'?'on':'switch'),(p?.customName?p.name+' · ':'')+(p?.text||'')+(p?.negative?' (negative)':'')];case'noise':return [e.direct?'Set sigma':e.target>e.p?'Noise skip':'Noise injection','σ '+e.from.toFixed(2)+' → '+e.to.toFixed(2)+' · '+(e.target>e.p?'skip '+(e.target-e.p):'+'+e.added+' steps')+' · '+n.mode+' · seed '+(n.noiseSeed==null||n.noiseSeed===''?'auto':n.noiseSeed)];case'render':return ['Render','Decode current latent'];case'img2img':return ['Img2img',Math.round(stages[e.stage].strength*100)+'% denoise · σ 0 → '+e.to.toFixed(2)];case'hires':return ['Hiresfix',e.width+' × '+e.height+' · '+Math.round(stages[e.stage].strength*100)+'% denoise'];default:return[e.type,'']}}
 // Compress the denoise transitions into the adjacent event plot, not a separate row.
 function graph(e,leading=[]){
  let max=14.614,x=v=>4+90*Math.log1p(Math.max(0,v)*8)/Math.log1p(max*8);
@@ -1139,7 +1139,7 @@ function precedingRanges(source){
  }
  return result;
 }
-function nodeLevel(e){if(e.type==='luminance')return 1;if(plugins.has(e.type))return 1;return e.type==='prompt'||e.type==='control'||(e.type==='change'&&e.node?.setting==='package')?2:['noise','hires','img2img'].includes(e.type)?1:0}
+function nodeLevel(e){if(e.type==='cfgmix')return 1;if(e.type==='luminance')return 1;if(plugins.has(e.type))return 1;return e.type==='prompt'||e.type==='control'||(e.type==='change'&&e.node?.setting==='package')?2:['noise','hires','img2img'].includes(e.type)?1:0}
 function compactNode(e,previousCfg){
  const plug=plugins.get(e.type)
  if(e.type==='luminance')return {main:e.node.range?'Luminance · '+e.node.at+'–'+e.node.end:'Lumex · initial noise',label:e.node.range?'Luminance steering (executed steps)':'Initial luminance noise',badge:'lum',color:'#efbd75'}
@@ -2608,10 +2608,21 @@ async function pauseLive(){
  }
 }
 // Compile pure node effects once. The PC only accepts a declarative job list.
+function validateMix(n,length,others){
+ if(!Number.isInteger(n.at)||!Number.isInteger(n.end)||n.at<0||n.end<=n.at||n.end>length)
+  throw Error('CFG mix needs a positive whole duration within the '+length+' executed steps.')
+ if(![n.a,n.b].every(v=>Number.isFinite(v)&&Math.abs(v)<=30))throw Error('Enter both CFG mix weights from −30 to 30.')
+ if(others.some(o=>o.type==='cfgmix'&&o.at<n.end&&n.at<o.end))throw Error('CFG mix windows cannot overlap.')
+}
 async function buildWorkflow(forceHires=false){
  const ops=[],base=takeSnapshot(),ctx={config:copyState(config),overrides:{...overrides},cfg:liveCfg}
  const counts=executedCounts()
  if(plan.some(e=>e.invalidSigma))throw Error('Set sigma needs a positive value and a valid step count.')
+ const mixes=stages.map((st,si)=>{
+  const list=st.nodes.filter(n=>n.type==='cfgmix').sort((a,b)=>a.at-b.at)
+  list.forEach((n,i)=>validateMix(n,counts[si],i?[list[i-1]]:[]))
+  return list
+ })
  const oversized=counts.findIndex(n=>n>MAX_PASS_STEPS)
  if(oversized>=0)throw Error('Pass '+(oversized+1)+' exceeds 2500 sampling steps. Reduce steps or sigma resets.')
  base.workspace=workspaceKey
@@ -2640,8 +2651,10 @@ async function buildWorkflow(forceHires=false){
   }
   const reset=c._reset,points=[reset?.target??position],start=i
   const alternating=/\[[^\]]*\|/.test(masterText(e.stage?'hrpositive':'positive')+masterText(e.stage?'hrnegative':'negative'))
-  while(i<plan.length&&plan[i].type==='step'&&points.length<=300&&(!alternating||i===start))points.push(plan[i++].p)
+  const mix=mixes[e.stage].find(n=>n.at<e.local&&e.local<=n.end)
+  while(i<plan.length&&plan[i].type==='step'&&(!mix||plan[i].local<=mix.end)&&points.length<=300&&(!alternating||i===start))points.push(plan[i++].p)
   const route={points,total:counts[e.stage],autoSeed:reset?.autoSeed,reseed:reset?reset.beforeSeed:c._reseed,afterSeed:reset?c._reseed:undefined,strength:st.strength,reset:!!reset,mode:reset?.mode,seed:reset?.seed??Number(st.seed??c.seed),resize:c.img2imgResize}
+  if(mix)route.cfgMix={a:mix.a,b:mix.b}
   if(e.sigmaAnchor)route.sigmaAnchor=e.sigmaAnchor
   for(let j=i;j<plan.length&&plan[j].stage===e.stage&&plan[j].type!=='step';j++){
    const next=plan[j]
@@ -3159,12 +3172,22 @@ function luminanceTagFromEditor(position,length,pass){
  if(range){const end=Number($('#nLumEnd').value);if(!Number.isInteger(end)||position>=end||end>length)throw Error('End must follow start and fit the executed pass');return '<'+passPrefix(pass)+'lumrange:'+['from='+position,'to='+end,'gain='+val('nLumGain'),'shape='+$('#nLumShape').value,...parts].join(':')+'>'}
  return '<lumex:'+parts.join(':')+'>'
 }
-function nodeDialog(old,si=activeStage,at,anchor=null){if(running)return;const defaultPosition=!old&&at==null&&!anchor;if(defaultPosition){const current=stateAt();anchor={executed:current.local,scheduler:Math.round(current.p||0)};at=anchor.scheduler}let n=old?{...old}:{id:uid(),type:'pause',clock:anchor&&!defaultPosition?'executed':'scheduler',at:at??Math.max(0,Math.round(stateAt().p||0)),target:'0.2',recovery:'auto',mode:'matched',added:6,setting:'cfg',value:3};dialog('<div class="sectionhead"><h2>'+(old?'Edit node':'Add node')+'</h2><button id="cancel" class="ghost">Close</button></div><div class="fields"><label>Pass<select id="nPass">'+stages.map((s,i)=>'<option value="'+i+'" '+(i===si?'selected':'')+'>'+esc(s.label)+'</option>')+'</select></label><label>Type<select id="nType">'+['preview','pause','change','noise','luminance','checkpoint','render',...(!old?['control-add','control-remove']:[]),...plugins.keys()].map(t=>'<option value="'+t+'" '+(n.type===t?'selected':'')+'>'+esc(plugins.get(t)?.title||({'control-add':'Add ControlNet','control-remove':'Remove ControlNet',luminance:'Luminance / noise manipulation'}[t])||t)+'</option>')+'</select></label><label>Position basis<select id="nClock"><option value="scheduler">Scheduler position</option><option value="executed">Executed pass step</option></select></label><label>Position<input id="nAt" type="number" min="0" value="'+n.at+'"></label></div><div id="extra"></div><div id="nError" class="notice"></div><div class="actions">'+(old?'<button id="remove" class="danger">Delete</button>':'')+'<button id="save" class="primary">Save node</button></div>');$('#nClock').value=n.clock||'scheduler';
+function nodeDialog(old,si=activeStage,at,anchor=null){if(running)return;const defaultPosition=!old&&at==null&&!anchor;if(defaultPosition){const current=stateAt();anchor={executed:current.local,scheduler:Math.round(current.p||0)};at=anchor.scheduler}let n=old?{...old}:{id:uid(),type:'pause',clock:anchor&&!defaultPosition?'executed':'scheduler',at:at??Math.max(0,Math.round(stateAt().p||0)),target:'0.2',recovery:'auto',mode:'matched',added:6,setting:'cfg',value:3};dialog('<div class="sectionhead"><h2>'+(old?'Edit node':'Add node')+'</h2><button id="cancel" class="ghost">Close</button></div><div class="fields"><label>Pass<select id="nPass">'+stages.map((s,i)=>'<option value="'+i+'" '+(i===si?'selected':'')+'>'+esc(s.label)+'</option>')+'</select></label><label>Type<select id="nType">'+['preview','pause','change','cfgmix','noise','luminance','checkpoint','render',...(!old?['control-add','control-remove']:[]),...plugins.keys()].map(t=>'<option value="'+t+'" '+(n.type===t?'selected':'')+'>'+esc(plugins.get(t)?.title||({'control-add':'Add ControlNet','control-remove':'Remove ControlNet',cfgmix:'CFG mix (experimental)',luminance:'Luminance / noise manipulation'}[t])||t)+'</option>')+'</select></label><label>Position basis<select id="nClock"><option value="scheduler">Scheduler position</option><option value="executed">Executed pass step</option></select></label><label>Position<input id="nAt" type="number" min="0" value="'+n.at+'"></label></div><div id="extra"></div><div id="nError" class="notice"></div><div class="actions">'+(old?'<button id="remove" class="danger">Delete</button>':'')+'<button id="save" class="primary">Save node</button></div>');$('#nClock').value=n.clock||'scheduler';
 let priorClock=$('#nClock').value,nearestGrid=null;
 function changeClock(next){let field=$('#nAt');if(anchor&&Number(field.value)===anchor[priorClock])field.value=anchor[next];$('#nClock').value=next;priorClock=next}
 $('#nClock').onchange=()=>changeClock($('#nClock').value);
-function extra(){nearestGrid=null;$('#nAt').oninput=null;let type=$('#nType').value;const plug=plugins.get(type);$('#nClock').disabled=type==='noise'||type==='luminance'||!!plug||type.startsWith('control-');
+function extra(){nearestGrid=null;$('#nAt').oninput=null;let type=$('#nType').value;const plug=plugins.get(type);$('#nClock').disabled=type==='cfgmix'||type==='noise'||type==='luminance'||!!plug||type.startsWith('control-');
 $('#nAt').disabled=false;
+if(type==='cfgmix'){
+ changeClock('executed')
+ const mix=old?.type==='cfgmix'?old:null,pass=Number($('#nPass').value)
+ $('#extra').innerHTML=`<div class="fields">
+ <label class="wide">Duration in steps<input id="mixSteps" type="number" min="1" step="1" value="${mix?mix.end-mix.at:1}"></label>
+ <label>Reconstruction (a)<input id="mixA" type="number" min="-30" max="30" step="any" value="${Number(mix?.a??1)}"></label>
+ <label>Guidance (b)<input id="mixB" type="number" min="-30" max="30" step="any" value="${Number(mix?.b??stages[pass].cfg)}"></label></div>
+ <p class="info">Overrides CFG for this window. Use 1 and your CFG for standard guidance. Use −1 and negative CFG to reverse both terms. Large values can cause artifacts.</p>`
+ return
+}
 if(type==='luminance'){changeClock('executed');luminanceEditor(old?.type==='luminance'?old:null,Number($('#nAt').value),Number($('#nPass').value));return}
 if(plug){
  changeClock('scheduler')
@@ -3222,6 +3245,12 @@ if(type==='control-add'||type==='control-remove'){
  if(clock!=='scheduler'){err.textContent='ControlNet nodes use scheduler positions.';return}
  try{setControlNode(st,type==='control-add'?'on':'off',position)}catch(error){err.textContent=error.message;return}
  $('#dialog').close();recompileFuture();scheduleWorkspaceSave();return
+}
+if(type==='cfgmix'){
+ const count=$('#mixSteps').valueAsNumber,a=$('#mixA').valueAsNumber,b=$('#mixB').valueAsNumber
+ try{validateMix({at:position,end:position+count,a,b},executedCounts()[s],st.nodes.filter(other=>other.id!==n.id))}
+ catch(error){err.textContent=error.message;return}
+ Object.assign(n,{end:position+count,a,b})
 }
 Object.assign(n,{type,clock,at:position});if(type==='noise'){
  if($('#nTargetType').value==='sigma'){

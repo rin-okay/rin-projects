@@ -354,6 +354,8 @@ class Workflow:
             state=self.bridge()
             if state.get('protocol')!=2:
                 raise ValueError('Restart Forge to load the Timeline bridge.')
+            if not state.get('cfg_mix') and any(op.get('route',{}).get('cfgMix') for op in ops):
+                raise ValueError('Restart Forge with the updated Timeline bridge to use CFG mix.')
             if not state.get('direct_sigma') and any(op.get('route',{}).get('sigmaAnchor') for op in ops):
                 raise ValueError('Restart Forge with the updated Timeline bridge to use Set sigma.')
             if not state.get('seed_nodes') and any(op.get('effects',{}).get('reseed') is not None for op in ops):

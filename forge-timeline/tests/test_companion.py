@@ -15,6 +15,9 @@ PNG=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42m
 class Backend(BaseHTTPRequestHandler):
     def do_GET(self):
         assert self.headers['X-Timeline-Key']=='test-internal-key'
+        # Consume command uploads before closing the socket to avoid a TCP reset.
+        if self.path=='/command' and self.command=='POST':
+            self.rfile.read(int(self.headers['Content-Length']))
         if self.path=='/metadata':
             assert self.headers.get_content_type()=='application/octet-stream'
             body=self.rfile.read(int(self.headers['Content-Length']))

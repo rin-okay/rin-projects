@@ -118,6 +118,18 @@ def copy_favorite(data, fmt, uid, decoded=False):
         raise ValueError('Could not save to Forge Neo Favorites: '+str(exc)) from exc
 
 
+def schedule_settings(data):
+    steps = data.get('steps')
+    if type(steps) is not int or not 1 <= steps <= 300:
+        raise ValueError('Invalid steps (1–300)')
+    c = {'steps': steps}
+    for k, values in [('sampler_name', ['Euler','Euler a','DPM++ 2M']), ('scheduler',['Automatic','Karras','Exponential','Normal','Simple','SGM Uniform'])]:
+        if data.get(k) not in values:
+            raise ValueError('Unsupported '+k)
+        c[k] = data[k]
+    return c
+
+
 def config(data):
     if not isinstance(data, dict):
         raise ValueError('Missing generation settings')
@@ -127,15 +139,11 @@ def config(data):
         if type(v) != int or v < 64 or v % 8:
             raise ValueError(f'Invalid {name} (minimum 64, multiple of 8)')
         c[name] = v
-    for name, low, high in [('seed', 0, 4294967295), ('steps', 1, 300)]:
-        v = data.get(name)
-        if type(v) != int or not low <= v <= high:
-            raise ValueError(f'Invalid {name} ({low}–{high})')
-        c[name] = v
-    for k, values in [('sampler_name', ['Euler','Euler a','DPM++ 2M']), ('scheduler',['Automatic','Karras','Exponential','Normal','Simple','SGM Uniform'])]:
-        if data.get(k) not in values:
-            raise ValueError('Unsupported '+k)
-        c[k] = data[k]
+    seed = data.get('seed')
+    if type(seed) is not int or not 0 <= seed <= 4294967295:
+        raise ValueError('Invalid seed (0–4294967295)')
+    c['seed'] = seed
+    c.update(schedule_settings(data))
     for k in ('prompt','negative_prompt'):
         v = data.get(k)
         if not isinstance(v,str) or len(v)>8000 or '<' in re.sub(r'<(?:lora|hypernet):[^<>\r\n]+>', '', v, flags=re.I):
@@ -1778,6 +1786,35 @@ class Sessions:
             return self.job.copy()
 
 
+def scheduler_grid(data):
+    """Read the native grid without starting a generation or drawing noise."""
+    from types import SimpleNamespace
+    settings = schedule_settings(data)
+    from modules import shared, sd_samplers
+    from modules.call_queue import queue_lock
+    if not queue_lock.acquire(blocking=False):
+        raise ValueError('Forge is busy')
+    try:
+        sd = shared.sd_model
+        if not sd or not sd.is_sdxl or sd.is_inpaint:
+            raise ValueError('Select a standard SDXL checkpoint in Forge first')
+        sampler = sd_samplers.create_sampler(settings['sampler_name'], sd)
+        if sampler.config.name != settings['sampler_name']:
+            raise ValueError('Forge substituted a different sampler')
+        # Timeline runs each pass as its own txt2img request. Strength is
+        # applied to this full grid in the editor just as it is in segment().
+        request = SimpleNamespace(sd_model=sd, is_hr_pass=False, scheduler=settings['scheduler'],
+                                  sampler_noise_scheduler_override=None, extra_generation_params={})
+        grid = sampler.get_sigmas(request, settings['steps']).detach().cpu().tolist()
+        if (len(grid) != settings['steps']+1 or grid[-1] != 0 or
+                not all(math.isfinite(x) and x >= 0 for x in grid) or
+                any(a < b for a, b in zip(grid, grid[1:]))):
+            raise ValueError('Unexpected Forge sigma schedule')
+        return {'grid': grid}
+    finally:
+        queue_lock.release()
+
+
 def mount(demo, app):
     QUICK_CONTROLS.clear()
     for component in getattr(demo,'blocks',{}).values():
@@ -1839,6 +1876,9 @@ def mount(demo, app):
             try:
                 payload=await request.json()
                 if isinstance(payload,dict):
+                    if payload.get('action') == 'schedulerGrid':
+                        from starlette.concurrency import run_in_threadpool
+                        return await run_in_threadpool(scheduler_grid, payload)
                     if payload.get('action') == 'saveFavorite':
                         from starlette.concurrency import run_in_threadpool
                         return await run_in_threadpool(sessions.save_favorite,payload)

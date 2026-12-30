@@ -851,12 +851,22 @@ function importReplayDraft(text,source=null,name='Imported'){
  if(running||liveLock||decodingNow||remoteSubmitting)throw Error('Pause generation before importing metadata.')
  return importMeta(text,source,{newWorkspace:true,name})
 }
+function hasSigmaGrid(st){return st.grid?.length===st.steps+1&&st.gridKey===gridKey(st)}
+function nearestSigmaStep(st,value){
+ let best=0,distance=Infinity
+ for(let step=0;step<=st.steps;step++){
+  const delta=Math.abs(sigma(st,step)-value)
+  if(delta<distance){best=step;distance=delta}
+ }
+ return best
+}
 function sigma(st,p){
- if(st.grid?.length===st.steps+1&&st.gridKey===gridKey(st)){
+ if(p>=st.steps)return 0
+ if(hasSigmaGrid(st)){
   let u=clamp((1-st.strength)*st.steps+st.strength*p,0,st.steps),i=Math.floor(u)
   return st.grid[i]+((st.grid[i+1]??0)-st.grid[i])*(u-i)
  }
- if(p>=st.steps)return 0;let frac=1-st.strength+st.strength*p/st.steps;let max=14.614,min=.0292,rho=7;if(estimatedScheduler(st).toLowerCase().includes('karras'))return Math.pow(Math.pow(max,1/rho)+frac*(Math.pow(min,1/rho)-Math.pow(max,1/rho)),rho);if(estimatedScheduler(st).toLowerCase().includes('exponential'))return max*Math.pow(min/max,frac);return max*Math.pow(min/max,Math.pow(frac,1.4))}
+ let frac=1-st.strength+st.strength*p/st.steps;let max=14.614,min=.0292,rho=7;if(estimatedScheduler(st).toLowerCase().includes('karras'))return Math.pow(Math.pow(max,1/rho)+frac*(Math.pow(min,1/rho)-Math.pow(max,1/rho)),rho);if(estimatedScheduler(st).toLowerCase().includes('exponential'))return max*Math.pow(min/max,frac);return max*Math.pow(min/max,Math.pow(frac,1.4))}
 function ancestral(a,b,st){if(!/ancestral|euler a|dpm2 a|sde/i.test(passSampler(st))||a<=0||b<=0)return 0;return Math.min(b,Math.sqrt(Math.max(0,b*b*(a*a-b*b)/(a*a))))}
 function targetPos(st,n){let t=String(n.target??'0.2');if(/^abs/i.test(t)){let q=t.slice(3),f=Number(q.replace('%',''))/(q.includes('%')?100:1);return Math.round(st.steps*(1-f/Math.max(.001,st.strength)))}if(t.endsWith('%')){let q=clamp(Number(t.slice(0,-1))/100,0,1),goal=sigma(st,n.at)+q*(sigma(st,0)-sigma(st,n.at)),best=0;for(let i=0;i<=st.steps;i++)if(Math.abs(sigma(st,i)-goal)<Math.abs(sigma(st,best)-goal))best=i;return best}return posOf(t,st.steps)}
 // Forge Neo uses one scheduling domain: 0–1 for base, 1–2 for hires.
@@ -3150,10 +3160,10 @@ function luminanceTagFromEditor(position,length,pass){
  return '<lumex:'+parts.join(':')+'>'
 }
 function nodeDialog(old,si=activeStage,at,anchor=null){if(running)return;const defaultPosition=!old&&at==null&&!anchor;if(defaultPosition){const current=stateAt();anchor={executed:current.local,scheduler:Math.round(current.p||0)};at=anchor.scheduler}let n=old?{...old}:{id:uid(),type:'pause',clock:anchor&&!defaultPosition?'executed':'scheduler',at:at??Math.max(0,Math.round(stateAt().p||0)),target:'0.2',recovery:'auto',mode:'matched',added:6,setting:'cfg',value:3};dialog('<div class="sectionhead"><h2>'+(old?'Edit node':'Add node')+'</h2><button id="cancel" class="ghost">Close</button></div><div class="fields"><label>Pass<select id="nPass">'+stages.map((s,i)=>'<option value="'+i+'" '+(i===si?'selected':'')+'>'+esc(s.label)+'</option>')+'</select></label><label>Type<select id="nType">'+['preview','pause','change','noise','luminance','checkpoint','render',...(!old?['control-add','control-remove']:[]),...plugins.keys()].map(t=>'<option value="'+t+'" '+(n.type===t?'selected':'')+'>'+esc(plugins.get(t)?.title||({'control-add':'Add ControlNet','control-remove':'Remove ControlNet',luminance:'Luminance / noise manipulation'}[t])||t)+'</option>')+'</select></label><label>Position basis<select id="nClock"><option value="scheduler">Scheduler position</option><option value="executed">Executed pass step</option></select></label><label>Position<input id="nAt" type="number" min="0" value="'+n.at+'"></label></div><div id="extra"></div><div id="nError" class="notice"></div><div class="actions">'+(old?'<button id="remove" class="danger">Delete</button>':'')+'<button id="save" class="primary">Save node</button></div>');$('#nClock').value=n.clock||'scheduler';
-let priorClock=$('#nClock').value;
+let priorClock=$('#nClock').value,nearestGrid=null;
 function changeClock(next){let field=$('#nAt');if(anchor&&Number(field.value)===anchor[priorClock])field.value=anchor[next];$('#nClock').value=next;priorClock=next}
 $('#nClock').onchange=()=>changeClock($('#nClock').value);
-function extra(){let type=$('#nType').value;const plug=plugins.get(type);$('#nClock').disabled=type==='noise'||type==='luminance'||!!plug||type.startsWith('control-');
+function extra(){nearestGrid=null;$('#nAt').oninput=null;let type=$('#nType').value;const plug=plugins.get(type);$('#nClock').disabled=type==='noise'||type==='luminance'||!!plug||type.startsWith('control-');
 $('#nAt').disabled=false;
 if(type==='luminance'){changeClock('executed');luminanceEditor(old?.type==='luminance'?old:null,Number($('#nAt').value),Number($('#nPass').value));return}
 if(plug){
@@ -3162,15 +3172,50 @@ if(plug){
  if(type==='seed')bindRoll('rollNodeSeed','nodeValue')
  if(type==='seed')$('#randomNodeSeed').onclick=()=>$('#nodeValue').value=crypto.getRandomValues(new Uint32Array(1))[0]
  return
-}if(type==='noise')changeClock('scheduler');$('#extra').innerHTML=type==='noise'?'<div class="fields" style="margin-top:12px"><label class="wide">Target type<select id="nTargetType"><option value="schedule">Scheduler target</option><option value="sigma">Set sigma</option></select></label><label id="nSigmaField">Target σ<input id="nSigma" type="text" inputmode="decimal" placeholder="e.g. 2.5" value="'+esc(directSigma(n.target)?n.target.slice(6):'')+'"></label><label id="nScheduleField">Reset target<input id="nTarget" value="'+esc(directSigma(n.target)?'0.2':n.target??'0.2')+'"></label><label id="nModeField">Noise mode<select id="nMode"><option>matched</option><option>exact</option><option>shared</option></select></label><label id="nRecoveryField">Added steps<select id="nRecovery"><option value="auto">Original trajectory</option><option value="custom">Custom step count</option></select></label><label id="nAddedField">Custom step count<input type="number" min="1" max="300" id="nAdded" value="'+(n.added||6)+'"></label><label class="wide">Noise injection seed (blank = automatic)<div class="row"><input style="flex:1;min-width:0" id="nSeed" inputmode="numeric" placeholder="Automatic" value="'+esc(n.noiseSeed??'')+'"><button id="randomNoiseSeed" type="button">Randomize</button>'+rollButton('rollNoiseSeed')+'</div></label></div><p id="nSigmaHelp" class="info">The remaining steps run from this σ to zero. Lower values keep the current latent. Higher values add noise. At the end of a pass, choose how many steps to add.</p><p id="nScheduleHelp" class="info">Decimal target is a scheduler fraction. Integer is a position. abs0.8 is full-grid denoise strength (approximate here); 50% moves toward starting sigma.</p>':type==='checkpoint'?'<label class="label">Checkpoint name</label><input id="nCheckpointName" value="'+esc(n.name||'Checkpoint')+'"><p class="info">Automatically saves state when reached, without pausing.</p>':type==='change'?'<div class="fields" style="margin-top:12px"><label>Setting<select id="nSetting"><option value="cfg">CFG scale</option><option value="package">Prompt package</option></select></label><label id="changeValue">Value<input id="nValue" type="number" step=".1" value="'+esc(n.setting==='cfg'?n.value:3)+'"></label><label id="pkgSelect" class="wide hide">Package<select id="nPackage">'+packages.map(p=>'<option value="'+p.id+'">'+esc(p.name)+'</option>')+'</select></label></div>':'';if(type==='noise'){$('#nMode').value=n.mode||'matched';$('#nRecovery').value=n.recovery||'auto';$('#nTargetType').value=directSigma(n.target)?'sigma':'schedule'
+}if(type==='noise')changeClock('scheduler');$('#extra').innerHTML=type==='noise'?'<div class="fields" style="margin-top:12px"><label class="wide">Target type<select id="nTargetType"><option value="schedule">Scheduler target</option><option value="nearest">Nearest scheduler step by σ</option><option value="sigma">Set sigma</option></select></label><label id="nSigmaField">Target σ<input id="nSigma" type="text" inputmode="decimal" placeholder="e.g. 2.5" value="'+esc(directSigma(n.target)?n.target.slice(6):'')+'"></label><label id="nScheduleField">Reset target<input id="nTarget" value="'+esc(directSigma(n.target)?'0.2':n.target??'0.2')+'"></label><label id="nModeField">Noise mode<select id="nMode"><option>matched</option><option>exact</option><option>shared</option></select></label><label id="nRecoveryField">Added steps<select id="nRecovery"><option value="auto">Original trajectory</option><option value="custom">Custom step count</option></select></label><label id="nAddedField">Custom step count<input type="number" min="1" max="300" id="nAdded" value="'+(n.added||6)+'"></label><label class="wide">Noise injection seed (blank = automatic)<div class="row"><input style="flex:1;min-width:0" id="nSeed" inputmode="numeric" placeholder="Automatic" value="'+esc(n.noiseSeed??'')+'"><button id="randomNoiseSeed" type="button">Randomize</button>'+rollButton('rollNoiseSeed')+'</div></label></div><p class="info" id="nNearest" aria-live="polite" hidden></p><p id="nSigmaHelp" class="info">The remaining steps run from this σ to zero. Lower values keep the current latent. Higher values add noise. At the end of a pass, choose how many steps to add.</p><p id="nScheduleHelp" class="info">Decimal target is a scheduler fraction. Integer is a position. abs0.8 is full-grid denoise strength (approximate here); 50% moves toward starting sigma.</p>':type==='checkpoint'?'<label class="label">Checkpoint name</label><input id="nCheckpointName" value="'+esc(n.name||'Checkpoint')+'"><p class="info">Automatically saves state when reached, without pausing.</p>':type==='change'?'<div class="fields" style="margin-top:12px"><label>Setting<select id="nSetting"><option value="cfg">CFG scale</option><option value="package">Prompt package</option></select></label><label id="changeValue">Value<input id="nValue" type="number" step=".1" value="'+esc(n.setting==='cfg'?n.value:3)+'"></label><label id="pkgSelect" class="wide hide">Package<select id="nPackage">'+packages.map(p=>'<option value="'+p.id+'">'+esc(p.name)+'</option>')+'</select></label></div>':'';if(type==='noise'){$('#nMode').value=n.mode||'matched';$('#nRecovery').value=n.recovery||'auto';$('#nTargetType').value=directSigma(n.target)?'sigma':'schedule'
+ const picker=$('#nTargetType'),preview=$('#nNearest')
+ function showNearest(){
+  $('#nError').textContent=''
+  const st=stages[Number($('#nPass').value)],key=gridKey(st)
+  if(!nearestGrid||nearestGrid.key!==key||nearestGrid.stage!==st){
+   const entry=nearestGrid={key,stage:st,grid:hasSigmaGrid(st)?st.grid:null}
+   if(!entry.grid){
+    apiLive({action:'schedulerGrid',steps:st.steps,sampler_name:passSampler(st),scheduler:passScheduler(st)})
+     .then(({grid})=>{
+      if(!Array.isArray(grid)||grid.length!==st.steps+1||!grid.every(Number.isFinite))throw Error()
+      entry.grid=grid
+     }).catch(()=>{entry.estimated=true}).finally(()=>{
+      if(nearestGrid===entry&&picker.isConnected&&picker.value==='nearest')showNearest()
+     })
+   }
+  }
+  const entry=nearestGrid
+  entry.step=null
+  if(!entry.grid&&!entry.estimated){preview.textContent='Reading Forge schedule…';return}
+  const raw=$('#nSigma').value.trim().replace(',','.')
+  if(!validSigma(raw)&&!/^0+(?:\.0*)?$/.test(raw)){
+   preview.textContent='Enter a nonnegative σ to save the closest scheduler step.'
+   return
+  }
+  const pass={...st,grid:entry.grid,gridKey:key},step=nearestSigmaStep(pass,Number(raw))
+  entry.step=step
+  const delta=Number($('#nAt').value)-step
+  const added=$('#nRecovery').value==='custom'?Number($('#nAdded').value):delta
+  const effect=delta>0?'Adds '+added+' step'+(added===1?'':'s'):delta<0?'Jumps forward '+(-delta)+' in one step':'Same step · no change'
+  preview.textContent=(entry.estimated?'Estimated · Forge grid unavailable. ':'')+'Step '+step+' · σ '+Number(sigma(pass,step).toPrecision(6))+' · '+effect+'. Saves step '+step+'.'
+ }
  const toggle=()=>{
-  const direct=$('#nTargetType').value==='sigma'
-  for(const id of ['nScheduleField','nModeField','nRecoveryField','nScheduleHelp'])$('#'+id).hidden=direct
-  $('#nSigmaField').hidden=$('#nSigmaHelp').hidden=!direct
+  const direct=picker.value==='sigma',nearest=picker.value==='nearest'
+  $('#nScheduleField').hidden=$('#nScheduleHelp').hidden=direct||nearest
+  $('#nModeField').hidden=$('#nRecoveryField').hidden=direct
+  $('#nSigmaField').hidden=!direct&&!nearest
+  $('#nSigmaHelp').hidden=!direct
+  preview.hidden=!nearest
   $('#nAddedField').hidden=direct&&Number($('#nAt').value)!==stages[Number($('#nPass').value)]?.steps
   $('#nAdded').disabled=!direct&&$('#nRecovery').value==='auto'
+  if(nearest)showNearest()
  }
- $('#nAt').oninput=toggle
+ $('#nAt').oninput=$('#nAdded').oninput=$('#nSigma').oninput=toggle
  $('#nTargetType').onchange=$('#nRecovery').onchange=toggle;bindRoll('rollNoiseSeed','nSeed');$('#randomNoiseSeed').onclick=()=>{$('#nSeed').value=String(Math.floor(Math.random()*4294967296))};toggle()}if(type==='change'){let set=$('#nSetting');set.value=n.setting||'cfg';let toggle=()=>{let pkg=set.value==='package';$('#pkgSelect').classList.toggle('hide',!pkg);$('#changeValue').innerHTML=pkg?'State<select id="nValue"><option value="on">On</option><option value="off">Off</option></select>':'CFG scale<input id="nValue" type="number" step=".1" value="'+esc(n.setting==='cfg'?n.value:3)+'">';if(pkg){$('#nPackage').value=n.package||packages[0]?.id;$('#nValue').value=n.value==='off'?'off':'on'}};set.onchange=toggle;toggle()}}
 $('#nPass').onchange=()=>{if($('#nType').value==='luminance')extra();else if($('#nType').value==='noise')$('#nTargetType').onchange()};$('#nType').onchange=()=>{if($('#nType').value.startsWith('control-')){$('#nClock').value='scheduler';if(anchor)$('#nAt').value=anchor.scheduler}extra()};extra();$('#save').onclick=()=>{let s=Number($('#nPass').value),st=stages[s],type=$('#nType').value,clock=$('#nClock').value,position=Number($('#nAt').value),err=$('#nError');let relative=anchor?.relative&&s===si&&position===anchor[clock]?anchor.relative:null;if(!Number.isInteger(position)||position<0||(clock==='scheduler'&&position>st.steps)){err.textContent='Enter a valid position in this pass.';return}if(paused||activeStep){let state=stateAt(),bound=clock==='executed'?state.local:state.p;if(s<activeStage||s===activeStage&&position<bound){err.textContent='Choose the current position or later. Restore an earlier checkpoint to edit the past.';return}}
 if(type==='control-add'||type==='control-remove'){
@@ -3186,7 +3231,15 @@ Object.assign(n,{type,clock,at:position});if(type==='noise'){
   if(terminal&&(!Number.isInteger(count)||count<1||count>300)){err.textContent='Choose 1–300 steps.';return}
   Object.assign(n,{target:'sigma='+value,mode:'exact',recovery:terminal?'custom':'auto',added:terminal?count:0})
  }else{
- n.target=$('#nTarget').value.trim();if(!/^(?:abs)?\d*\.?\d+%?$/i.test(n.target)){err.textContent='Invalid reset target.';return}n.mode=$('#nMode').value;n.recovery=$('#nRecovery').value;n.added=clamp(Number($('#nAdded').value),1,300)}let seed=$('#nSeed').value.trim();if(seed!==''&&!validSeedOption(seed)){err.textContent='Enter −1, a seed from 0 to 4294967295, or leave blank.';return}n.noiseSeed=seed}if(type==='checkpoint'){n.name=$('#nCheckpointName').value.trim()||'Checkpoint'}if(type==='change'){n.setting=$('#nSetting').value;n.value=n.setting==='cfg'?Number($('#nValue').value):$('#nValue').value;n.package=$('#nPackage').value}let rollback=relative?copyState({config,stages,packages}):null;let prevTag=old?.tag,sourceKey=old?.tagKey||'positive',source=masterText(sourceKey);
+ if($('#nTargetType').value==='nearest'){
+  $('#nTargetType').onchange()
+  if(nearestGrid.step==null){err.textContent=$('#nNearest').textContent;return}
+  if($('#nRecovery').value==='custom'&&(!$('#nAdded').value||!$('#nAdded').checkValidity())){
+   err.textContent='Choose 1–300 steps.';return
+  }
+  n.target=String(nearestGrid.step)
+ }else n.target=$('#nTarget').value.trim()
+ if(!/^(?:abs)?\d*\.?\d+%?$/i.test(n.target)){err.textContent='Invalid reset target.';return}n.mode=$('#nMode').value;n.recovery=$('#nRecovery').value;n.added=clamp(Number($('#nAdded').value),1,300)}let seed=$('#nSeed').value.trim();if(seed!==''&&!validSeedOption(seed)){err.textContent='Enter −1, a seed from 0 to 4294967295, or leave blank.';return}n.noiseSeed=seed}if(type==='checkpoint'){n.name=$('#nCheckpointName').value.trim()||'Checkpoint'}if(type==='change'){n.setting=$('#nSetting').value;n.value=n.setting==='cfg'?Number($('#nValue').value):$('#nValue').value;n.package=$('#nPackage').value}let rollback=relative?copyState({config,stages,packages}):null;let prevTag=old?.tag,sourceKey=old?.tagKey||'positive',source=masterText(sourceKey);
 if(type==='luminance'){
  if($('#nLumApplication').value==='initial'&&(s!==0||st.img2img||position!==0)){err.textContent='Initial luminance requires step zero of a fresh txt2img pass.';return}
  const length=plan.filter(e=>e.type==='step'&&e.stage===s).length
@@ -3211,7 +3264,11 @@ else if(plugins.has(type)){
  if(!match||dest!==sourceKey)config.master[dest]=(masterText(dest)+' '+tag).trim()
  Object.assign(n,{value,tag,tagKey:dest})
 }
-else if(type==='noise'){let oldTag=prevTag,oldMatch=oldTag?locateTag(source,old):null;let trigger=oldMatch&&old.at===position?oldMatch.trigger:String(position);let tag=resetTag(n,s,trigger);let destKey=s===0?'positive':sourceKey;n.tag=tag;n.tagKey=destKey;if(destKey!==sourceKey){if(oldMatch)config.master[sourceKey]=source.slice(0,oldMatch.start)+source.slice(oldMatch.end);let dst=masterText(destKey);config.master[destKey]=dst+(dst?' ':'')+tag}else config.master[sourceKey]=oldMatch?source.slice(0,oldMatch.start)+tag+source.slice(oldMatch.end):source+(source?' ':'')+tag}
+else if(type==='noise'){
+ if($('#nTargetType').value==='nearest'&&nearestGrid.grid){
+  st.grid=nearestGrid.grid;st.gridKey=nearestGrid.key
+ }
+ let oldTag=prevTag,oldMatch=oldTag?locateTag(source,old):null;let trigger=oldMatch&&old.at===position?oldMatch.trigger:String(position);let tag=resetTag(n,s,trigger);let destKey=s===0?'positive':sourceKey;n.tag=tag;n.tagKey=destKey;if(destKey!==sourceKey){if(oldMatch)config.master[sourceKey]=source.slice(0,oldMatch.start)+source.slice(oldMatch.end);let dst=masterText(destKey);config.master[destKey]=dst+(dst?' ':'')+tag}else config.master[sourceKey]=oldMatch?source.slice(0,oldMatch.start)+tag+source.slice(oldMatch.end):source+(source?' ':'')+tag}
 else if(prevTag){let m=locateTag(source,old);if(m)config.master[sourceKey]=source.slice(0,m.start)+source.slice(m.end);delete n.tag;delete n.tagKey;}
 for(let stage of stages)stage.nodes=stage.nodes.filter(x=>x.id!==n.id);st.nodes.push(n);rebuildPackages();syncTagNodes();
 if(relative){let previousPlan=plan,previousRows=rows,previousTotal=total;compile();preserveBoundaryHistory(previousPlan,cursor);if(!placeTimelineInsertion(n.id,relative)){

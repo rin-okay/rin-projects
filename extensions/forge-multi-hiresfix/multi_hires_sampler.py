@@ -118,6 +118,18 @@ def copy_favorite(data, fmt, uid, decoded=False):
         raise ValueError('Could not save to Forge Neo Favorites: '+str(exc)) from exc
 
 
+def schedule_settings(data):
+    steps = data.get('steps')
+    if type(steps) is not int or not 1 <= steps <= 300:
+        raise ValueError('Invalid steps (1–300)')
+    c = {'steps': steps}
+    for k, values in [('sampler_name', ['Euler','Euler a','DPM++ 2M']), ('scheduler',['Automatic','Karras','Exponential','Normal','Simple','SGM Uniform'])]:
+        if data.get(k) not in values:
+            raise ValueError('Unsupported '+k)
+        c[k] = data[k]
+    return c
+
+
 def config(data):
     if not isinstance(data, dict):
         raise ValueError('Missing generation settings')
@@ -127,15 +139,11 @@ def config(data):
         if type(v) != int or v < 64 or v % 8:
             raise ValueError(f'Invalid {name} (minimum 64, multiple of 8)')
         c[name] = v
-    for name, low, high in [('seed', 0, 4294967295), ('steps', 1, 300)]:
-        v = data.get(name)
-        if type(v) != int or not low <= v <= high:
-            raise ValueError(f'Invalid {name} ({low}–{high})')
-        c[name] = v
-    for k, values in [('sampler_name', ['Euler','Euler a','DPM++ 2M']), ('scheduler',['Automatic','Karras','Exponential','Normal','Simple','SGM Uniform'])]:
-        if data.get(k) not in values:
-            raise ValueError('Unsupported '+k)
-        c[k] = data[k]
+    seed = data.get('seed')
+    if type(seed) is not int or not 0 <= seed <= 4294967295:
+        raise ValueError('Invalid seed (0–4294967295)')
+    c['seed'] = seed
+    c.update(schedule_settings(data))
     for k in ('prompt','negative_prompt'):
         v = data.get(k)
         if not isinstance(v,str) or len(v)>8000 or '<' in re.sub(r'<(?:lora|hypernet):[^<>\r\n]+>', '', v, flags=re.I):

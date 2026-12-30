@@ -8,6 +8,9 @@ for(const plugin of window.timelineNodes||[]){
 }
 const passPrefix=si=>si?'hr'+(si===1?'':si):''
 function tagPass(kind){let m=kind.match(/^hr(\d*)/i);return m?Number(m[1]||1):0}
+const samplingChoices={sampler:['Euler','Euler a'],scheduler:['Automatic','Karras','Exponential','Normal','Simple','SGM Uniform']}
+function passSampler(st){return st.sampler||config.sampler}
+function passScheduler(st){return st.scheduler||config.scheduler}
 function hiresTags(text){
  return [...maskPromptComments(text).matchAll(/<hr(\d*)fix\s*:\s*([^<>]*)>/gi)].map(m=>{
   const index=Number(m[1]||1),parts=m[2].split(':').map(x=>x.trim()),[scale,strength,steps,cfg]=parts.slice(0,4).map(Number)
@@ -16,6 +19,7 @@ function hiresTags(text){
   for(const part of parts.slice(4)){
    const [key,...rest]=part.split('='),v=rest.join('=')
    if(key==='upscaler'&&v)result.upscaler=decodeURIComponent(v)
+   else if((key==='sampler'||key==='scheduler')&&samplingChoices[key].includes(decodeURIComponent(v)))result[key]=decodeURIComponent(v)
    else if(key==='seed'&&validSeedOption(v))result.seed=Number(v)
    else throw Error('Invalid Hiresfix option: '+part)
   }
@@ -27,7 +31,7 @@ function withoutHiresTags(text){
  for(const m of matches.reverse())text=text.slice(0,m.index)+text.slice(m.index+m[0].length)
  return text
 }
-function canonicalHiresTag(st,index){return '<hr'+index+'fix:'+ [st.scale,st.strength,st.steps,st.cfg].join(':')+':upscaler='+encodeURIComponent(st.upscaler||'Latent')+(st.seed==null?'':':seed='+st.seed)+'>'}
+function canonicalHiresTag(st,index){return '<hr'+index+'fix:'+ [st.scale,st.strength,st.steps,st.cfg].join(':')+':upscaler='+encodeURIComponent(st.upscaler||'Latent')+(st.sampler?':sampler='+encodeURIComponent(st.sampler):'')+(st.scheduler?':scheduler='+encodeURIComponent(st.scheduler):'')+(st.seed==null?'':':seed='+st.seed)+'>'}
 function portablePrompt(text,through=stages.length-1){
  const clean=withoutHiresTags(text).replace(/<hr(\d+)(?:reset|rewind|cfg|seed|lumrange)\s*:[^<>]*>/gi,(tag,n)=>Number(n)>through?'':tag)
  // The legacy unnumbered hires instructions belong to pass one.
@@ -64,7 +68,10 @@ function applyHiresTags(text,{initial=false}={}){
   }
   const st=existing||stage(t.index===1?'Hiresfix':'Hiresfix '+t.index,t.steps,t.cfg,t.strength,t.scale),old=st.steps
   for(const k of ['scale','strength','steps','cfg','upscaler'])st[k]=t[k]
-  if(t.seed==null)delete st.seed;else st.seed=t.seed
+  for(const key of ['seed','sampler','scheduler']){
+   if(t[key]==null)delete st[key]
+   else st[key]=t[key]
+  }
   for(const n of st.nodes)if(n.clock==='scheduler')n.at=n.type==='render'&&n.at===old?st.steps:clamp(n.at,0,st.steps)
   stages[t.index]=st
  }
@@ -836,8 +843,8 @@ function sigma(st,p){
   let u=clamp((1-st.strength)*st.steps+st.strength*p,0,st.steps),i=Math.floor(u)
   return st.grid[i]+((st.grid[i+1]??0)-st.grid[i])*(u-i)
  }
- if(p>=st.steps)return 0;let frac=1-st.strength+st.strength*p/st.steps;let max=14.614,min=.0292,rho=7;if(config.scheduler.toLowerCase().includes('karras'))return Math.pow(Math.pow(max,1/rho)+frac*(Math.pow(min,1/rho)-Math.pow(max,1/rho)),rho);if(config.scheduler.toLowerCase().includes('exponential'))return max*Math.pow(min/max,frac);return max*Math.pow(min/max,Math.pow(frac,1.4))}
-function ancestral(a,b){if(!/ancestral|euler a|dpm2 a|sde/i.test(config.sampler)||a<=0||b<=0)return 0;return Math.min(b,Math.sqrt(Math.max(0,b*b*(a*a-b*b)/(a*a))))}
+ if(p>=st.steps)return 0;let frac=1-st.strength+st.strength*p/st.steps;let max=14.614,min=.0292,rho=7;if(passScheduler(st).toLowerCase().includes('karras'))return Math.pow(Math.pow(max,1/rho)+frac*(Math.pow(min,1/rho)-Math.pow(max,1/rho)),rho);if(passScheduler(st).toLowerCase().includes('exponential'))return max*Math.pow(min/max,frac);return max*Math.pow(min/max,Math.pow(frac,1.4))}
+function ancestral(a,b,st){if(!/ancestral|euler a|dpm2 a|sde/i.test(passSampler(st))||a<=0||b<=0)return 0;return Math.min(b,Math.sqrt(Math.max(0,b*b*(a*a-b*b)/(a*a))))}
 function targetPos(st,n){let t=String(n.target??'0.2');if(/^abs/i.test(t)){let q=t.slice(3),f=Number(q.replace('%',''))/(q.includes('%')?100:1);return Math.round(st.steps*(1-f/Math.max(.001,st.strength)))}if(t.endsWith('%')){let q=clamp(Number(t.slice(0,-1))/100,0,1),goal=sigma(st,n.at)+q*(sigma(st,0)-sigma(st,n.at)),best=0;for(let i=0;i<=st.steps;i++)if(Math.abs(sigma(st,i)-goal)<Math.abs(sigma(st,best)-goal))best=i;return best}return posOf(t,st.steps)}
 // Forge Neo uses one scheduling domain: 0–1 for base, 1–2 for hires.
 function promptEvalMultiplier(){return /^(Heun|DPM2|DPM\+\+ SDE|Restart)$/i.test(config.sampler)?2:1}
@@ -950,9 +957,9 @@ function compilePasses(counts=null){let out=[],r=[],g=0;let W=config.width,H=con
 if(!si&&st.img2img){let ev={id:'img2img-'+st.id,type:'img2img',stage:si,global:g,local,p,from:0,to:currentSigma,noise:currentSigma,width:W,height:H};out.push(ev);r.push({kind:'event',...ev})}
 let range=null;const flush=()=>{if(range){r.push(range);range=null}};
 function emit(e){flush();out.push(e);r.push({kind:'event',...e})}
-function step(from,to,p0,p1,recovery=false){let fr=ancestral(from,to),ev={type:'step',stage:si,global:g+1,local:local+1,p:p1,from,to,noise:fr,width:W,height:H,recovery};out.push(ev);if(!range||range.recovery!==recovery){flush();range={kind:'range',stage:si,global:g,local,p:p0,from,to,noise:fr,end:g+1,endLocal:local+1,endP:p1,recovery,series:[{sigma:from,noise:0},{sigma:to,noise:fr}]}}else{range.to=to;range.end=g+1;range.endLocal=local+1;range.endP=p1;range.series.push({sigma:to,noise:fr})}g++;local++;currentSigma=to}
+function step(from,to,p0,p1,recovery=false){let fr=ancestral(from,to,st),ev={type:'step',stage:si,global:g+1,local:local+1,p:p1,from,to,noise:fr,width:W,height:H,recovery};out.push(ev);if(!range||range.recovery!==recovery){flush();range={kind:'range',stage:si,global:g,local,p:p0,from,to,noise:fr,end:g+1,endLocal:local+1,endP:p1,recovery,series:[{sigma:from,noise:0},{sigma:to,noise:fr}]}}else{range.to=to;range.end=g+1;range.endLocal=local+1;range.endP=p1;range.series.push({sigma:to,noise:fr})}g++;local++;currentSigma=to}
 function checkExec(){for(let n of events)if(n.clock==='executed'&&n.at===local&&!fired.has(n.id)){fired.add(n.id);emit({type:n.type,node:n,stage:si,global:g,local,p,from:currentSigma,to:currentSigma,noise:0,width:W,height:H})}}
-let safety=0;while(p<=st.steps&&safety++<2500){checkExec();let rewind=false;let here=events.filter(n=>n.clock!=='executed'&&n.at===p&&!fired.has(n.id));here.sort((a,b)=>({preview:0,checkpoint:1,pause:2,change:3,control:3,...Object.fromEntries([...plugins.keys()].map(k=>[k,3])),noise:4,render:5}[a.type]??9)-({preview:0,checkpoint:1,pause:2,change:3,control:3,...Object.fromEntries([...plugins.keys()].map(k=>[k,3])),noise:4,render:5}[b.type]??9));for(let n of here){fired.add(n.id);if(n.type==='noise'){let target=targetPos(st,n),a=currentSigma,b=sigma(st,target),delta=p-target,steps=n.recovery==='custom'?clamp(Math.round(n.added),0,300):Math.max(0,delta),budget=Math.sqrt(Math.max(0,b*b-a*a));if(n.mode==='matched'&&ancestral(sigma(st,Math.max(0,target-1)),b)>0){let targetNoise=ancestral(sigma(st,Math.max(0,target-1)),b),credit=out.slice().reverse().find(e=>e.type==='step'&&e.stage===si)?.noise||0;budget=Math.sqrt(Math.max(0,targetNoise*targetNoise-credit*credit));}emit({type:n.type,node:n,stage:si,global:g,local,p,from:a,to:b,noise:budget,target,added:steps,width:W,height:H});currentSigma=b;if(delta>0&&n.recovery==='custom'){for(let k=0;k<steps;k++){let q=target+(p-target)*k/steps,qq=target+(p-target)*(k+1)/steps;step(sigma(st,q),sigma(st,qq),q,qq,true);checkExec()}currentSigma=sigma(st,p)}else if(delta!==0){if(delta<0){step(a,b,p,target);p=target}else{recoveryUntil=Math.max(recoveryUntil,p);p=target}rewind=true;break}}else emit({type:n.type,node:n,stage:si,global:g,local,p,from:currentSigma,to:currentSigma,noise:0,width:W,height:H})}
+let safety=0;while(p<=st.steps&&safety++<2500){checkExec();let rewind=false;let here=events.filter(n=>n.clock!=='executed'&&n.at===p&&!fired.has(n.id));here.sort((a,b)=>({preview:0,checkpoint:1,pause:2,change:3,control:3,...Object.fromEntries([...plugins.keys()].map(k=>[k,3])),noise:4,render:5}[a.type]??9)-({preview:0,checkpoint:1,pause:2,change:3,control:3,...Object.fromEntries([...plugins.keys()].map(k=>[k,3])),noise:4,render:5}[b.type]??9));for(let n of here){fired.add(n.id);if(n.type==='noise'){let target=targetPos(st,n),a=currentSigma,b=sigma(st,target),delta=p-target,steps=n.recovery==='custom'?clamp(Math.round(n.added),0,300):Math.max(0,delta),budget=Math.sqrt(Math.max(0,b*b-a*a));if(n.mode==='matched'&&ancestral(sigma(st,Math.max(0,target-1)),b,st)>0){let targetNoise=ancestral(sigma(st,Math.max(0,target-1)),b,st),credit=out.slice().reverse().find(e=>e.type==='step'&&e.stage===si)?.noise||0;budget=Math.sqrt(Math.max(0,targetNoise*targetNoise-credit*credit));}emit({type:n.type,node:n,stage:si,global:g,local,p,from:a,to:b,noise:budget,target,added:steps,width:W,height:H});currentSigma=b;if(delta>0&&n.recovery==='custom'){for(let k=0;k<steps;k++){let q=target+(p-target)*k/steps,qq=target+(p-target)*(k+1)/steps;step(sigma(st,q),sigma(st,qq),q,qq,true);checkExec()}currentSigma=sigma(st,p)}else if(delta!==0){if(delta<0){step(a,b,p,target);p=target}else{recoveryUntil=Math.max(recoveryUntil,p);p=target}rewind=true;break}}else emit({type:n.type,node:n,stage:si,global:g,local,p,from:currentSigma,to:currentSigma,noise:0,width:W,height:H})}
 if(rewind)continue;if(p>=st.steps)break;step(currentSigma,sigma(st,p+1),p,p+1,p<recoveryUntil);p++}flush()}
 plan=out;rows=r;total=g;
 }
@@ -1123,7 +1130,7 @@ function quickStepItems(){
  let items=[],passItems=new Map(),pending=[];
  for(let [si,st] of stages.entries()){
   let rowIndex=si===0?rows.findIndex(e=>e.kind==='pass'&&e.stage===0):rows.findIndex(e=>e.type==='hires'&&e.stage===si);
-  let label=si===0?(st.img2img?'Img2img':'Base pass'):'Hires fix',info=si===0?config.sampler+' / '+config.scheduler+(st.img2img?' · '+Math.round(st.strength*100)+'% denoise · σ '+sigma(st,0).toFixed(2):''):st.scale+'× · '+Math.round(st.strength*100)+'% denoise';
+  let label=si===0?(st.img2img?'Img2img':'Base pass'):'Hires fix',info=si===0?config.sampler+' / '+config.scheduler+(st.img2img?' · '+Math.round(st.strength*100)+'% denoise · σ '+sigma(st,0).toFixed(2):''):st.scale+'× · '+Math.round(st.strength*100)+'% denoise'+(st.sampler||st.scheduler?' · '+passSampler(st)+' / '+passScheduler(st):'');
   passItems.set(si,{label,info,color:si?'#80e0d7':st.img2img?'#e3d765':'#85c8ff',target:si?'row:'+rowIndex:st.img2img?'row:'+rows.findIndex(e=>e.type==='img2img'):'pass:0',steps:[]});
  }
  let stage=-1;
@@ -2110,7 +2117,7 @@ function newGenerationSeed(c){
 function configUI(){
  renderImg2imgSettings();renderHiresSettings();$('#configSummary').textContent=config.width+'×'+config.height+' · '+config.sampler;
  let locked=!!(running||paused||activeStep),options=[['steps','Base steps','range',1,300,1],['cfg','CFG','range',0,30,.1],['sampler','Sampler','text'],['scheduler','Scheduler','text'],['width','Width','range',64,resolutionRange(config.width),8],['height','Height','range',64,resolutionRange(config.height),8],['seed','Seed','text'],['model','Model','text']];
- const choices={sampler:['Euler','Euler a'],scheduler:['Automatic','Karras','Exponential','Normal','Simple','SGM Uniform']}
+ const choices=samplingChoices
  $('#configFields').innerHTML=options.map(([key,label,type,min,max,step])=>key==='width'?'<div class="wide resolution-controls">'+sliderMarkup('config','width','Width',config.width,64,resolutionRange(config.width),8,locked)+'<button type="button" id="swapResolution" aria-label="Swap width and height" title="Swap horizontal and vertical resolution" '+(locked?'disabled':'')+'>⇄</button>'+sliderMarkup('config','height','Height',config.height,64,resolutionRange(config.height),8,locked)+'</div>':key==='height'?'':key==='seed'?'<div class="wide seed-controls"><label>Seed<input inputmode="numeric" data-config="seed" type="text" value="'+esc(config.randomNextSeed?'-1':config.seed)+'" '+(locked?'disabled':'')+'></label><button type="button" id="seedLock" aria-pressed="'+!!config.seedLocked+'" title="Keep this seed when starting New" '+(liveLock||running||decodingNow?'disabled':'')+'>'+(config.seedLocked?'Locked':'Lock')+'</button><button type="button" id="seedReset" title="Unlock and select a random seed for the next generation" '+(liveLock||running||decodingNow?'disabled':'')+'>−1</button></div>':choices[key]?'<label>'+label+'<select '+(locked?'disabled':'')+' data-config="'+key+'">'+[...new Set([config[key],...choices[key]])].map(v=>'<option>'+esc(v)+'</option>').join('')+'</select></label>':type==='range'?sliderMarkup('config',key,label,config[key],min,max,step,locked):'<label>'+label+'<input '+(locked?'disabled':'')+' data-config="'+key+'" type="'+type+'" value="'+esc(config[key])+'"></label>').join('');
  $('#swapResolution').onclick=swapResolution
  $('#seedLock').onclick=toggleSeedLock
@@ -2194,7 +2201,7 @@ function settingsAt(e,ctx={overrides,cfg:liveCfg}){
  const prompt=k=>si||Object.keys(ctx.overrides).length?resolveText(key+k,st,e.local-1,ctx.overrides):
    removeExtensionTags(maskPromptComments(masterText(k))).replace(/<(?:(?:hr\d*)?(?:reset|rewind|cfg)|hr\d*fix)\s*:[^>]*>/gi,'').trim()
  return {prompt:stripImgSource(stripLuminanceRanges(stripLumex(prompt('positive')))).trim()||' ',negative_prompt:prompt('negative'),
- steps:st.steps,width:e.width,height:e.height,seed:Number(st.seed??config.seed),sampler_name:config.sampler.trim(),scheduler:config.scheduler.trim(),cfg_scale:Number(ctx.cfg??st.cfg)}
+ steps:st.steps,width:e.width,height:e.height,seed:Number(st.seed??config.seed),sampler_name:passSampler(st).trim(),scheduler:passScheduler(st).trim(),cfg_scale:Number(ctx.cfg??st.cfg)}
 }
 function readImageFile(file){
  return new Promise((ok,no)=>{
@@ -2886,7 +2893,7 @@ function reconnectTimeline(){
  }
  if(document.visibilityState!=='hidden'&&!remoteSubmitting&&!decodingNow)syncRemote().catch(failLive)
 }
-function gridKey(st){return [config.scheduler,config.sampler,st.steps].join('/')}
+function gridKey(st){return [passScheduler(st),passSampler(st),st.steps].join('/')}
 // The step number identifies a boundary after sampling, not an executable
 // node slot. Keep completed nodes at that boundary in their historical order;
 // new/remaining nodes must follow them, even if their default type sorts first.
@@ -3029,12 +3036,16 @@ if(relative){let previousPlan=plan,previousRows=rows,previousTotal=total;compile
  ({config,stages,packages}=rollback);compile();err.textContent='This node cannot be placed on that side of the selected event with the current sigma resets. Choose another position or type.';return;
  }plan=previousPlan;rows=previousRows;total=previousTotal;}
 $('#dialog').close();recompileFuture();scheduleWorkspaceSave()};if(old)$('#remove').onclick=()=>{stages[si].nodes=stages[si].nodes.filter(x=>x.id!==n.id);if(old.tag){let key=old.tagKey||'positive',source=masterText(key),m=locateTag(source,old);if(m)config.master[key]=source.slice(0,m.start)+source.slice(m.end);rebuildPackages();syncTagNodes()}$('#dialog').close();recompileFuture()}}
-function hiresDialog(i=-1){if(running)return;let st=i>=0?stages[i]:stage('Hiresfix',24,5,.25,1.5);const seedLocked=i>0&&i<=activeStage
- const seedField='<label class="wide">Seed<div class="row"><input style="flex:1;min-width:0" id="hSeed" type="text" inputmode="numeric" autocomplete="off" placeholder="Inherit base seed" value="'+esc(st.seed??'')+'" '+(seedLocked?'disabled':'')+' aria-describedby="hSeedError">'+rollButton('rollHiresSeed',seedLocked)+'</div></label><span id="hSeedError" class="wide" role="alert" hidden></span>'
- dialog('<div class="sectionhead"><h2>Hiresfix node</h2><button id="cancel">Close</button></div><div class="fields"><label>Upscale<input id="hScale" type="number" step=".1" min="1" value="'+st.scale+'"></label><label>Denoising strength<input id="hStrength" type="number" step=".05" min="0.01" max="1" value="'+st.strength+'"></label><label>Steps<input id="hSteps" type="number" min="1" value="'+st.steps+'"></label><label>CFG<input id="hCfg" type="number" step=".1" value="'+st.cfg+'"></label><label class="wide">Upscaler<select id="hUp">'+upscalerOptions(st.upscaler)+'</select></label>'+seedField+'</div><p class="info">Starts a new pass at the end of the preceding pass. Add any node type to its timeline.</p><div class="actions">'+(i>0&&i>activeStage?'<button id="remove" class="danger">Delete pass</button>':'')+'<button id="save" class="primary">Save pass</button></div>')
+function hiresDialog(i=-1){if(running)return;let st=i>=0?stages[i]:stage('Hiresfix',24,5,.25,1.5);const passLocked=i>0&&i<=activeStage
+ const selectors=['sampler','scheduler'].map(key=>{
+  const label=key==='sampler'?'Sampler':'Scheduler'
+  return '<label>'+label+'<select id="h'+label+'" '+(passLocked?'disabled':'')+'><option value="">Inherit base ('+esc(config[key])+')</option>'+panelOptions(samplingChoices[key],st[key])+'</select></label>'
+ }).join('')
+ const seedField='<label class="wide">Seed<div class="row"><input style="flex:1;min-width:0" id="hSeed" type="text" inputmode="numeric" autocomplete="off" placeholder="Inherit base seed" value="'+esc(st.seed??'')+'" '+(passLocked?'disabled':'')+' aria-describedby="hSeedError">'+rollButton('rollHiresSeed',passLocked)+'</div></label><span id="hSeedError" class="wide" role="alert" hidden></span>'
+ dialog('<div class="sectionhead"><h2>Hiresfix node</h2><button id="cancel">Close</button></div><div class="fields"><label>Upscale<input id="hScale" type="number" step=".1" min="1" value="'+st.scale+'"></label><label>Denoising strength<input id="hStrength" type="number" step=".05" min="0.01" max="1" value="'+st.strength+'"></label><label>Steps<input id="hSteps" type="number" min="1" value="'+st.steps+'"></label><label>CFG<input id="hCfg" type="number" step=".1" value="'+st.cfg+'"></label><label class="wide">Upscaler<select id="hUp">'+upscalerOptions(st.upscaler)+'</select></label>'+selectors+seedField+'</div><p class="info">Starts a new pass at the end of the preceding pass. Add any node type to its timeline.</p><div class="actions">'+(i>0&&i>activeStage?'<button id="remove" class="danger">Delete pass</button>':'')+'<button id="save" class="primary">Save pass</button></div>')
  bindRoll('rollHiresSeed','hSeed')
  $('#save').onclick=()=>{
-  if(!seedLocked){
+  if(!passLocked){
    const field=$('#hSeed'),seed=field.value.trim()
    if(seed!==''&&!validSeedOption(seed)){
     const error=$('#hSeedError')
@@ -3046,6 +3057,11 @@ function hiresDialog(i=-1){if(running)return;let st=i>=0?stages[i]:stage('Hiresf
    }
    if(seed==='')delete st.seed
    else st.seed=Number(seed)
+   for(const [key,id] of [['sampler','#hSampler'],['scheduler','#hScheduler']]){
+    const value=$(id).value
+    if(value)st[key]=value
+    else delete st[key]
+   }
   }
   st.scale=clamp(number($('#hScale').value,1.5),1,8);st.strength=clamp(number($('#hStrength').value,.25),.01,1);st.steps=clamp(Math.round(number($('#hSteps').value,24)),1,300);st.cfg=number($('#hCfg').value,5);st.upscaler=$('#hUp').value;st.nodes.forEach(n=>n.at=clamp(n.at,0,st.steps));if(i<0)stages.push(st);syncTagNodes();$('#dialog').close();recompileFuture();scheduleWorkspaceSave()
  }

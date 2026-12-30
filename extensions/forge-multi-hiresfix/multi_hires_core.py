@@ -49,6 +49,8 @@ def hires_passes(prompt, first=None):
         for option in fields[4:]:
             key,sep,value=option.partition('=')
             if key=='upscaler' and sep and value:st[key]=unquote(value)
+            elif key=='sampler' and unquote(value) in ('Euler','Euler a'):st[key]=unquote(value)
+            elif key=='scheduler' and unquote(value) in ('Automatic','Karras','Exponential','Normal','Simple','SGM Uniform'):st[key]=unquote(value)
             elif key=='seed' and sep and value.isdigit() and 0<=int(value)<=4294967295:st[key]=int(value)
             else:raise ValueError('Invalid Hiresfix option '+option)
         found[si]=st
@@ -59,7 +61,8 @@ def hires_passes(prompt, first=None):
 
 def canonical_tag(si,st):
     vals=[format(st[k],'.15g') for k in ('scale','strength','steps','cfg')]
-    return '<hr'+str(si)+'fix:'+':'.join(vals)+':upscaler='+quote(st['upscaler'],safe="~!*'()")+((':seed='+str(st['seed'])) if 'seed' in st else '')+'>'
+    overrides=''.join(':'+key+'='+quote(st[key],safe='') for key in ('sampler','scheduler') if key in st)
+    return '<hr'+str(si)+'fix:'+':'.join(vals)+':upscaler='+quote(st['upscaler'],safe="~!*'()")+overrides+((':seed='+str(st['seed'])) if 'seed' in st else '')+'>'
 
 def portable_prompt(prompt, passes, through):
     # Keep tags for the executed pass prefix. The same literal instructions
@@ -234,7 +237,8 @@ def resolve_hires(text,local,n,base_n):
     return clean(parse(mask(text)))
 
 def compile_pass(base,st,si,prompt,negative,hrprompt,hrnegative,base_img=False):
-    nodes,cfg=pass_events(prompt,hrprompt,si,st,base['scheduler'])
+    scheduler=st.get('scheduler',base['scheduler'])
+    nodes,cfg=pass_events(prompt,hrprompt,si,st,scheduler)
     events=steps_and_events(st,nodes)
     total=sum(e['kind']=='step' for e in events)
     ranges=[raw for index,kind,_,raw in tags(prompt) if index==si and kind=='lumrange']
@@ -265,7 +269,7 @@ def compile_pass(base,st,si,prompt,negative,hrprompt,hrnegative,base_img=False):
         if local in changes:finish();current=changes[local]
         pos=resolve_hires(hrprompt or prompt,local,st['steps'],base['steps']) if si else clean(prompt)
         neg=resolve_hires(hrnegative or negative,local,st['steps'],base['steps']) if si else clean(negative)
-        c=dict(base,prompt=pos or ' ',negative_prompt=neg,steps=st['steps'],width=st['width'],height=st['height'],cfg_scale=current,seed=st.get('seed',base['seed']))
+        c=dict(base,sampler_name=st.get('sampler',base['sampler_name']),scheduler=scheduler,prompt=pos or ' ',negative_prompt=neg,steps=st['steps'],width=st['width'],height=st['height'],cfg_scale=current,seed=st.get('seed',base['seed']))
         if pending is not None and pending['config']==c and not reset and reseed is None and len(pending['route']['points'])<301:
             pending['route']['points'].append(e['b'])
         else:
@@ -290,6 +294,6 @@ def compile_recipe(base,prompt,negative,hrprompt='',hrnegative='',first=None,bas
     width,height=base['width'],base['height']
     for h in hires:
         width=math.floor(width*h['scale']/8+.5)*8;height=math.floor(height*h['scale']/8+.5)*8
-        if not 64<=width<=2048 or not 64<=height<=2048:raise ValueError('Hires dimensions exceed 2048 pixels')
+        if min(width,height)<64:raise ValueError('Hires dimensions must be at least 64 pixels')
         passes.append(dict(h,width=width,height=height))
     return [(st,compile_pass(base,st,i,prompt,negative,hrprompt,hrnegative,base_img)) for i,st in enumerate(passes)]

@@ -122,11 +122,15 @@ def config(data):
     if not isinstance(data, dict):
         raise ValueError('Missing generation settings')
     c = {}
-    for name, low, high in [('width', 64, 2048), ('height', 64, 2048),
-                            ('seed', 0, 4294967295), ('steps', 1, 300)]:
+    for name in ('width', 'height'):
         v = data.get(name)
-        if type(v) != int or not low <= v <= high or (name in ('width','height') and v % 8):
-            raise ValueError(f'Invalid {name} ({low}–{high}, dimensions in multiples of 8)')
+        if type(v) != int or v < 64 or v % 8:
+            raise ValueError(f'Invalid {name} (minimum 64, multiple of 8)')
+        c[name] = v
+    for name, low, high in [('seed', 0, 4294967295), ('steps', 1, 300)]:
+        v = data.get(name)
+        if type(v) != int or not low <= v <= high:
+            raise ValueError(f'Invalid {name} ({low}–{high})')
         c[name] = v
     for k, values in [('sampler_name', ['Euler','Euler a']), ('scheduler',['Automatic','Karras','Exponential','Normal','Simple','SGM Uniform'])]:
         if data.get(k) not in values:

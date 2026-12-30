@@ -8,9 +8,14 @@ for(const plugin of window.timelineNodes||[]){
 }
 const passPrefix=si=>si?'hr'+(si===1?'':si):''
 function tagPass(kind){let m=kind.match(/^hr(\d*)/i);return m?Number(m[1]||1):0}
-const samplingChoices={sampler:['Euler','Euler a'],scheduler:['Automatic','Karras','Exponential','Normal','Simple','SGM Uniform']}
+const samplingChoices={sampler:['Euler','Euler a','DPM++ 2M'],scheduler:['Automatic','Karras','Exponential','Normal','Simple','SGM Uniform']}
 function passSampler(st){return st.sampler||config.sampler}
 function passScheduler(st){return st.scheduler||config.scheduler}
+// Keep Automatic in exported metadata. Neo uses Karras for DPM++ 2M.
+function estimatedScheduler(st){
+ const scheduler=passScheduler(st)
+ return scheduler==='Automatic'&&passSampler(st)==='DPM++ 2M'?'Karras':scheduler
+}
 function hiresTags(text){
  return [...maskPromptComments(text).matchAll(/<hr(\d*)fix\s*:\s*([^<>]*)>/gi)].map(m=>{
   const index=Number(m[1]||1),parts=m[2].split(':').map(x=>x.trim()),[scale,strength,steps,cfg]=parts.slice(0,4).map(Number)
@@ -180,12 +185,12 @@ function clearPassNodes(){
 
 const $=s=>document.querySelector(s), uid=()=>Math.random().toString(36).slice(2,10), clamp=(x,a,b)=>Math.max(a,Math.min(b,x)), esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const blankMetadata='Steps: 30, Sampler: Euler a, Schedule type: Automatic, CFG scale: 6, Seed: -1, Size: 864x488';
-let config, stages, packages, raw=blankMetadata, imported={}, plan=[], rows=[], total=0, cursor=0, running=false, paused=false, timer=null, pauseRequested=false, doneEvents=new Set(), overrides={}, liveCfg=null, lastPreview=null, activeStep=0, activeStage=0;
+let config, stages, packages, raw=blankMetadata, imported={}, plan=[], rows=[], total=0, cursor=0, running=false, paused=false, pauseRequested=false, doneEvents=new Set(), overrides={}, liveCfg=null, activeStep=0, activeStage=0;
 let gallery=[], gallerySelected=null;
 // Old versions kept the first ordinary preview of each generation as a
 // gallery item. Keep step-zero slots until their first checkpoint or render arrives.
 function galleryHistoryEntries(items){
- return items.filter(g=>isStartingSlot(g)||g?.spec?.record&&g.src&&(g.checkpointId||g.spec.render===true)).slice(0,96)
+ return items.filter(g=>g.pending||g.checkpointId||g.spec?.render!==false)
 }
 let galleryRevision=0,workspaceStorage=null,savedTabId=null,saveRetry=null,saveSequence=0
 let workspaceLoading=true,workspaceError=false
@@ -323,6 +328,7 @@ function migrateCheckpointOwners(activeId){
 }
 function loadSaves(x){
  workspaceKey=x.workspaceKey||workspaceKey
+ for(const id of x.pendingAcks||[])if(typeof id==='string'){pendingAcks.add(id);seenMany.add(id)}
  seedOrder=Array.isArray(x.seedOrder)?x.seedOrder.map(seedKey).filter(k=>k!==null):[]
  seedFocus=x.seedFocus||{}
  pinnedSeeds=new Set(seedOrder.filter(k=>Array.isArray(x.pinnedSeeds)&&x.pinnedSeeds.includes(k)))
@@ -342,23 +348,24 @@ function persistSaves(){
  notice.textContent='Saving to PC…'
  try{
   syncActiveTab()
-  const saves={archive,workspaceKey,seedOrder,seedFocus,pinnedSeeds:[...pinnedSeeds],checkpoints,branches,tabs:workspaceTabs,activeTab:branchID}
+  const saves={pendingAcks:[...pendingAcks],archive,workspaceKey,seedOrder,seedFocus,pinnedSeeds:[...pinnedSeeds],checkpoints,branches,tabs:workspaceTabs,activeTab:branchID}
   const text=JSON.stringify({schema:1,gallery,saves})
+  const cleanup=retentionDue
+  const protect=cleanup||saves.pendingAcks.length?protectedRecords():null
   const saved=workspaceStorage.save(text)
   saved.then(()=>{
    if(sequence!==saveSequence)return
    notice.textContent='Saved on PC. Exact resume requires the active Forge session.'
    workspaceError=false
-   for(const id of pendingAcks)sendRunAck(id)
-   pendingAcks.clear()
+   if(cleanup||saves.pendingAcks.length)finishSavedRuns(sequence,protect,saves.pendingAcks)
   }).catch(failed)
  }catch(error){failed(error)}
  function failed(error){
   if(sequence!==saveSequence)return
-  notice.textContent=error.conflict?error.message:'PC save failed. Keep this page open. Retrying…'
-  if(!workspaceError||error.conflict)failLive(Error(notice.textContent))
+  notice.textContent=error.conflict||error.tooLarge?error.message:'PC save failed. Keep this page open. Retrying…'
+  if(!workspaceError||error.conflict||error.tooLarge)failLive(Error(notice.textContent))
   workspaceError=true
-  if(!error.conflict)saveRetry=setTimeout(persistSaves,5000)
+  if(!error.conflict&&!error.tooLarge)saveRetry=setTimeout(persistSaves,5000)
  }
 }
 function cursorAnchor(e){return e?{type:e.type,stage:e.stage,local:e.local,key:previewEventKey(e)}:null}
@@ -383,8 +390,8 @@ function saveCheckpoint(name,nodeId=null){
 }
 function syncActiveTab(){if(!workspaceReady||!config||!stages?.length)return;const key=seedKey(config.seed);if(key!==null&&seedOrder.includes(key))seedFocus[key]=branchID;let at=workspaceTabs.findIndex(t=>t.id===branchID);let item={id:branchID,name:branchName,state:takeSnapshot(),checkpointId:workspaceTabs[at]?.checkpointId||null};if(at<0)workspaceTabs.push(item);else workspaceTabs[at]=item}
 function scheduleWorkspaceSave(){if(!workspaceReady||workspaceLoading)return;if(saveTimer!==null)return;saveTimer=setTimeout(()=>{saveTimer=null;persistSaves()},750)}
-function freezeCurrent(){pauseRequested=false;if(running){clearInterval(timer);running=false;paused=cursor<plan.length;if(paused)ensureCurrentPreview()}syncActiveTab()}
-function loadTabState(tab,{skipPause=false}={}){if(liveLock)return;clearInterval(timer);pauseRequested=false;let next=copyState(tab.state);({config,stages,packages,raw,imported,cursor,activeStep,activeStage,overrides,liveCfg,latentKey,lastNoiseSeed}=next);previewSpec=next.previewSpec||null;doneEvents=new Set(next.doneEvents||[]);branchID=tab.id;branchName=tab.name;running=false;paused=!!next.paused;ensureMasters();if(!activeStep&&!cursor&&!config._live&&!config._pending){
+function freezeCurrent(){pauseRequested=false;if(running){running=false;paused=cursor<plan.length;if(paused)ensureCurrentPreview()}syncActiveTab()}
+function loadTabState(tab,{skipPause=false}={}){if(liveLock)return;pauseRequested=false;let next=copyState(tab.state);({config,stages,packages,raw,imported,cursor,activeStep,activeStage,overrides,liveCfg,latentKey,lastNoiseSeed}=next);previewSpec=next.previewSpec||null;doneEvents=new Set(next.doneEvents||[]);branchID=tab.id;branchName=tab.name;running=false;paused=!!next.paused;ensureMasters();if(!activeStep&&!cursor&&!config._live&&!config._pending){
  if(config.img2imgImage?.example)config.img2imgImage=null;
  const n=stages[0].steps,at=Math.max(1,Math.round(n*.35)),nodes=stages[0].nodes;
  const preview=nodes.find(x=>x.type==='preview'&&x.clock==='scheduler'&&x.at===Math.round(n*.18)&&Object.keys(x).length===4);
@@ -400,13 +407,6 @@ function duplicateTabById(sourceId){const job=runForBranch(sourceId);if(job){if(
  let source=workspaceTabs[idx],state=copyState(source.state),id=uid(),name=nextTabName(source.name.replace(/ · copy \d+$/,'')+' · copy');
  state.branchID=id;state.branchName=name;state.paused=!!state.paused||(state.activeStep>0&&state.activeStep<state.total);
  let checkpointId=copyTabCheckpoints(source.id,id,name,source.checkpointId);let tab={id,name,state,checkpointId};state.config.parallelGallery=true;workspaceTabs.splice(idx+1,0,tab);loadTabState(tab);scheduleRemotePoll()
-}
-function closeWorkspaceTab(id){if(liveLock||runForBranch(id))return failLive(Error('Pause or cancel that generation before closing its tab.'));if(workspaceTabs.length<=1)return;freezeCurrent();let idx=workspaceTabs.findIndex(t=>t.id===id);if(idx<0)return;let tab=workspaceTabs[idx];branches.unshift({id:uid(),name:tab.name+' · step '+tab.state.activeStep,created:Date.now(),state:copyState(tab.state),checkpointId:tab.checkpointId||null});workspaceTabs.splice(idx,1);if(id===branchID){loadTabState(workspaceTabs[Math.min(idx,workspaceTabs.length-1)])}else{persistSaves();renderWorkspaceTabs();renderSaves();uiState()}}
-function requestTabClosure(id){
- let t=workspaceTabs.find(x=>x.id===id);if(!t||workspaceTabs.length<=1)return;
- if(!uiSettings.confirmTab){closeWorkspaceTab(id);return}
- dialog('<div class="sectionhead"><h2>Close tab?</h2><button id="cancel" class="ghost">Cancel</button></div><p>'+esc(t.name)+'</p><p class="muted">The generation state will be archived and can be restored later.</p><div class="actions"><button id="confirmTabClose" type="button" class="danger">Close tab</button></div>',{confirmation:true});
- $('#confirmTabClose').onclick=()=>{$('#dialog').close();closeWorkspaceTab(id)};
 }
 // The five visible collections group independent editor branches by their base
 // seed. Scheduled reseeds and per-pass noise never affect this key.
@@ -429,7 +429,7 @@ function seedKey(value){
 function itemSeed(g){return seedKey(g.state?.config?.seed??g.spec?.seed)}
 function tabSeed(t){return seedKey(t.state?.config?.seed)}
 function seedGallery(seed=seedKey(config.seed)){
- return gallery.filter(g=>itemSeed(g)===seed||itemSeed(g)===null&&!g.state)
+ return galleryHistoryEntries(gallery.filter(g=>itemSeed(g)===seed||itemSeed(g)===null&&!g.state))
 }
 function seedJobs(seed){
  return workspaceTabs.filter(t=>tabSeed(t)===seed).map(t=>runForBranch(t.id)).filter(Boolean)
@@ -475,7 +475,7 @@ function deleteSeed(seed){
    if(next)chooseSeed(next)
   }
  }
- persistSaves();renderGallery();renderSaves();reconcileGalleryRetention()
+ retentionDue=true;persistSaves();renderGallery();renderSaves()
 }
 function confirmSeedDelete(seed){
  dialog('<div class="sectionhead"><h2>Delete seed '+esc(seed)+'?</h2><button id="cancel" class="ghost">Cancel</button></div><p>This removes the tab, its timelines and all its checkpoints. Saved files are unaffected.</p><div class="actions"><button type="button" class="danger" id="deleteSeed">Delete tab</button></div>',{confirmation:true})
@@ -516,7 +516,7 @@ function registerSeed(seed){
  seedOrder.push(seed)
 }
 function migrateSeedTabs(){
- const seeds=[...seedOrder,...gallery.slice().reverse().map(itemSeed),...workspaceTabs.filter(t=>t.state.config._live).map(tabSeed)]
+ const seeds=[...seedOrder,...galleryHistoryEntries(gallery).reverse().map(itemSeed),...workspaceTabs.filter(t=>t.state.config._live).map(tabSeed)]
  seedOrder=[...new Set(seeds.filter(k=>k!==null))]
  // Older gallery and tab saves can be out of sync after a quota error.
  // Keep recovered seeds during startup. Normal eviction resumes on New.
@@ -589,7 +589,7 @@ function removeCheckpoint(id){
  if(running||!tabCheckpoints().some(x=>x.id===id))return;
  checkpoints=checkpoints.filter(x=>x.id!==id);
  for(let t of workspaceTabs)if(t.checkpointId===id)t.checkpointId=null;
- persistSaves();renderSaves();uiState();reconcileGalleryRetention()
+ retentionDue=true;persistSaves();renderSaves();uiState({save:false})
 }
 function deleteCheckpointDialog(id){
  let cp=tabCheckpoints().find(x=>x.id===id);if(!cp||running)return;
@@ -816,6 +816,12 @@ function importMeta(s,source=null,{newWorkspace=false,name='Imported'}={}){
  }else if(workspaceReady){
   if(config._live||config._baseImage){syncActiveTab();branchID=uid();branchName='Original';gallerySelected=null}else archiveCurrent()
  }
+ // Older Forge metadata may combine the sampler and scheduler in one field.
+ const legacyDpm=/^DPM\+\+ 2M (Karras|Exponential|Normal|Simple|SGM Uniform)$/i.exec(f.Sampler||'')
+ if(legacyDpm){
+  f.Sampler='DPM++ 2M'
+  f['Schedule type']||=samplingChoices.scheduler.find(v=>v.toLowerCase()===legacyDpm[1].toLowerCase())
+ }
  raw=s;imported=f;packages=[];let sz=(f.Size||'864x488').split('x').map(Number)
  config={generationId:uid()+uid(),steps:number(f.Steps,30),sampler:f.Sampler||'Euler a',scheduler:f['Schedule type']||'Automatic',cfg:number(f['CFG scale'],6),seed,width:sz[0]||864,height:sz[1]||488,model:f.Model||'',rng:f.RNG||'CPU'};
 let hasHires=!!(f['Hires upscale']||f['Hires steps']),imgStrength=imageTag?.strength??f['Img2img denoising strength']??(!hasHires?f['Denoising strength']:null);
@@ -843,7 +849,7 @@ function sigma(st,p){
   let u=clamp((1-st.strength)*st.steps+st.strength*p,0,st.steps),i=Math.floor(u)
   return st.grid[i]+((st.grid[i+1]??0)-st.grid[i])*(u-i)
  }
- if(p>=st.steps)return 0;let frac=1-st.strength+st.strength*p/st.steps;let max=14.614,min=.0292,rho=7;if(passScheduler(st).toLowerCase().includes('karras'))return Math.pow(Math.pow(max,1/rho)+frac*(Math.pow(min,1/rho)-Math.pow(max,1/rho)),rho);if(passScheduler(st).toLowerCase().includes('exponential'))return max*Math.pow(min/max,frac);return max*Math.pow(min/max,Math.pow(frac,1.4))}
+ if(p>=st.steps)return 0;let frac=1-st.strength+st.strength*p/st.steps;let max=14.614,min=.0292,rho=7;if(estimatedScheduler(st).toLowerCase().includes('karras'))return Math.pow(Math.pow(max,1/rho)+frac*(Math.pow(min,1/rho)-Math.pow(max,1/rho)),rho);if(estimatedScheduler(st).toLowerCase().includes('exponential'))return max*Math.pow(min/max,frac);return max*Math.pow(min/max,Math.pow(frac,1.4))}
 function ancestral(a,b,st){if(!/ancestral|euler a|dpm2 a|sde/i.test(passSampler(st))||a<=0||b<=0)return 0;return Math.min(b,Math.sqrt(Math.max(0,b*b*(a*a-b*b)/(a*a))))}
 function targetPos(st,n){let t=String(n.target??'0.2');if(/^abs/i.test(t)){let q=t.slice(3),f=Number(q.replace('%',''))/(q.includes('%')?100:1);return Math.round(st.steps*(1-f/Math.max(.001,st.strength)))}if(t.endsWith('%')){let q=clamp(Number(t.slice(0,-1))/100,0,1),goal=sigma(st,n.at)+q*(sigma(st,0)-sigma(st,n.at)),best=0;for(let i=0;i<=st.steps;i++)if(Math.abs(sigma(st,i)-goal)<Math.abs(sigma(st,best)-goal))best=i;return best}return posOf(t,st.steps)}
 // Forge Neo uses one scheduling domain: 0–1 for base, 1–2 for hires.
@@ -944,6 +950,12 @@ function cfgEvents(st,n){
  return (resolveCfg(tag,n)||[]).map((p,i)=>({id:st.id+'-cfg-'+i,type:'change',setting:'cfg',clock:'executed',at:p.at,value:p.value,cfgTag:tag,cfgPart:i,imported:true}));
 }
 function hiresPixels(size,scale){return Math.round(size*scale/8)*8}
+const MAX_PASS_STEPS=2500
+function executedCounts(){
+ const counts=stages.map(()=>0)
+ for(const e of plan)if(e.type==='step')counts[e.stage]++
+ return counts
+}
 function compile(){
  // The master prompt is the source of truth. Reconcile derived schedules
  // and tags even when compiling a restored snapshot or a new generation.
@@ -951,16 +963,49 @@ function compile(){
  const ids=new Set(packages.map(p=>p.id))
  for(const st of stages)st.nodes=st.nodes.filter(n=>n.type!=='change'||n.setting!=='package'||ids.has(n.package))
  for(const id of Object.keys(overrides||{}))if(!ids.has(id))delete overrides[id]
- normalizeImg2img();compilePasses();let counts=stages.map((_,i)=>plan.filter(e=>e.stage===i&&e.type==='step').length);compilePasses(counts);applyEventOrder();
+ normalizeImg2img()
+ compilePasses()
+ // Only scheduled CFG needs a second pass against the expanded step counts.
+ if(stages.some((_,i)=>activeCfgTag(i)))compilePasses(executedCounts())
+ applyEventOrder()
 }
 function compilePasses(counts=null){let out=[],r=[],g=0;let W=config.width,H=config.height;for(let si=0;si<stages.length;si++){let st=stages[si],local=0,p=0,fired=new Set(),events=[...st.nodes.filter(n=>!(n.type==='change'&&n.setting==='package'&&packages.find(p=>p.id===n.package)?.enabled===false)),...promptEvents(st),...controlEvents(st),...(counts?cfgEvents(st,counts[si]):[])],recoveryUntil=0,currentSigma=sigma(st,0);if(si){W=hiresPixels(W,st.scale);H=hiresPixels(H,st.scale);let ev={id:'hires-'+st.id,type:'hires',stage:si,global:g,local,p,from:0,to:currentSigma,noise:currentSigma,width:W,height:H};out.push(ev);r.push({kind:'event',...ev})}r.push({kind:'pass',stage:si,global:g,width:W,height:H});
 if(!si&&st.img2img){let ev={id:'img2img-'+st.id,type:'img2img',stage:si,global:g,local,p,from:0,to:currentSigma,noise:currentSigma,width:W,height:H};out.push(ev);r.push({kind:'event',...ev})}
-let range=null;const flush=()=>{if(range){r.push(range);range=null}};
+let lastNoise=0,range=null;const flush=()=>{if(range){r.push(range);range=null}};
 function emit(e){flush();out.push(e);r.push({kind:'event',...e})}
-function step(from,to,p0,p1,recovery=false){let fr=ancestral(from,to,st),ev={type:'step',stage:si,global:g+1,local:local+1,p:p1,from,to,noise:fr,width:W,height:H,recovery};out.push(ev);if(!range||range.recovery!==recovery){flush();range={kind:'range',stage:si,global:g,local,p:p0,from,to,noise:fr,end:g+1,endLocal:local+1,endP:p1,recovery,series:[{sigma:from,noise:0},{sigma:to,noise:fr}]}}else{range.to=to;range.end=g+1;range.endLocal=local+1;range.endP=p1;range.series.push({sigma:to,noise:fr})}g++;local++;currentSigma=to}
-function checkExec(){for(let n of events)if(n.clock==='executed'&&n.at===local&&!fired.has(n.id)){fired.add(n.id);emit({type:n.type,node:n,stage:si,global:g,local,p,from:currentSigma,to:currentSigma,noise:0,width:W,height:H})}}
-let safety=0;while(p<=st.steps&&safety++<2500){checkExec();let rewind=false;let here=events.filter(n=>n.clock!=='executed'&&n.at===p&&!fired.has(n.id));here.sort((a,b)=>({preview:0,checkpoint:1,pause:2,change:3,control:3,...Object.fromEntries([...plugins.keys()].map(k=>[k,3])),noise:4,render:5}[a.type]??9)-({preview:0,checkpoint:1,pause:2,change:3,control:3,...Object.fromEntries([...plugins.keys()].map(k=>[k,3])),noise:4,render:5}[b.type]??9));for(let n of here){fired.add(n.id);if(n.type==='noise'){let target=targetPos(st,n),a=currentSigma,b=sigma(st,target),delta=p-target,steps=n.recovery==='custom'?clamp(Math.round(n.added),0,300):Math.max(0,delta),budget=Math.sqrt(Math.max(0,b*b-a*a));if(n.mode==='matched'&&ancestral(sigma(st,Math.max(0,target-1)),b,st)>0){let targetNoise=ancestral(sigma(st,Math.max(0,target-1)),b,st),credit=out.slice().reverse().find(e=>e.type==='step'&&e.stage===si)?.noise||0;budget=Math.sqrt(Math.max(0,targetNoise*targetNoise-credit*credit));}emit({type:n.type,node:n,stage:si,global:g,local,p,from:a,to:b,noise:budget,target,added:steps,width:W,height:H});currentSigma=b;if(delta>0&&n.recovery==='custom'){for(let k=0;k<steps;k++){let q=target+(p-target)*k/steps,qq=target+(p-target)*(k+1)/steps;step(sigma(st,q),sigma(st,qq),q,qq,true);checkExec()}currentSigma=sigma(st,p)}else if(delta!==0){if(delta<0){step(a,b,p,target);p=target}else{recoveryUntil=Math.max(recoveryUntil,p);p=target}rewind=true;break}}else emit({type:n.type,node:n,stage:si,global:g,local,p,from:currentSigma,to:currentSigma,noise:0,width:W,height:H})}
-if(rewind)continue;if(p>=st.steps)break;step(currentSigma,sigma(st,p+1),p,p+1,p<recoveryUntil);p++}flush()}
+function step(from,to,p0,p1,recovery=false){let fr=ancestral(from,to,st),ev={type:'step',stage:si,global:g+1,local:local+1,p:p1,from,to,noise:fr,width:W,height:H,recovery};out.push(ev);if(!range||range.recovery!==recovery){flush();range={kind:'range',stage:si,global:g,local,p:p0,from,to,noise:fr,end:g+1,endLocal:local+1,endP:p1,recovery,series:[{sigma:from,noise:0},{sigma:to,noise:fr}]}}else{range.to=to;range.end=g+1;range.endLocal=local+1;range.endP=p1;range.series.push({sigma:to,noise:fr})}g++;local++;lastNoise=fr;currentSigma=to}
+// Index once. A rewind can revisit a position but must never fire a node twice.
+const scheduled=new Map(),executed=new Map()
+const priority={preview:0,checkpoint:1,pause:2,change:3,control:3,noise:4,render:5}
+for(const type of plugins.keys())priority[type]=3
+for(const node of events){
+ const index=node.clock==='executed'?executed:scheduled
+ if(!index.has(node.at))index.set(node.at,[])
+ index.get(node.at).push(node)
+}
+for(const bucket of scheduled.values())if(bucket.length>1)bucket.sort((a,b)=>(priority[a.type]??9)-(priority[b.type]??9))
+function checkExec(){
+ for(const n of executed.get(local)||[])if(!fired.has(n.id)){
+  fired.add(n.id)
+  emit({type:n.type,node:n,stage:si,global:g,local,p,from:currentSigma,to:currentSigma,noise:0,width:W,height:H})
+ }
+}
+// Each iteration advances a sample or consumes a previously unfired reset.
+// Keep one overflow step so the editor remains usable but submission fails.
+while(p<=st.steps&&local<=MAX_PASS_STEPS){
+ checkExec()
+ let rewind=false
+ for(const n of scheduled.get(p)||[]){
+  if(fired.has(n.id))continue
+  fired.add(n.id)
+  if(n.type==='noise'){let target=targetPos(st,n),a=currentSigma,b=sigma(st,target),delta=p-target,steps=n.recovery==='custom'?clamp(Math.round(n.added),0,300):Math.max(0,delta),budget=Math.sqrt(Math.max(0,b*b-a*a));if(n.mode==='matched'&&ancestral(sigma(st,Math.max(0,target-1)),b,st)>0){let targetNoise=ancestral(sigma(st,Math.max(0,target-1)),b,st),credit=lastNoise;budget=Math.sqrt(Math.max(0,targetNoise*targetNoise-credit*credit));}emit({type:n.type,node:n,stage:si,global:g,local,p,from:a,to:b,noise:budget,target,added:steps,width:W,height:H});currentSigma=b;if(delta>0&&n.recovery==='custom'){for(let k=0;k<steps&&local<=MAX_PASS_STEPS;k++){let q=target+(p-target)*k/steps,qq=target+(p-target)*(k+1)/steps;step(sigma(st,q),sigma(st,qq),q,qq,true);checkExec()}currentSigma=sigma(st,p)}else if(delta!==0){if(delta<0){step(a,b,p,target);p=target}else{recoveryUntil=Math.max(recoveryUntil,p);p=target}rewind=true;break}}else emit({type:n.type,node:n,stage:si,global:g,local,p,from:currentSigma,to:currentSigma,noise:0,width:W,height:H})}
+ if(rewind)continue
+ if(p>=st.steps||local>MAX_PASS_STEPS)break
+ step(currentSigma,sigma(st,p+1),p,p+1,p<recoveryUntil)
+ p++
+}
+flush()
+}
 plan=out;rows=r;total=g;
 }
 function orderKey(e){return stages[e.stage].id+':'+e.local}
@@ -1427,9 +1472,9 @@ function setHiresEnabled(enabled){
  recompileFuture();scheduleWorkspaceSave();return true;
 }
 const uiSettingsKey='forge-timeline-ui-settings-v1';
-let uiSettings={confirmCheckpoint:false,confirmTab:false,pauseBeforeHires:false};try{let x=JSON.parse(localStorage.getItem(uiSettingsKey)||'{}');uiSettings.segmented=x?.segmented===true;uiSettings.promptButtonsCollapsed=x?.promptButtonsCollapsed===true;uiSettings.confirmCheckpoint=x?.confirmCheckpoint===true;uiSettings.confirmTab=x?.confirmTab===true;uiSettings.pauseBeforeHires=x?.pauseBeforeHires===true}catch{}
-function renderUiSettings(){$("#segmentedOption").checked=!!uiSettings.segmented;refreshMemory().catch(failLive);$('#confirmCheckpointOption').checked=uiSettings.confirmCheckpoint;$('#confirmTabOption').checked=uiSettings.confirmTab;$('#pauseBeforeHiresOption').checked=uiSettings.pauseBeforeHires}
-for(let [id,key] of [['confirmCheckpointOption','confirmCheckpoint'],['confirmTabOption','confirmTab'],['pauseBeforeHiresOption','pauseBeforeHires'],['segmentedOption','segmented']])$('#'+id).onchange=e=>{uiSettings[key]=e.target.checked;if(key==='pauseBeforeHires')renderProgressMarkers();try{localStorage.setItem(uiSettingsKey,JSON.stringify(uiSettings))}catch{}};
+let uiSettings={confirmCheckpoint:false,pauseBeforeHires:false};try{let x=JSON.parse(localStorage.getItem(uiSettingsKey)||'{}');uiSettings.segmented=x?.segmented===true;uiSettings.promptButtonsCollapsed=x?.promptButtonsCollapsed===true;uiSettings.confirmCheckpoint=x?.confirmCheckpoint===true;uiSettings.pauseBeforeHires=x?.pauseBeforeHires===true}catch{}
+function renderUiSettings(){$("#segmentedOption").checked=!!uiSettings.segmented;refreshMemory().catch(failLive);$('#confirmCheckpointOption').checked=uiSettings.confirmCheckpoint;$('#pauseBeforeHiresOption').checked=uiSettings.pauseBeforeHires}
+for(let [id,key] of [['confirmCheckpointOption','confirmCheckpoint'],['pauseBeforeHiresOption','pauseBeforeHires'],['segmentedOption','segmented']])$('#'+id).onchange=e=>{uiSettings[key]=e.target.checked;if(key==='pauseBeforeHires')renderProgressMarkers();try{localStorage.setItem(uiSettingsKey,JSON.stringify(uiSettings))}catch{}};
 const panelDefaults={scale:100,loraMin:-1,loraMax:2,showStyles:false,promptExtras:false,enableHiresPrompt:true,hiresInParams:true,lockedGenerate:true,mirrorDock:false,ezScroll:true,performance:false}
 function panelPreferences(input){
  const result={}
@@ -1908,7 +1953,7 @@ $('#settingsFile').onchange=async e=>{
   const input=JSON.parse(await e.target.files[0].text())
   if(!input.panels||typeof input.panels!=='object'||Array.isArray(input.panels))throw Error('Choose a Timeline settings export.')
   prefs=panelPreferences(input.panels)
-  for(const key of ['segmented','confirmCheckpoint','confirmTab','pauseBeforeHires','promptButtonsCollapsed'])if(typeof input[key]==='boolean')uiSettings[key]=input[key]
+  for(const key of ['segmented','confirmCheckpoint','pauseBeforeHires','promptButtonsCollapsed'])if(typeof input[key]==='boolean')uiSettings[key]=input[key]
   selectedPanels={txt2img:input.selectedPanels?.txt2img,img2img:input.selectedPanels?.img2img}
   savePanels();setPromptButtonsCollapsed(uiSettings.promptButtonsCollapsed,false);renderUiSettings();renderProgressMarkers();applyPanelPrefs()
  }catch(error){alert(error.message)}
@@ -2021,6 +2066,14 @@ function sliderMarkup(kind,key,label,value,min,max,step,locked){
  return '<label><span class="sliderhead">'+esc(label)+'<output>'+esc(val)+'</output></span><input class="setting-slider" data-'+kind+'="'+key+'" type="range" min="'+lo+'" max="'+hi+'" step="'+step+'" value="'+esc(val)+'" '+(locked?'disabled':'')+'></label>';
 }
 function bindSliderReadout(el){if(el.type==='range')el.oninput=()=>{let output=el.closest('label')?.querySelector('output');if(output)output.textContent=el.value}}
+function hiresOverrideFields(st,passLocked,prefix,rollId){
+ const selectors=['sampler','scheduler'].map(key=>{
+  const label=key==='sampler'?'Sampler':'Scheduler'
+  return '<label>'+label+'<select id="'+prefix+label+'" '+(passLocked?'disabled':'')+'><option value="">Inherit base ('+esc(config[key])+')</option>'+panelOptions(samplingChoices[key],st[key])+'</select></label>'
+ }).join('')
+ const seedField='<label class="wide">Seed<div class="row"><input style="flex:1;min-width:0" id="'+prefix+'Seed" type="text" inputmode="numeric" autocomplete="off" placeholder="Inherit base seed" value="'+esc(st.seed??'')+'" '+(passLocked?'disabled':'')+' aria-describedby="'+prefix+'SeedError">'+rollButton(rollId,passLocked)+'</div></label><span id="'+prefix+'SeedError" class="wide" role="alert" hidden></span>'
+ return selectors+seedField
+}
 function renderHiresSettings(){
  const enabled=stages.length>1,st=hiresDraft(),locked=!canEditHires(),checkbox=$('#hiresEnabled')
  // Any unattached template (first or repeated hires) edits only the next
@@ -2033,7 +2086,27 @@ function renderHiresSettings(){
  const updateSummary=()=>{$('#hiresSummary').textContent=(next?'Pass '+passIndex+' · ':'')+st.scale+'× · '+st.steps+' steps'+(!enabled&&!next?' · Off':'')}
  updateSummary()
  let fields=[['scale','Upscale','number','0.1',1,limit],['strength','Denoising strength','number','0.05',.01,1],['steps','Steps','range','1',1,300],['cfg','CFG','range','0.1',0,30],['upscaler','Upscaler','select']];
- $('#hiresFields').innerHTML=fields.map(([k,label,type,step,min,max])=>type==='range'?sliderMarkup('hires',k,label,st[k],min,max,step,locked):type==='select'?'<label class="wide">'+label+'<select data-hires="'+k+'" '+(locked?'disabled':'')+'>'+upscalerOptions(st[k])+'</select></label>':'<label '+(k==='upscaler'?'class="wide"':'')+'>'+label+'<input data-hires="'+k+'" type="'+type+'" '+(type==='number'?'step="'+step+'" min="'+min+'" max="'+max+'"':'')+' value="'+esc(st[k]??'Latent')+'" '+(locked?'disabled':'')+'></label>').join('');
+ $('#hiresFields').innerHTML=fields.map(([k,label,type,step,min,max])=>type==='range'?sliderMarkup('hires',k,label,st[k],min,max,step,locked):type==='select'?'<label class="wide">'+label+'<select data-hires="'+k+'" '+(locked?'disabled':'')+'>'+upscalerOptions(st[k])+'</select></label>':'<label '+(k==='upscaler'?'class="wide"':'')+'>'+label+'<input data-hires="'+k+'" type="'+type+'" '+(type==='number'?'step="'+step+'" min="'+min+'" max="'+max+'"':'')+' value="'+esc(st[k]??'Latent')+'" '+(locked?'disabled':'')+'></label>').join('')+hiresOverrideFields(st,locked,'nextH','rollNextHiresSeed')
+ // An immediate repeat launches without opening the node editor. Give
+ // the next-pass draft the same optional overrides, defaulting to base.
+ function changeOverride(key,field){
+  if(!canEditHires())return
+  const value=field.value.trim()
+  if(key==='seed'&&value!==''&&!validSeedOption(value)){
+   field.value=String(st.seed??'')
+   failLive(Error('Invalid Hiresfix seed. Restored the previous setting. Use −1, a seed from 0 to 4294967295, or leave blank.'))
+   return
+  }
+  if(value==='')delete st[key]
+  else st[key]=key==='seed'?Number(value):value
+  if(!draft)recompileFuture()
+  scheduleWorkspaceSave()
+ }
+ for(const label of ['Sampler','Scheduler','Seed']){
+  const field=$('#nextH'+label)
+  field.onchange=()=>changeOverride(label.toLowerCase(),field)
+ }
+ bindRoll('rollNextHiresSeed','nextHSeed',()=>changeOverride('seed',$('#nextHSeed')))
  $('#hiresFields').querySelectorAll('[data-hires]').forEach(el=>{bindSliderReadout(el);el.onchange=()=>{
   if(!canEditHires())return
   let k=el.dataset.hires,old=st.steps,field=fields.find(f=>f[0]===k);
@@ -2122,7 +2195,7 @@ function configUI(){
  $('#swapResolution').onclick=swapResolution
  $('#seedLock').onclick=toggleSeedLock
  $('#seedReset').onclick=resetSeed
- $('#configFields').insertAdjacentHTML('beforeend','<div class="wide info">SDXL · Euler / Euler a · select the model in Forge · Imported RNG: '+esc(config.rng)+' · '+(imported.Version?'Version '+esc(imported.Version):'')+' '+(stages[1]?.reported?'· Hires reset count in metadata: '+stages[1].reported:'')+'</div>');
+ $('#configFields').insertAdjacentHTML('beforeend','<div class="wide info">SDXL · '+samplingChoices.sampler.join(' / ')+' · select the model in Forge · Imported RNG: '+esc(config.rng)+' · '+(imported.Version?'Version '+esc(imported.Version):'')+' '+(stages[1]?.reported?'· Hires reset count in metadata: '+stages[1].reported:'')+'</div>');
  document.querySelectorAll('[data-config]').forEach(el=>{if(el.dataset.config==='model'){el.disabled=true;el.value=config._live?config.model:'Current Forge model'}bindSliderReadout(el);el.onchange=()=>{let k=el.dataset.config;config[k]=el.type==='range'?number(el.value,config[k]):el.value;if(k==='steps'){let st=stages[0],old=st.steps;st.steps=clamp(Math.round(config.steps),1,300);st.nodes.forEach(n=>{if(n.clock==='scheduler')n.at=n.type==='render'&&n.at===old?st.steps:clamp(n.at,0,st.steps)})}if(k==='cfg')stages[0].cfg=config.cfg;if(k==='steps')syncTagNodes();draw()}})
 }
 function stateAt(){
@@ -2133,7 +2206,7 @@ function stateAt(){
  }
  return plan[cursor-1]||{stage:0,global:0,local:0,to:stages[0].img2img?0:sigma(stages[0],0),width:config.width,height:config.height}}
 function canResumeMany(){return many?.status==='paused'&&many.generation===config.generationId}
-function uiState(){
+function uiState({save=true}={}){
  if(appView==='settings'){
   $('#nativePanel').disabled=running||liveLock
   $('#panelExtension').disabled=running||liveLock||panelsBusy
@@ -2149,11 +2222,12 @@ function uiState(){
  $('#extendBtn').disabled=expiredSelection()||running||decodingNow||config._live?.sigma!==0||!finished
  $('#hiresNow').disabled=!canHiresNow()
  $('#seedDisplay').textContent=config.seed
- $('#hiresEnabled').disabled=!canToggleHires();$('#hiresFields').querySelectorAll('input,select').forEach(el=>el.disabled=!canEditHires());$('#renderBtn').disabled=expiredSelection()||running||decodingNow||backgroundRuns.size>0||!config._live;$('#resetBtn').disabled=running||decodingNow;$('#importBtn').disabled=running;$('#checkpointBtn').disabled=!canSaveDockCheckpoint();updateActiveTabLabel();updateDockControls();scheduleWorkspaceSave()}
+ $('#hiresEnabled').disabled=!canToggleHires();$('#hiresFields').querySelectorAll('input,select').forEach(el=>el.disabled=!canEditHires());$('#renderBtn').disabled=expiredSelection()||running||decodingNow||backgroundRuns.size>0||!config._live;$('#resetBtn').disabled=running||decodingNow;$('#importBtn').disabled=running;$('#checkpointBtn').disabled=!canSaveDockCheckpoint();updateActiveTabLabel();updateDockControls();if(save)scheduleWorkspaceSave()}
 function draw(){syncHiresTags();compile();renderTimeline();renderPackages();configUI();uiState();renderSaves();if(workspaceReady){syncActiveTab();renderWorkspaceTabs();scheduleWorkspaceSave()}}
-let sourcePreviewCache=new Map(),paintRevision=0,paintedPreviewBranch=null,paintedPreviewSpec=null;
-function previewMatchesSnapshot(snap){return !!snap.config._live&&paintedPreviewSpec?.record===snap.config._live.id&&paintedPreviewBranch===snap.branchID}
-function ensureCurrentPreview(){if(!previewMatchesSnapshot(takeSnapshot()))repaint()}
+let paintRevision=0,paintedPreviewBranch=null,paintedPreviewSpec=null;
+function ensureCurrentPreview(){
+ if(!config._live||paintedPreviewSpec?.record!==config._live.id||paintedPreviewBranch!==branchID)repaint()
+}
 // A segment ends at the next timeline event. Forge owns the latent and RNG.
 let liveLock=false, lastDigest='',lastOutputError=''
 function failLive(error){
@@ -2293,7 +2367,6 @@ async function paintLive(render=false,saved=null,record=false,decoded=false){
  if($('#dockImage').getAttribute('src')!==src){dockZoom.reset();$('#dockImage').src=src}$('#dockImage').hidden=false
  const spec=saved||{step:activeStep,sigma:rec?.sigma??0,width:c.width,height:c.height,seed:config.seed,latentKey,lastNoiseSeed,record:id,render,decoded,format:fmt,metadata:id?currentMetadata(activeStage):null,folder:stages[0].img2img?'img2img':'txt2img',branch:branchName}
  previewSpec=copyState(spec);paintedPreviewBranch=branchID;paintedPreviewSpec=copyState(spec)
- lastPreview=spec.step
  const matches=g=>!!id&&g.spec.record===id&&!!g.spec.decoded===decoded
  gallerySelected=(gallery.find(g=>g.id===gallerySelected&&matches(g))||gallery.find(g=>g.branchTab===branchID&&matches(g))||gallery.find(matches)||startingSlot({branchID,config}))?.id??null
  if(record&&id){
@@ -2305,19 +2378,28 @@ async function paintLive(render=false,saved=null,record=false,decoded=false){
  refreshDockLightbox()
 }
 function repaint(...args){return paintLive(...args).catch(failLive)}
+function saveBrowserIndex(){
+ const warning=$('#browserIndexWarning')
+ try{
+  localStorage.setItem('timeline-browser-v2',JSON.stringify(viewerSamples.filter(x=>x.file.length===32)))
+  warning.hidden=true
+ }catch{
+  warning.hidden=false
+ }
+}
 function addToBrowser(id,folder,decoded=false,snapshot=null){
- if(!id)return
+ if(!id||viewerSamples.some(x=>x.file===id&&x.folder===folder&&!!x.decoded===decoded))return
  const existing=viewerSamples.find(x=>x.file===id&&!!x.decoded===decoded)
  const spec=snapshot||(previewSpec?.record===id?previewSpec:null)
  const m=metadata(spec?.metadata||currentMetadata())
  const item=existing?{...existing,folder}:{file:id,decoded,format:imageFormat(spec?.format),name:(spec?.branch||branchName)+' · '+(spec?.step??activeStep)+' · '+id.slice(0,6)+(decoded?' · latent':''),folder,fields:m.fields,prompt:m.pos,negative:m.negative,width:spec?.width||config.width,height:spec?.height||config.height,strength:config.img2imgStrength||.5}
- if(!viewerSamples.some(x=>x.file===id&&x.folder===folder&&!!x.decoded===decoded))viewerSamples.push(item)
- try{localStorage.setItem('timeline-browser-v2',JSON.stringify(viewerSamples.filter(x=>x.file.length===32)))}catch{}
+ viewerSamples.push(item)
+ saveBrowserIndex()
 }
 function resetRun({keepDisplay=false}={}){if(config)$('#liveMessage').hidden=true;
  if(liveLock)return
  ++galleryRestoreRevision;gallerySelected=null
- clearInterval(timer);pauseRequested=false;running=false;paused=false;cursor=0;activeStep=0;activeStage=0;doneEvents=new Set();overrides={};liveCfg=null;latentKey=0;lastNoiseSeed=null;previewSpec=null
+ pauseRequested=false;running=false;paused=false;cursor=0;activeStep=0;activeStage=0;doneEvents=new Set();overrides={};liveCfg=null;latentKey=0;lastNoiseSeed=null;previewSpec=null
  ++paintRevision
  if(!keepDisplay){paintedPreviewBranch=null;paintedPreviewSpec=null}
  if(config.randomNextSeed){config.seed='-1';delete config.randomNextSeed}
@@ -2362,15 +2444,37 @@ function attachBranchRun(id){
  rememberRun(remoteId);saveRunLinks();draw();renderGallery()
 }
 const pendingAcks=new Set()
+let retentionDue=false,ackRetry=null,ackDelay=2000,acking=false
 function acknowledgeRun(id){
  seenMany.add(id)
+ if(seenMany.size>64)seenMany.delete(seenMany.values().next().value)
  if(many)scheduleMany(0)
- // Keep results pinned until the combined workspace has reached PC disk.
+ // The caller saves this outbox with the exact completed workspace.
  pendingAcks.add(id)
- persistSaves()
 }
-function sendRunAck(id){
- workflowRequest({action:'ack',id,protect:protectedRecords()}).then(()=>{if(!backgroundRuns.size&&!remoteId)reconcileGalleryRetention()}).catch(()=>{})
+async function finishSavedRuns(sequence,protect,ids){
+ if(acking)return
+ acking=true
+ clearTimeout(ackRetry)
+ try{
+  for(const id of ids){
+   if(sequence!==saveSequence)break
+   await workflowRequest({action:'ack',workspace:workspaceKey,id,protect})
+   pendingAcks.delete(id)
+   retentionDue=true
+  }
+  if(sequence===saveSequence&&retentionDue&&!pendingAcks.size){
+   retentionDue=false
+   await reconcileGalleryRetention(protect,sequence)
+  }
+  ackDelay=2000
+ }catch{
+  // A lost reply is safe to repeat. Never acknowledge an unsaved run.
+  ackDelay=Math.min(60000,ackDelay*2)
+ }finally{
+  acking=false
+  if((pendingAcks.size||retentionDue)&&!workspaceError)ackRetry=setTimeout(persistSaves,ackDelay)
+ }
 }
 function editorBindings(){
  return {config,stages,packages,raw,imported,cursor,activeStep,activeStage,overrides,liveCfg,latentKey,lastNoiseSeed,previewSpec,doneEvents,branchID,branchName,plan,rows,total,running,paused,liveLock,pauseRequested,remoteId,remoteAnchor,reportedCfg,gallerySelected}
@@ -2390,7 +2494,7 @@ function replayBackground(job,result){
   replayEntries(result.log)
   activeStep=result.step;reportedCfg=result.cfg;pauseRequested=result.stop
   if(!['queued','running'].includes(result.status)){
-   if(config._live&&!(previewSpec?.decoded&&previewSpec.record===config._live.id)&&result.log.length)captureRemote(cursor>=plan.length)
+   if(config._live&&!(previewSpec?.decoded&&previewSpec.record===config._live.id)&&(result.log.length||cursor>=plan.length))captureRemote(cursor>=plan.length)
    running=liveLock=false;paused=cursor<plan.length&&(cursor>0||!!config._live)
   }
   job.state=takeSnapshot();job.offset=result.revision??((job.offset||0)+result.log.length);job.ready=true
@@ -2412,21 +2516,31 @@ function replayEntries(log){
 async function pollBackground(token){
  for(const job of [...backgroundRuns.values()]){
   let result
-  try{result=await workflowRequest({action:'sync',id:job.id,since:job.offset||0,restore:!job.ready})}
+  try{result=await workflowRequest({action:'sync',workspace:workspaceKey,id:job.id,since:job.offset||0,restore:!job.ready})}
   catch(e){continue}
   if(token!==watchVersion||!backgroundRuns.has(job.id))return
   if(result.status==='missing'){
    backgroundRuns.delete(job.id);saveRunLinks();renderGallery();renderWorkspaceTabs();failLive(Error('A queued or background run is no longer available on the PC.'));continue
+  }
+  // An unchanged PC revision has no events to replay. Preserve the last
+  // snapshot and refresh only the transient progress for a running branch.
+  if(job.ready&&job.state&&['queued','running'].includes(result.status)&&
+     !result.log.length&&result.revision===job.offset){
+   const changed=job.status!==result.status
+   job.status=result.status;job.cfg=result.cfg;job.stop=result.stop
+   job.state.activeStep=result.step
+   if(changed){saveRunLinks();renderGallery();uiState({save:false})}
+   continue
   }
   try{replayBackground(job,result)}
   catch(e){job.ready=false;job.offset=0;failLive(e);continue}
   if(!['queued','running'].includes(result.status)){
    if(many?.current===job.id)many.status=result.status
    backgroundRuns.delete(job.id)
-   persistSaves();acknowledgeRun(job.id)
+   acknowledgeRun(job.id)
    if(result.error)failLive(Error(result.error))
   }
-  persistSaves();saveRunLinks();renderGallery();renderWorkspaceTabs();uiState()
+  persistSaves();saveRunLinks();renderGallery();uiState({save:false})
  }
 }
 
@@ -2452,7 +2566,9 @@ async function pauseLive(){
 // Compile pure node effects once. The PC only accepts a declarative job list.
 async function buildWorkflow(forceHires=false){
  const ops=[],base=takeSnapshot(),ctx={config:copyState(config),overrides:{...overrides},cfg:liveCfg}
- const counts=stages.map((_,si)=>plan.filter(e=>e.stage===si&&e.type==='step').length)
+ const counts=executedCounts()
+ const oversized=counts.findIndex(n=>n>MAX_PASS_STEPS)
+ if(oversized>=0)throw Error('Pass '+(oversized+1)+' exceeds 2500 sampling steps. Reduce steps or sigma resets.')
  base.workspace=workspaceKey
  base.protect=protectedRecords()
  base.segmented=!!uiSettings.segmented
@@ -2589,12 +2705,15 @@ function applyRemoteEvent(entry){
   captureRemote(true,!!entry.decoded)
  }
 }
-function endRemote(){
- const completedId=remoteId
+function endRemote(acknowledge=true){
+ const completedId=acknowledge?remoteId:null
  ++watchVersion;clearTimeout(watchTimer);rememberRun(null)
  reportedCfg=null;remoteId=null;remoteReady=false;remoteSubmitting=false;remoteOffset=0;remoteAnchor=null;remoteStatus='running'
  liveLock=running=pauseRequested=false;paused=cursor<plan.length&&(cursor>0||!!config._live)
- draw();renderSaves();persistSaves();saveRunLinks();if(completedId)acknowledgeRun(completedId);if(backgroundRuns.size)scheduleRemotePoll()
+ draw();saveRunLinks()
+ if(completedId)acknowledgeRun(completedId)
+ persistSaves()
+ if(backgroundRuns.size)scheduleRemotePoll()
 }
 async function syncRemote(){
  if(remoteSubmitting||document.visibilityState==='hidden')return
@@ -2603,7 +2722,7 @@ async function syncRemote(){
  if(backgroundRuns.size){await pollBackground(token);if(token!==watchVersion)return;if(!remoteId){if(backgroundRuns.size)watchTimer=setTimeout(syncRemote,350);return}}
  let result
  try{
-  result=await workflowRequest({action:'sync',id:remoteId,since:remoteOffset,restore:!remoteReady,fresh:firstSync&&!savedTabId})
+  result=await workflowRequest({action:'sync',workspace:workspaceKey,id:remoteId,since:remoteOffset,restore:!remoteReady,fresh:firstSync&&!savedTabId})
  }catch(e){
   if(token!==watchVersion)return
   if(remoteId||firstSync){
@@ -2618,7 +2737,7 @@ async function syncRemote(){
  if(result.status==='missing'){
   if($('#liveMessage').textContent==='Reconnecting to Timeline… ×')$('#liveMessage').hidden=true
   if(remoteId){
-   activeStep=plan[cursor-1]?.global||0;endRemote()
+   activeStep=plan[cursor-1]?.global||0;endRemote(false)
    failLive(Error('The PC has no matching run. Check Forge memory before restarting.'))
    watchTimer=setTimeout(syncRemote,500)
   }
@@ -2639,6 +2758,7 @@ async function syncRemote(){
  try{
   registerSeed(seedKey(config.seed))
   replayEntries(result.log);remoteOffset+=result.log.length
+  const statusChanged=remoteStatus!==result.status
   remoteStatus=result.status
   activeStep=result.step;reportedCfg=result.cfg;pauseRequested=result.stop
   if(!['queued','running'].includes(result.status)){
@@ -2648,7 +2768,8 @@ async function syncRemote(){
    if(result.error)failLive(Error(result.error))
   }else{
    if(result.log.length){renderTimeline();renderSaves();persistSaves()}
-   refreshProgress();uiState();saveRunLinks();renderGallery()
+   refreshProgress();uiState({save:false})
+   if(statusChanged||result.log.length){saveRunLinks();renderGallery()}
    watchTimer=setTimeout(syncRemote,350)
   }
   if(previewSpec&&(before!==previewSpec||!running))await repaint(previewSpec.render,previewSpec)
@@ -2693,12 +2814,13 @@ async function stopMany(){
  }catch(e){failLive(e)}
 }
 const seenMany=new Set()
+let manyRetryDelay=500
 async function pollMany(){
- if(manyPolling||remoteSubmitting){scheduleMany();return}
  if(document.visibilityState==='hidden')return
+ if(manyPolling||remoteSubmitting){scheduleMany();return}
  manyPolling=true
  const version=manyVersion
- let pending=false
+ let pending=false,retry=false
  try{
   const state=await workflowRequest({action:'many',workspace:workspaceKey})
   if(version!==manyVersion)return
@@ -2714,7 +2836,7 @@ async function pollMany(){
   pending=true
   if(remoteId===next.batch||backgroundRuns.has(next.batch)||decodingNow)return
   if([remoteId,...backgroundRuns.keys()].some(id=>state.runs.some(r=>r.id===id)))return
-  const result=await workflowRequest({action:'sync',id:next.id,restore:true,since:0})
+  const result=await workflowRequest({action:'sync',workspace:workspaceKey,id:next.id,restore:true,since:0})
   if(version!==manyVersion||!result.base||remoteSubmitting||decodingNow||remoteId===next.id||backgroundRuns.has(next.id))return
   const base=result.base,key=seedKey(base.config.seed)
   if(seedCapacityFull(key))return
@@ -2737,10 +2859,16 @@ async function pollMany(){
    loadTabState(tab)
   }
   persistSaves();saveRunLinks();renderGallery();scheduleRemotePoll()
- }catch(e){pending=!e.rejected;if(e.rejected&&many)failLive(e)}
- finally{
+ }catch(e){
+  retry=true
+  pending=!e.rejected
+  if(e.rejected&&many)failLive(e)
+ }finally{
   manyPolling=false
-  if(many||pending)scheduleMany()
+  // A disconnected companion also fails the initial batch discovery.
+  // Back off even when the browser has no active batch yet.
+  manyRetryDelay=retry?Math.min(30000,manyRetryDelay*2):500
+  if(many||pending)scheduleMany(!pending&&many?.status==='paused'?Math.max(5000,manyRetryDelay):manyRetryDelay)
  }
 }
 async function startNew(count=0){
@@ -2799,6 +2927,7 @@ async function hiresNow(){
    if(stages.length>32)return failLive(Error('Maximum 32 Hiresfix passes per recipe.'))
    const draft=repeatedHiresDraft(),hs=stage('Hiresfix '+stages.length,draft.steps,draft.cfg,draft.strength,draft.scale)
    hs.upscaler=draft.upscaler
+   for(const key of ['seed','sampler','scheduler'])if(draft[key]!=null)hs[key]=draft[key]
    stages.push(hs);delete config.nextHires
    recompileFuture();scheduleWorkspaceSave()
   }
@@ -3037,12 +3166,7 @@ if(relative){let previousPlan=plan,previousRows=rows,previousTotal=total;compile
  }plan=previousPlan;rows=previousRows;total=previousTotal;}
 $('#dialog').close();recompileFuture();scheduleWorkspaceSave()};if(old)$('#remove').onclick=()=>{stages[si].nodes=stages[si].nodes.filter(x=>x.id!==n.id);if(old.tag){let key=old.tagKey||'positive',source=masterText(key),m=locateTag(source,old);if(m)config.master[key]=source.slice(0,m.start)+source.slice(m.end);rebuildPackages();syncTagNodes()}$('#dialog').close();recompileFuture()}}
 function hiresDialog(i=-1){if(running)return;let st=i>=0?stages[i]:stage('Hiresfix',24,5,.25,1.5);const passLocked=i>0&&i<=activeStage
- const selectors=['sampler','scheduler'].map(key=>{
-  const label=key==='sampler'?'Sampler':'Scheduler'
-  return '<label>'+label+'<select id="h'+label+'" '+(passLocked?'disabled':'')+'><option value="">Inherit base ('+esc(config[key])+')</option>'+panelOptions(samplingChoices[key],st[key])+'</select></label>'
- }).join('')
- const seedField='<label class="wide">Seed<div class="row"><input style="flex:1;min-width:0" id="hSeed" type="text" inputmode="numeric" autocomplete="off" placeholder="Inherit base seed" value="'+esc(st.seed??'')+'" '+(passLocked?'disabled':'')+' aria-describedby="hSeedError">'+rollButton('rollHiresSeed',passLocked)+'</div></label><span id="hSeedError" class="wide" role="alert" hidden></span>'
- dialog('<div class="sectionhead"><h2>Hiresfix node</h2><button id="cancel">Close</button></div><div class="fields"><label>Upscale<input id="hScale" type="number" step=".1" min="1" value="'+st.scale+'"></label><label>Denoising strength<input id="hStrength" type="number" step=".05" min="0.01" max="1" value="'+st.strength+'"></label><label>Steps<input id="hSteps" type="number" min="1" value="'+st.steps+'"></label><label>CFG<input id="hCfg" type="number" step=".1" value="'+st.cfg+'"></label><label class="wide">Upscaler<select id="hUp">'+upscalerOptions(st.upscaler)+'</select></label>'+selectors+seedField+'</div><p class="info">Starts a new pass at the end of the preceding pass. Add any node type to its timeline.</p><div class="actions">'+(i>0&&i>activeStage?'<button id="remove" class="danger">Delete pass</button>':'')+'<button id="save" class="primary">Save pass</button></div>')
+ dialog('<div class="sectionhead"><h2>Hiresfix node</h2><button id="cancel">Close</button></div><div class="fields"><label>Upscale<input id="hScale" type="number" step=".1" min="1" value="'+st.scale+'"></label><label>Denoising strength<input id="hStrength" type="number" step=".05" min="0.01" max="1" value="'+st.strength+'"></label><label>Steps<input id="hSteps" type="number" min="1" value="'+st.steps+'"></label><label>CFG<input id="hCfg" type="number" step=".1" value="'+st.cfg+'"></label><label class="wide">Upscaler<select id="hUp">'+upscalerOptions(st.upscaler)+'</select></label>'+hiresOverrideFields(st,passLocked,'h','rollHiresSeed')+'</div><p class="info">Starts a new pass at the end of the preceding pass. Add any node type to its timeline.</p><div class="actions">'+(i>0&&i>activeStage?'<button id="remove" class="danger">Delete pass</button>':'')+'<button id="save" class="primary">Save pass</button></div>')
  bindRoll('rollHiresSeed','hSeed')
  $('#save').onclick=()=>{
   if(!passLocked){
@@ -3072,10 +3196,6 @@ function nextPromptPosition(){
  let current=stateAt(),stageIndex=next.stage,st=stages[stageIndex];
  let local=current.stage===stageIndex?(current.local||0):0;
  return {stageIndex,st,local,key:(stageIndex?'hr':'')+(isNegativeKey(currentMasterKey())?'negative':'positive')};
-}
-function promptPassLength(key){
- let si=isHiresKey(key)?1:0,st=stages[si]||(si?hiresDraft():stages[0]);
- return {st,n:plan.filter(e=>e.type==='step'&&e.stage===si).length||st.steps};
 }
 function pkgDialog(id=null){
  if(running)return;
@@ -3390,6 +3510,7 @@ function promptKeyboardVisible(){
  const focused=document.activeElement===$('#masterPrompt')&&appView==='generate'&&!$('#promptDeck').hidden&&!activePopout
  return detectPromptKeyboard(promptViewportBaseline,{width:innerWidth,height:innerHeight,visualHeight:v?.height,scale:v?.scale,focused,touch:matchMedia('(pointer: coarse)').matches})
 }
+let promptLayoutPending=false
 function updateViewport(){
  const v=window.visualViewport,root=document.documentElement,editing=promptKeyboardVisible()
  document.body.classList.toggle('prompt-editing',editing)
@@ -3400,13 +3521,17 @@ function updateViewport(){
  const height=measure?v.height:editing&&v?.height>0?Math.min(innerHeight,v.height*scale):innerHeight
  for(const [key,n] of Object.entries({h:height,top:measure?v.offsetTop:0,w:editing&&measure?v.width:innerWidth,left:editing&&measure?v.offsetLeft:0}))
   root.style.setProperty('--viewport-'+key,Math.max(0,n)+'px')
+ if(promptLayoutPending)return
+ promptLayoutPending=true
  requestAnimationFrame(()=>{
+  promptLayoutPending=false
   if($('#promptDeck').hidden)return
   const field=$('#masterPrompt'),deck=$('#promptDeck'),editor=$('#editorScroll')
   const shellStyle=getComputedStyle($('.shell')),editorStyle=getComputedStyle(editor)
   const padding=style=>(parseFloat(style.paddingTop)||0)+(parseFloat(style.paddingBottom)||0)
   const room=editor.clientHeight/(prefs.scale/100)-deck.offsetHeight+field.offsetHeight-padding(shellStyle)-padding(editorStyle)-1
-  field.style.height=Math.max(100,room)+'px'
+  const target=Math.max(100,room)+'px'
+  if(field.style.height!==target)field.style.height=target
  })
 }
 function setPromptButtonsCollapsed(collapsed,save=true){
@@ -3590,10 +3715,6 @@ function createCheckpoint(){
 function updateDockControls(){
  updateNewCheckpoint()
  $('#galleryContext3').disabled=!nextPromptPosition()
-}
-function newBlankTab(){if(!leaveEditor())return;branchID=uid();branchName=nextTabName('New');
- importMeta(blankMetadata);
- repaint();syncActiveTab();persistSaves();renderWorkspaceTabs();renderSaves();
 }
 function closeDockMenu(restoreFocus=false){
  let menu=$('#dockMenu'),anchor=dockMenuAnchor,wasFocused=menu.contains(document.activeElement);menu.hidden=true;
@@ -3799,17 +3920,17 @@ async function restoreGalleryImage(id,{keepViewer=false,transient=null}={}){
   return true
  }catch(e){failLive(e);return false}
 }
-async function reconcileGalleryRetention(){
+async function reconcileGalleryRetention(protect,sequence){
  if(many||manyCatchingUp||liveLock||running||decodingNow)return
  try{
   const state=await apiLive()
-  if(state.retention&&!many&&!manyCatchingUp&&!liveLock&&!running&&!decodingNow&&!backgroundRuns.size)await apiLive({action:'retain',workspace:workspaceKey,ids:protectedRecords()})
+  if(sequence===saveSequence&&state.retention&&!many&&!manyCatchingUp&&!liveLock&&!running&&!decodingNow&&!backgroundRuns.size)await apiLive({action:'retain',workspace:workspaceKey,ids:protect})
  }catch{} // A concurrent run will reconcile references at its start.
 }
 function removeGalleryImage(id){
  if(liveLock||running||decodingNow)return
  gallery=gallery.filter(g=>g.id!==id);if(gallerySelected===id)gallerySelected=null
- storeGallery();renderGallery();browserCloseDetail();reconcileGalleryRetention()
+ retentionDue=true;storeGallery();renderGallery();browserCloseDetail()
 }
 // The displayed image can belong to the previous seed until New produces pixels.
 // Keep it separate from the workflow snapshot and never restore it into the new run.
@@ -4393,12 +4514,13 @@ async function refreshMemory(){
  if(!running&&!liveLock&&!backgroundRuns.size&&revision===galleryRevision)reconcileImages(records,images)
  $('#memoryCount').textContent='Forge memory · '+records.length+'/96'
  list.replaceChildren()
+ const protectedIds=new Set(protectedRecords())
  for(const r of records.slice().reverse()){
   const row=document.createElement('div'),link=document.createElement('a'),del=document.createElement('button')
   link.href=imagePath(r.id,false,r.format,true);link.download=r.id+'.'+imageFormat(r.format)
   link.textContent='Step '+r.step+' · σ '+r.sigma.toFixed(3)+' · '+r.id.slice(0,6)
   del.textContent='Delete'
-  del.disabled=running||backgroundRuns.size>0||protectedRecords().includes(r.id)
+  del.disabled=running||backgroundRuns.size>0||protectedIds.has(r.id)
   del.onclick=async()=>{
    if(!confirm('Remove this state from Forge memory? Any checkpoints or tabs using it will expire.'))return
    try{
@@ -4427,6 +4549,7 @@ function reconcileImages(records,images=[]){
  const ids=new Set([...latents,...images.filter(r=>r.decoded===undefined).map(r=>r.id)])
  const saved=new Set(images.map(r=>r.id+':'+!!r.decoded))
  const exists=(id,decoded)=>ids.has(id)||saved.has(id+':'+!!decoded)
+ const previousSize=viewerSamples.length
  for(let i=viewerSamples.length-1;i>=0;i--){
   const id=viewerSamples[i].file
   if(id.length===32&&!exists(id,viewerSamples[i].decoded))viewerSamples.splice(i,1)
@@ -4443,7 +4566,7 @@ function reconcileImages(records,images=[]){
  if(!gallery.some(g=>g.id===gallerySelected))gallerySelected=null
  storeGallery()
  renderGallery()
- try{localStorage.setItem('timeline-browser-v2',JSON.stringify(viewerSamples.filter(x=>x.file.length===32)))}catch{}
+ if(viewerSamples.length!==previousSize)saveBrowserIndex()
 }
 $('#parsePrompt').onclick=()=>$('#importBtn').click()
 async function startTimeline(){

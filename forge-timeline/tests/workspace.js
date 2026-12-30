@@ -101,6 +101,15 @@ async function run(){
  await assert.rejects(offline.save(edit(9)),/offline/)
  assert.equal((await f.open().load()).n,9)
  assert.equal(f.journal().pending.length,0)
+ // Reject an unsendable write before changing either end of the journal.
+ const revision=f.pc.revision
+ const recovered=f.open()
+ await recovered.load()
+ await assert.rejects(recovered.save('x'.repeat(128*1024*1024)),e=>e.tooLarge)
+ assert.equal(f.journal().pending.length,0)
+ assert.equal(f.pc.revision,revision)
+ await recovered.save(edit(10))
+ assert.equal(f.pc.text,edit(10))
  console.log('Verified migration, active-page rescue, queue recovery, coalescing, conflicts, failed reads and interrupted writes')
 }
 run().catch(e=>{console.error(e);process.exitCode=1})

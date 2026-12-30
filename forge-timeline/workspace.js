@@ -1,6 +1,22 @@
 // IndexedDB holds a random workspace key and only unacknowledged writes.
 // Queues are bounded to the in-flight snapshot and the newest replacement.
 ;(()=>{
+ // Match the companion's decompressed request limit. An unsendable entry
+ // at the head of the journal would block every later save and reload.
+ const maxRequestBytes=128*1024*1024
+ function fitsRequest(text){
+  const budget=maxRequestBytes-256 // fixed envelope, including 3 x 32-character IDs
+  if(text.length*6<=budget)return true
+  if(text.length>budget)return false
+  // Count the escaped UTF-8 bytes without allocating a second full snapshot.
+  let bytes=0
+  for(let i=0;i<text.length;i+=65536){
+   const chunk=text.slice(i,i+65536)
+   bytes+=new Blob([JSON.stringify(chunk)]).size-2
+   if(bytes>budget)return false
+  }
+  return true
+ }
  const token=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')
  const legacyGallery='timeline-gallery-v1',legacySaves='forge-timeline-checkpoints-v1'
  const conflict=()=>Object.assign(Error('Workspace changed in another page. Reload before editing.'),{conflict:true})
@@ -49,7 +65,7 @@
   const state=JSON.parse(text)
   if(state?.schema!==1||!Array.isArray(state.gallery)||!state.saves||typeof state.saves!=='object'||Array.isArray(state.saves))
    throw Error('Invalid workspace. Original data retained.')
-  for(const name of ['tabs','checkpoints','archive','branches','seedOrder','pinnedSeeds']){
+  for(const name of ['tabs','checkpoints','archive','branches','seedOrder','pinnedSeeds','pendingAcks']){
    if(name in state.saves&&!Array.isArray(state.saves[name]))throw Error('Invalid saved collection. Original data retained.')
   }
   return state
@@ -98,6 +114,9 @@
   finishMigration(state){cleanup(state)}
   save(text,migration=false){
    if(text===this.last)return this.lastSave||this.flush()
+   if(!fitsRequest(text))return Promise.reject(Object.assign(
+    Error('Workspace exceeds the 128 MiB PC request limit. Keep this page open and reduce the workspace before retrying.'),
+    {tooLarge:true}))
    this.last=text
    const revision=token()
    // Chain journal transactions, not network requests. A slow or offline PC

@@ -11,7 +11,7 @@ Copy this folder into the Forge Neo `extensions` directory. The resulting path
 should be `extensions/forge-multi-hiresfix/scripts/multi_hiresfix.py`. Restart
 Forge completely. No separate Python packages are required.
 
-Use a standard SDXL model, txt2img or img2img, batch size/count 1, Euler or Euler a, and the
+Use a standard SDXL model, txt2img or img2img, batch size/count 1, Euler, Euler a or DPM++ 2M, and the
 same model, additional modules, RNG source and global settings as Timeline.
 Paste the normal Forge generation metadata (or prompt and base parameters).
 The extension intercepts tagged calls to Forge's processing entry point. If a
@@ -92,6 +92,10 @@ img2img with the original input and base denoising strength; the selectable
 script preserves the older latent-resize path. A cached portable source takes
 precedence over an unrelated image passed into img2img. Inpainting is rejected.
 
+## DPM++ 2M
+
+Numbered passes inherit the base sampler by default. For example, `<hr1fix:1.5:0.4:8:5:sampler=DPM%2B%2B%202M>` selects DPM++ 2M for the first Hiresfix pass only. The preceding prediction is retained across segments within each pass and cleared at sigma rewinds. DPM++ 2M was added after the earlier live GPU matrix.
+
 ## Verification and limitations
 
 Run `python -m unittest discover -s tests` from this folder. Timeline's
@@ -102,7 +106,7 @@ the native browser PNG Info import were verified in Neo 2.33 on one SDXL/CUDA
 configuration. See [Timeline portability regression](../../forge-timeline/README.md#live-portability-regression)
 for the runnable harness, evidence, and constraints.
 
-Currently supports SDXL txt2img and img2img, single image, Euler/Euler a,
+Currently supports SDXL txt2img and img2img, single image, Euler, Euler a or DPM++ 2M,
 dimensions 64–2048, up to 32 hires passes. Arbitrary interactive prompt changes
 or CFG nodes, custom plugins, inpainting, event reordering beyond the standard
 tag order, and partial/branched latent restoration are not fully replayable

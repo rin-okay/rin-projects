@@ -68,10 +68,10 @@ each completed hires image includes the passes through itself. The alternate
 consumes the same tags without Timeline or its companion. Install the current
 Multi-Hiresfix and sister extensions (Sigma Reset, Lum Experiment and CFG
 Scheduler) in Forge Neo. Replay supports one SDXL txt2img or img2img image at
-a time, Euler/Euler a. Model, additional modules, RNG source, sampler and
+a time with Euler, Euler a or DPM++ 2M. Model, additional modules, RNG source, sampler and
 global Forge settings must match. Mid-pass seed changes affect ancestral
-noise in Euler a; Euler has no per-step random noise, so a mid-pass seed
-change alone does not change its image.
+noise in Euler a. Euler and DPM++ 2M use the new seed only when another
+operation draws noise, such as a sigma reset.
 
 New img2img exports include a `tlimg2img` source tag containing the original
 input's file and decoded-pixel hashes, base denoising strength, resize mode
@@ -252,12 +252,20 @@ Keep Forge idle with at least four free record slots. Run `python verify.py` fro
 
 Each test spends 75 sampling steps across four jobs. It compares the SHA-256 digest of the final latent from 30 uninterrupted steps with 15 followed by 15 resumed steps, then checks that a second continuation with changed conditioning differs. The test returns a nonzero status on mismatch. A match is specific to that model, environment and configuration. GPU kernels, global callbacks and Forge settings can affect reproducibility. The UI comparison panel also shows the hashes of final results.
 
+## DPM++ 2M
+
+Choose **DPM++ 2M** in Params for the base pass or override the sampler in a Hiresfix node or the Next Hiresfix panel. Leaving the Hiresfix sampler blank inherits the base selection. With this sampler, Automatic uses Karras in Neo. A pass can also use an explicit scheduler.
+
+Timeline preserves the preceding denoiser prediction and its sigma for multistep updates. A paused 2M pass therefore keeps one extra latent-sized prediction in CPU memory. Pausing, adding checkpoints and splitting a pass for CFG edits retain that history. Sigma rewinds and new Hiresfix passes start fresh. The predicted image stays separate from the multistep estimate.
+
+For a live check, use `python verify.py --sampler "DPM++ 2M"` and repeat with `--grouped`. The portability harness accepts the case prefix `dpmpp2m`. These cases are additions to the earlier GPU test results.
+
 ## Implementation and scope
 
 - Target source is [Forge Neo](https://github.com/Haoming02/sd-webui-forge-classic/tree/neo). The bridge registers /rin-timeline/v1 on Forge and uses its normal queue lock. A generated key lives in the user's home directory as .rin-forge-timeline-key. To rotate the bridge key, stop both processes, delete that key file and restart both.
-- One standard SDXL image at a time, Euler or Euler a. Neo processes base prompt schedules and extra networks, including zero-weight LoRAs. Hypernet tags require a registered Forge provider. Timeline resolves manual prompt overrides, hires schedules, CFG and reset tags. Base exports use the master prompts, base CFG and reset information with Forge’s actual model and network hashes. Unsupported extension tags must be removed. Use installed model resources. Select the checkpoint in Forge.
+- One standard SDXL image at a time with Euler, Euler a or DPM++ 2M. Neo processes base prompt schedules and extra networks, including zero-weight LoRAs. Hypernet tags require a registered Forge provider. Timeline resolves manual prompt overrides, hires schedules, CFG and reset tags. Base exports use the master prompts, base CFG and reset information with Forge’s actual model and network hashes. Unsupported extension tags must be removed. Use installed model resources. Select the checkpoint in Forge.
 - Img2img encodes the source with the VAE. Latent hires interpolates the completed base tensor. Named upscalers process the decoded image. Both passes use a strength-adjusted sigma path on the selected schedule and can differ from stock Forge. The graph estimates sigma until the first segment reports the Forge grid. Each processing request incurs conditioning and decoding overhead.
-- Each request builds fresh conditioning. The sampler instance runs Neo's Euler function on successive pairs of sigmas with the absolute step index. The noisy latent after the update is retained separately from the denoiser prediction used for the preview. The prediction is from the last evaluation, so it is only an estimate of the finished image. On resume Forge prepares a normal initial tensor, which is replaced with a copy of the saved latent before the first resumed evaluation. Resume uses the saved tensor.
+- Each request builds fresh conditioning. The sampler instance runs Neo's selected sampling function on successive pairs of sigmas with the absolute step index. The noisy latent after the update is retained separately from the denoiser prediction used for the preview. The prediction is from the last evaluation, so it is only an estimate of the finished image. On resume Forge prepares a normal initial tensor, which is replaced with a copy of the saved latent before the first resumed evaluation. Resume uses the saved tensor.
 - Euler uses zero churn. Euler a uses Neo’s eta, noise multiplier and image RNG after the initial latent draw. Automatic resets share this stream and skip zero-amplitude reset draws. Checkpoints restore the generator state. Match the original Forge RNG source, model, networks and global settings before comparing results.
 - The bridge checks model identity, additional modules, shape and sigma schedule before continuing. A mismatch requires restoring the original setup. Other global settings are not frozen. The companion allows only one active segment. Up to 96 shared records (managed in Panels → Forge memory) are held in RAM. Restarting Forge clears them. Images can preserve settings when Forge metadata is enabled, but cannot restore latent checkpoints.
 - Stop the companion with Ctrl+C. Disable the extension and restart Forge to remove its routes.
@@ -280,7 +288,7 @@ Stopping/restarting Forge clears those checkpoints.
 
 Use `<seed:12345:0.5>` in the positive prompt to reseed future noise at the halfway position of the original base schedule. Use `<hrseed:4321:8>` in the positive or hires positive prompt for position 8 of hires fix. Integers represent positions, decimals from 0.0 to 1.0 represent fractions rounded to the nearest position. Each node fires once per pass. Use + Node → Change seed to insert a tag or tap its button to edit it.
 
-Seeds range from 0 through 4294967295. The initial image seed stays unchanged. Euler a draws from the new stream beginning with the next stochastic step. Euler only shows a difference on a later noise injection. Automatic independent reset seeds derive from the active seed and event position. Shared mode consumes the current stream. An explicit injection seed overrides either for that reset. Use the ordering arrows when two events share a position. Hires starts a separate stream. Checkpoints preserve the stream and any pending changes.
+Seeds range from 0 through 4294967295. The initial image seed stays unchanged. Euler a draws from the new stream beginning with the next stochastic step. Euler and DPM++ 2M only show a difference on a later noise injection. Automatic independent reset seeds derive from the active seed and event position. Shared mode consumes the current stream. An explicit injection seed overrides either for that reset. Use the ordering arrows when two events share a position. Hires starts a separate stream. Checkpoints preserve the stream and any pending changes.
 
 ## Custom nodes
 

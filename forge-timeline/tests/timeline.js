@@ -685,13 +685,29 @@ function testWorkflow(text=testSample){
  inputFields.forEach(el=>el.onchange())
  if($('#hiresFields').innerHTML!==formMarkup||draft.steps!==7||draft.cfg!==4||draft.strength!==.2||draft.scale!==1.2||draft.upscaler!=='Latent (nearest-exact)')throw Error('Next hires edits lost or form rebuilt')
  $('#hiresFields').querySelectorAll=oldFields
+ assert(formMarkup.includes('nextHSampler')&&formMarkup.includes('nextHScheduler')&&formMarkup.includes('rollNextHiresSeed'))
+ assert.equal(draft.sampler,undefined)
+ assert.equal(draft.scheduler,undefined)
+ $('#nextHSeed').disabled=false
+ $('#rollNextHiresSeed').onclick()
+ assert.equal(draft.seed,-1)
+ for(const [label,value] of [['Sampler','Euler'],['Scheduler','Karras'],['Seed','0']]){
+  const input=$('#nextH'+label);input.value=value;input.onchange()
+ }
  const previousJobs=jobs.length,previousGallery=gallery.length,seedBefore=config.seed,checkpointBefore=tabCheckpoints().length
  await hiresNow()
  if(stages.length!==3||activeStage!==2||activeStep!==firstHiresStep+7||jobs.length!==previousJobs+1)throw Error('Repeated hires pass')
  if(jobs.at(-1).route.sourceId!==firstHires||jobs.at(-1).parent!==null||jobs.at(-1).config.cfg_scale!==4||jobs.at(-1).route.strength!==.2||jobs.at(-1).route.upscaler!=='Latent (nearest-exact)'||jobs.at(-1).config.width!==Math.round(records.find(r=>r.id===firstHires).width*draft.scale/8)*8)throw Error('Repeated hires source/settings')
  if(JSON.stringify(stages[1])!==firstHiresSettings||config.seed!==seedBefore||tabCheckpoints().length!==checkpointBefore)throw Error('Repeated hires modified history')
  if(gallery.length!==previousGallery+1||gallery[0].spec.record!==config._live.id||gallery[1].spec.record!==firstHires||$('#hiresNow').disabled)throw Error('Repeated hires gallery')
+ assert.equal(jobs.at(-1).config.sampler_name,'Euler')
+ assert.equal(jobs.at(-1).config.scheduler,'Karras')
+ assert.equal(jobs.at(-1).config.seed,0)
+ assert(masterText('positive').includes(':sampler=Euler:scheduler=Karras:seed=0>'))
  const secondHires=config._live.id,limit=nextHiresScaleLimit(),thirdDraft=hiresDraft()
+ assert.equal(thirdDraft.seed,undefined)
+ assert.equal(thirdDraft.sampler,undefined)
+ assert.equal(thirdDraft.scheduler,undefined)
  if(thirdDraft.scale>limit||thirdDraft.steps!==7)throw Error('Safe next hires settings')
  await hiresNow()
  if(activeStage!==3||jobs.at(-1).route.sourceId!==secondHires||jobs.at(-1).config.width>2048||jobs.at(-1).config.height>2048||gallery[1].spec.record!==secondHires)throw Error('Third hires pass')

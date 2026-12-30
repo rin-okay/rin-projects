@@ -49,7 +49,7 @@ def hires_passes(prompt, first=None):
         for option in fields[4:]:
             key,sep,value=option.partition('=')
             if key=='upscaler' and sep and value:st[key]=unquote(value)
-            elif key=='sampler' and unquote(value) in ('Euler','Euler a'):st[key]=unquote(value)
+            elif key=='sampler' and unquote(value) in ('Euler','Euler a','DPM++ 2M'):st[key]=unquote(value)
             elif key=='scheduler' and unquote(value) in ('Automatic','Karras','Exponential','Normal','Simple','SGM Uniform'):st[key]=unquote(value)
             elif key=='seed' and sep and value.isdigit() and 0<=int(value)<=4294967295:st[key]=int(value)
             else:raise ValueError('Invalid Hiresfix option '+option)
@@ -153,29 +153,35 @@ def cfg_events(payload,n):
 
 def steps_and_events(st,nodes):
     p=0;seen=set();out=[]
+    count_steps=0
+    def step(a,b):
+        nonlocal count_steps
+        count_steps+=1
+        if count_steps>2500:
+            raise ValueError('Pass exceeds 2500 sampling steps')
+        out.append(dict(kind='step',a=a,b=b))
+    by_position={}
+    for i,node in sorted(enumerate(nodes),key=lambda pair:pair[1]['kind']=='reset'):
+        by_position.setdefault(node['at'],[]).append((i,node))
     while p<=st['steps']:
         rewind=False
         # Seed and other state changes precede reset, as in Timeline.
-        for i,node in sorted(enumerate(nodes),key=lambda pair:pair[1]['kind']=='reset'):
-            if i in seen or node['at']!=p:continue
+        for i,node in by_position.get(p,()):
+            if i in seen:continue
             seen.add(i);out.append(node)
             if node['kind']=='reset' and node['target']!=p:
                 to=node['target']
                 if to<p and 'added' in node:
                     count=node['added']
                     for k in range(count):
-                        out.append(dict(kind='step',a=to+(p-to)*k/count,b=to+(p-to)*(k+1)/count))
+                        step(to+(p-to)*k/count,to+(p-to)*(k+1)/count)
                     continue
-                if to>p:out.append(dict(kind='step',a=p,b=to))
+                if to>p:step(p,to)
                 p=to;rewind=True;break
-        if rewind:
-            if p<0:
-                # Timeline permits full-grid negative positions for absolute resets.
-                pass
-            continue
+        if rewind:continue
         if p>=st['steps']:break
-        out.append(dict(kind='step',a=p,b=p+1));p+=1
-        if len(out)>2500:raise ValueError('Pass exceeds 2500 operations')
+        step(p,p+1)
+        p+=1
     return out
 
 def split_top(text,sep):
@@ -238,7 +244,9 @@ def resolve_hires(text,local,n,base_n):
 
 def compile_pass(base,st,si,prompt,negative,hrprompt,hrnegative,base_img=False):
     scheduler=st.get('scheduler',base['scheduler'])
-    nodes,cfg=pass_events(prompt,hrprompt,si,st,scheduler)
+    sampler=st.get('sampler',base['sampler_name'])
+    estimate='Karras' if scheduler=='Automatic' and sampler=='DPM++ 2M' else scheduler
+    nodes,cfg=pass_events(prompt,hrprompt,si,st,estimate)
     events=steps_and_events(st,nodes)
     total=sum(e['kind']=='step' for e in events)
     ranges=[raw for index,kind,_,raw in tags(prompt) if index==si and kind=='lumrange']
@@ -269,7 +277,7 @@ def compile_pass(base,st,si,prompt,negative,hrprompt,hrnegative,base_img=False):
         if local in changes:finish();current=changes[local]
         pos=resolve_hires(hrprompt or prompt,local,st['steps'],base['steps']) if si else clean(prompt)
         neg=resolve_hires(hrnegative or negative,local,st['steps'],base['steps']) if si else clean(negative)
-        c=dict(base,sampler_name=st.get('sampler',base['sampler_name']),scheduler=scheduler,prompt=pos or ' ',negative_prompt=neg,steps=st['steps'],width=st['width'],height=st['height'],cfg_scale=current,seed=st.get('seed',base['seed']))
+        c=dict(base,sampler_name=sampler,scheduler=scheduler,prompt=pos or ' ',negative_prompt=neg,steps=st['steps'],width=st['width'],height=st['height'],cfg_scale=current,seed=st.get('seed',base['seed']))
         if pending is not None and pending['config']==c and not reset and reseed is None and len(pending['route']['points'])<301:
             pending['route']['points'].append(e['b'])
         else:

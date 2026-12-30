@@ -247,6 +247,11 @@ class Workflow:
                     del self.many[workspace]
                     self.command(dict(action='pause',id=batch['current']))
                 return self.many_state(workspace)
+            if action == 'sync' and run and (not key or 'workspace' in data):
+                # A new or reconnected browser may have no remembered run ID.
+                # Never attach an unrelated workspace's current editor state.
+                if run['base'].get('workspace') != data.get('workspace'):
+                    return dict(status='missing')
             if action == 'start':
                 if not isinstance(key, str) or not re.fullmatch('[a-zA-Z0-9_-]{12,80}',key):
                     raise ValueError('Invalid run ID')
@@ -307,6 +312,8 @@ class Workflow:
                     for r in self.runs.values() if r['base'].get('workspace')==workspace and not r.get('acknowledged')])
             if action == 'ack':
                 if not run or run['status'] in ('queued','running'):
+                    return {}
+                if not key or ('workspace' in data and run['base'].get('workspace')!=data['workspace']):
                     return {}
                 refs=data.get('protect',[])
                 if not isinstance(refs,list) or not all(isinstance(x,str) for x in refs):
@@ -371,6 +378,8 @@ class Workflow:
                     self.bridge(dict(action='delete',id=uid))
                 except (ValueError,OSError):
                     pass
+            # Older bridges only support the full state response.
+            compact_progress = state.get('progress_record', False)
             grouped = state.get('grouped') and not run['base'].get('segmented')
             for group in batches(ops, grouped):
                 op = group[0]
@@ -393,7 +402,8 @@ class Workflow:
                         job=self.bridge(dict(action='decode',id=parent))
                         while job['state']=='running':
                             time.sleep(.2)
-                            job=self.bridge()['decode_job']
+                            status=self.bridge(dict(action='progress')) if compact_progress else self.bridge()
+                            job=status['decode_job']
                             if job.get('id')!=parent:
                                 raise ValueError('Decode job replaced')
                         if job['state']!='complete':
@@ -427,11 +437,15 @@ class Workflow:
                             if 'ended' not in str(exc):
                                 raise
                         sent=True
-                    state=self.bridge()
-                    rec=next((r for r in state['records'] if r['id']==job['id']),None)
+                    if compact_progress:
+                        status=self.bridge(dict(action='progress',id=job['id']))
+                        rec=status['record']
+                    else:
+                        status=self.bridge()
+                        rec=next((r for r in status['records'] if r['id']==job['id']),None)
                     if rec:
                         break
-                    progress=state['job']
+                    progress=status['job']
                     if progress.get('id')!=job['id'] or progress['state']=='error':
                         raise ValueError(progress.get('error','Forge job disappeared'))
                     with self.lock:

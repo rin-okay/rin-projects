@@ -22,6 +22,16 @@ class Portable(unittest.TestCase):
         self.assertTrue(all('<hr' not in p['config']['prompt'] for _,segments in passes for p in segments))
         self.assertTrue(all('<lora:test:0>' in p['config']['prompt'] for _,segments in passes for p in segments))
 
+    def test_dpmpp_sampler_round_trip(self):
+        encoded='DPM%2B%2B%202M'
+        prompt='trees <hr1fix:1.5:0.4:8:5> <hr2fix:1:0.25:8:4:sampler='+encoded+':scheduler=Normal>'
+        for base in ('Euler','DPM++ 2M'):
+            compiled=core.compile_recipe(dict(BASE,sampler_name=base),prompt,'')
+            settings=[sampler.config(parts[0]['config']) for _,parts in compiled]
+            self.assertEqual([c['sampler_name'] for c in settings],[base,base,'DPM++ 2M'])
+            self.assertEqual([c['scheduler'] for c in settings],['Automatic','Automatic','Normal'])
+            self.assertIn(':sampler='+encoded,core.portable_prompt(prompt,core.hires_passes(prompt),2))
+
     def test_tags(self):
         passes=core.hires_passes(PROMPT)
         self.assertEqual(core.hires_passes(core.portable_prompt(PROMPT,passes,2)),passes)

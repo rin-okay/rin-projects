@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--forge',default='http://127.0.0.1:7860')
-    parser.add_argument('--sampler',choices=['Euler','Euler a'],default='Euler a')
+    parser.add_argument('--sampler',choices=['Euler','Euler a','DPM++ 2M'],default='Euler a')
     parser.add_argument('--grouped',action='store_true',help='Compare eight Neo jobs with one grouped 25-step pass')
     args=parser.parse_args()
     if urlsplit(args.forge).hostname not in ('localhost','127.0.0.1','::1'):

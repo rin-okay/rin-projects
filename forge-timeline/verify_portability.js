@@ -53,6 +53,11 @@ global.refs=vm.runInThisContext('importReferences')
 const base='watercolor painting of a blue vase and sunflowers'
 const common='\nNegative prompt: blurry\nSteps: 8, Sampler: Euler a, Schedule type: Automatic, CFG scale: 5, Seed: 123456, Size: 384x256'
 const cases=[
+ ['dpmpp2m','',{sampler:'DPM++ 2M'}],
+ ['dpmpp2m-seed','<seed:123:3>',{sampler:'DPM++ 2M'}],
+ ['dpmpp2m-reset','<reset:5:2:exact:seed=77>',{sampler:'DPM++ 2M'}],
+ ['dpmpp2m-hires','<hr1fix:1.5:0.4:6:5:sampler=DPM%2B%2B%202M>',{hires:true}],
+ ['dpmpp2m-inherit','<hr1fix:1.5:0.4:6:5>',{sampler:'DPM++ 2M',hires:true}],
  ['aspect-crop','<hr1fix:1.5:0.4:6:5:upscaler=Latent>',{img:true,hires:true,resize:'crop'}],
  ['aspect-fit','<hr1fix:1.5:0.4:6:5:upscaler=Latent>',{img:true,hires:true,resize:'fit'}],
  ['aspect-stretch','<hr1fix:1.5:0.4:6:5:upscaler=Latent>',{img:true,hires:true,resize:'stretch'}],
@@ -131,7 +136,7 @@ async function runNative(label,source,orig,useCachedSource){
  }
  // A deterministic sampler without per-step noise (Euler) does not use
  // a mid-pass RNG change; Euler a does. Zero luminance gain is a no-op.
- for(const [a,b,same] of [['seed-euler','seed-euler-baseline',true],['seed-0','baseline',false],['seed-0','seed-max',false],['reset-seed-0','reset-seed-123',false],['lum-zero','baseline',true],['range-zero','baseline',true],['aspect-crop','aspect-fit',false],['aspect-crop','aspect-stretch',false],['aspect-fit','aspect-stretch',false]]){
+ for(const [a,b,same] of [['dpmpp2m','dpmpp2m-seed',true],['seed-euler','seed-euler-baseline',true],['seed-0','baseline',false],['seed-0','seed-max',false],['reset-seed-0','reset-seed-123',false],['lum-zero','baseline',true],['range-zero','baseline',true],['aspect-crop','aspect-fit',false],['aspect-crop','aspect-stretch',false],['aspect-fit','aspect-stretch',false]]){
   if(!results[a]?.original||!results[b]?.original)continue
   if((results[a].original===results[b].original)!==same){failures++;console.error('Unexpected effect/no-op:',a,b)}
  }

@@ -132,7 +132,7 @@ def config(data):
         if type(v) != int or not low <= v <= high:
             raise ValueError(f'Invalid {name} ({low}–{high})')
         c[name] = v
-    for k, values in [('sampler_name', ['Euler','Euler a']), ('scheduler',['Automatic','Karras','Exponential','Normal','Simple','SGM Uniform'])]:
+    for k, values in [('sampler_name', ['Euler','Euler a','DPM++ 2M']), ('scheduler',['Automatic','Karras','Exponential','Normal','Simple','SGM Uniform'])]:
         if data.get(k) not in values:
             raise ValueError('Unsupported '+k)
         c[k] = data[k]
@@ -150,8 +150,53 @@ def config(data):
     return c
 
 
+class Dpmpp2M:
+    """Carry the previous clean prediction across Neo's single-step calls."""
+
+    def __init__(self, native, parent, device):
+        self.native = native
+        self.previous = None
+        if parent:
+            saved = parent.get('dpmpp_history')
+            if saved is None:
+                raise ValueError('DPM++ 2M history is missing. Restart this pass.')
+            self.previous = tuple(t.to(device=device) for t in saved)
+
+    def snapshot(self):
+        # Independent CPU storage lets several branches reuse the same checkpoint.
+        return tuple(t.detach().cpu().contiguous().clone() for t in self.previous)
+
+    def __call__(self, model, x, sigmas, *, extra_args, callback, disable):
+        # Neo's first-order update on a pair is also the 2M update when fed
+        # the two-step prediction. Keep the raw prediction for previews and
+        # the next step. Never evaluate the denoiser twice.
+        current, target = sigmas
+        previous = self.previous
+
+        def predict(latent, sigma, **kwargs):
+            clean = model(latent, sigma, **kwargs)
+            self.previous = (current, clean)
+            if previous is None:
+                return clean
+            prior, old_clean = previous
+            # Finish at sigma zero with the unmodified prediction. Avoid a
+            # singular ratio on repeated sigma values in a discrete schedule.
+            if not bool((target > 0) & (target < current) & (current < prior)):
+                return clean
+            log_current = current.log()
+            ratio = (prior.log() - log_current) / (log_current - target.log())
+            weight = 1 / (2 * ratio)
+            return (1 + weight) * clean - weight * old_clean
+
+        def report(data):
+            callback(dict(data, denoised=self.previous[1]))
+
+        return self.native(predict, x, sigmas, extra_args=extra_args,
+                           callback=report, disable=disable)
+
+
 def walk(native, model, x, sigmas, start, stop, extra_args, callback, noise, pause, progress, eta=1., s_noise=1.):
-    # Neo's callback precedes both the Euler update and the ancestral noise draw.
+    # Neo reports the prediction before updating the latent and drawing any noise.
     model.step = start
     last = None
     for i in range(start, stop):
@@ -1239,6 +1284,9 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
                     if not torch.equal(schedule, parent['schedule']) or x.shape != parent['x'].shape:
                         raise ValueError('Forge schedule or latent shape changed. Restore the original settings.')
                     x = parent['x'].to(device=x.device, copy=True)
+                solver = native
+                if c['sampler_name'] == 'DPM++ 2M':
+                    solver = Dpmpp2M(native, None if route and route['reset'] else parent, x.device)
                 previous=parent
                 offset=start
                 for index,(part,cfg) in enumerate(parts):
@@ -1271,6 +1319,9 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
                     if upcoming:
                         cap,_=reset_budget(upcoming.get('mode','matched'),path[-1],upcoming['target'],amount(path[-2],path[-1]))
                     if previous and part and part['reset']:
+                        # An injected or rewound latent starts a new solver trajectory.
+                        if isinstance(solver, Dpmpp2M):
+                            solver.previous = None
                         _,extra=reset_budget(part['mode'],previous['sigma'],points[0],previous.get('fresh',0.))
                         if extra:
                             if part['autoSeed'] or part['mode']=='shared':
@@ -1292,7 +1343,7 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
                         executed[0]=offset+step_count
                         m.step=offset+step_count
                         step_count+=1
-                        updated=native(m,*args,**kwargs)
+                        updated=solver(m,*args,**kwargs)
                         if residency and last_use==(index,step_count-1):
                             residency.release()
                         return updated
@@ -1306,6 +1357,8 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
                         break
                     previous=dict(sigma=b,fresh=result['fresh'],noise_seed=active_seed)
                     x,offset=latent,end
+                if isinstance(solver, Dpmpp2M) and b > 0:
+                    result['dpmpp_history'] = solver.snapshot()
                 saved = latent.detach().cpu().contiguous().clone()
                 result.update(step=end, grid=schedule.tolist(), x=saved, schedule=schedule, rng=rng.get_state(),
                               identity=identity, model=str(self.sd_model_name), sigma=b,
@@ -1530,11 +1583,17 @@ class Sessions:
                 self.output_error = 'Timeline could not save an image to disk: '+str(exc)
                 print('[Timeline]', self.output_error, flush=True)
 
+    @staticmethod
+    def public_record(r):
+        return {k:v for k,v in r.items() if k not in ('png','decoded_png','image','decoded_image','source_png','display_png','decoded_display_png','infotext','x','schedule','rng','identity','history','dpmpp_history')}
+
     def status(self):
         with self.lock:
-            return dict(protocol=2,output_error=self.output_error,grouped=True,retention=True,disk_outputs=self.outputs is not None,upscalers=available_upscalers(),images=[dict(id=k) for k in self.images],seed_nodes=True,latent_decode=True,decode_job=self.decode_job.copy(),job=self.job.copy(), records=[
-                {k:v for k,v in r.items() if k not in ('png','decoded_png','image','decoded_image','source_png','display_png','decoded_display_png','infotext','x','schedule','rng','identity','history')}
-                for r in self.records.values()])
+            return dict(protocol=2,output_error=self.output_error,grouped=True,retention=True,
+                        progress_record=True,disk_outputs=self.outputs is not None,
+                        upscalers=available_upscalers(),images=[dict(id=k) for k in self.images],
+                        seed_nodes=True,latent_decode=True,decode_job=self.decode_job.copy(),
+                        job=self.job.copy(),records=[self.public_record(r) for r in self.records.values()])
 
     def save_favorite(self, d):
         uid, decoded = d.get('id'), d.get('decoded', False)
@@ -1555,6 +1614,15 @@ class Sessions:
             return self.save_favorite(d)
         with self.lock:
             action = d.get('action')
+            if action == 'progress':
+                # A progress poll needs neither the image inventory nor unrelated grids.
+                uid = d.get('id')
+                if uid is not None and not isinstance(uid, str):
+                    raise ValueError('Invalid progress record')
+                record = self.records.get(uid)
+                job = {k:self.job[k] for k in ('id','state','step','error') if k in self.job}
+                return dict(job=job,decode_job=self.decode_job.copy(),
+                            record=self.public_record(record) if record is not None else None)
             if action == 'savedImages' and self.outputs:
                 ids = d.get('ids')
                 if not isinstance(ids, list) or not all(isinstance(k, str) for k in ids):

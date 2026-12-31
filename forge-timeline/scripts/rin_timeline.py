@@ -13,7 +13,7 @@ import threading
 import tempfile
 import time
 import traceback
-from contextlib import closing, nullcontext
+from contextlib import closing, nullcontext, contextmanager
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -761,6 +761,39 @@ def last_control_use(parts,window):
     return None
 
 
+def reserve_sampling_memory(unet,x,batch_cond_uncond,mm):
+    # Neo's minimum placement budget includes half the estimated activation
+    # memory. Count both existing reserves before requesting any more.
+    shape=list(x.shape)
+    if batch_cond_uncond:shape[0]*=2
+    minimum=(unet.extra_preserved_memory_during_sampling+
+             mm.extra_reserved_memory()+unet.memory_required(shape)//2)
+    extra=max(0,2048*1024*1024-minimum)
+    if extra:
+        unet.add_extra_preserved_memory_during_sampling(extra)
+        print('[Timeline] additional sampling reserve',extra//1048576,'MiB',flush=True)
+
+
+@contextmanager
+def sampling_headroom(unet,x,batch_cond_uncond):
+    # The shared patcher may be reused across queued jobs. Restore its
+    # original value even if preparation, sampling or cleanup raises.
+    if (getattr(getattr(unet,'load_device',None),'type',None)!='cuda'
+            or unet.load_device==getattr(unet,'offload_device',None)
+            or not all(hasattr(unet,k) for k in ('extra_preserved_memory_during_sampling',
+                        'add_extra_preserved_memory_during_sampling','memory_required'))):
+        yield
+        return
+    from backend import memory_management as mm
+    original=unet.extra_preserved_memory_during_sampling
+    try:
+        if hasattr(mm,'extra_reserved_memory'):
+            reserve_sampling_memory(unet,x,batch_cond_uncond,mm)
+        yield
+    finally:
+        unet.extra_preserved_memory_during_sampling=original
+
+
 class ControlResidency:
     """Manage only a standard, unchained Neo ControlNet on a request-local clone."""
     def __init__(self,unet,control,mm):
@@ -775,16 +808,7 @@ class ControlResidency:
         patcher=self.control.control_model_wrapped
         if getattr(patcher.load_device,'type',None)!='cuda' or patcher.load_device==patcher.offload_device:
             return
-        # Neo uses half the UNet estimate as its minimum during placement.
-        # Ask the allocator for 2 GiB total minimum headroom on this clone,
-        # counting existing reserves. Leave global Forge settings untouched.
-        shape=list(x.shape)
-        if batch_cond_uncond:shape[0]*=2
-        minimum=self.reserve+self.mm.extra_reserved_memory()+self.unet.memory_required(shape)//2
-        extra=max(0,2048*1024*1024-minimum)
-        if extra:
-            self.unet.add_extra_preserved_memory_during_sampling(extra)
-            print('[Timeline] ControlNet additional sampling reserve',extra//1048576,'MiB',flush=True)
+        reserve_sampling_memory(self.unet,x,batch_cond_uncond,self.mm)
 
     def release(self,native_cleaned=False):
         if self.released:return
@@ -1445,8 +1469,12 @@ def generate(c, parent, stop, pause, progress, route=None, *, forge_job=False):
                         residency.release()
                     else:
                         residency.prepare(initial,getattr(shared,'batch_cond_uncond',False))
-                samples=self.sampler.sample(self, initial, conditioning, unconditional_conditioning,
-                                            image_conditioning=self.txt2img_image_conditioning(initial))
+                patcher=getattr(sd.forge_objects,'unet',None)
+                reserve=nullcontext() if forge_job or (residency and not residency.released) else sampling_headroom(
+                    patcher,initial,getattr(shared,'batch_cond_uncond',False))
+                with reserve:
+                    samples=self.sampler.sample(self, initial, conditioning, unconditional_conditioning,
+                                                image_conditioning=self.txt2img_image_conditioning(initial))
                 completed=True
                 return samples
             finally:

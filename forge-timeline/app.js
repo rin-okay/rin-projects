@@ -2257,7 +2257,7 @@ function stateAt(){
  }
  return plan[cursor-1]||{stage:0,global:0,local:0,to:stages[0].img2img?0:sigma(stages[0],0),width:config.width,height:config.height}}
 function canResumeMany(){return many?.status==='paused'&&many.generation===config.generationId}
-function uiState({save=true}={}){
+function uiState({save=true,stepWait=0}={}){
  if(appView==='settings'){
   $('#nativePanel').disabled=!canForkRun()&&(running||liveLock)
   $('#panelExtension').disabled=!canForkRun()&&(running||liveLock)||panelsBusy
@@ -2265,6 +2265,10 @@ function uiState({save=true}={}){
   if(!running&&!liveLock&&(panelBranch!==branchID||panelMode!==panelModeKey()))loadPanels()
  }
  syncImg2imgLocks();syncViewerLocks();let e=stateAt();$('#stepMetric').textContent=activeStep+' / '+total;$('#sigmaMetric').textContent=(running?e.to:(config._live?.sigma??e.to)).toFixed(2);$('#cfgMetric').textContent=(running?reportedCfg:null)??liveCfg??cfgEvents(stages[activeStage],plan.filter(x=>x.type==='step'&&x.stage===activeStage).length)[0]?.value??stages[activeStage].cfg;$('#progressBar').style.width=(total?activeStep/total*100:0)+'%';let finished=cursor>=plan.length&&plan.length,batchPaused=canResumeMany();$('#stateTitle').textContent=pauseRequested?'Pausing':running?(remoteStatus==='queued'?'Queued':'Generating'):paused||batchPaused?'Paused':finished?'Complete':'Ready';for(let b of [$('#runBtn'),$('#collapsedRunBtn')]){b.textContent=remoteSubmitting?'Sending…':pauseRequested?'Pausing…':running?(remoteStatus==='queued'?'Cancel queue':'Pause'):config.editDraft?(backgroundRuns.size?'Queue':'Start'):'Resume';b.disabled=remoteSubmitting||pauseRequested||decodingNow||(!running&&!!finished&&!batchPaused);b.classList.toggle('is-running',running);b.classList.toggle('is-pending',pauseRequested);b.title=running?'Pause after the current step completes.':paused||batchPaused?'Resume from the current step.':'Start the generation.';}$('#addBtn').disabled=running&&!canForkRun();
+ if(running&&remoteStatus==='running'&&stepWait>=30){
+  const label=pauseRequested?'Pausing after step':'Waiting for Forge'
+  $('#stateTitle').textContent=label+' · '+Math.floor(stepWait)+'s'
+ }
  if(!running&&expiredSelection()){
   $('#stateTitle').textContent='Image only'
   $('#runBtn').disabled=$('#collapsedRunBtn').disabled=true
@@ -2894,7 +2898,7 @@ async function syncRemote(){
    if(result.error)failLive(Error(result.error))
   }else{
    if(result.log.length){renderTimeline();renderSaves();persistSaves()}
-   refreshProgress();uiState({save:false})
+   refreshProgress();uiState({save:false,stepWait:result.stepWait})
    if(statusChanged||result.log.length){saveRunLinks();renderGallery()}
    watchTimer=setTimeout(syncRemote,350)
   }

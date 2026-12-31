@@ -1,4 +1,4 @@
-// Run from forge-timeline with node tests/audit.cjs. No network or GPU.
+// Run from forge-timeline with node tests/fork_edit.cjs. No network or GPU.
 const fs=require('node:fs'), vm=require('node:vm'), assert=require('node:assert/strict')
 const scaffold=fs.readFileSync('tests/timeline.js','utf8').split("require('../nodes/seed/node.js')")[0].split('\n').slice(1).join('\n')
 const ctx=vm.createContext({assert,crypto,console,performance,structuredClone,setTimeout,clearTimeout,clearInterval,queueMicrotask,AbortController})
@@ -61,6 +61,22 @@ const run=vm.runInContext(`(async()=>{
  assert.equal(backgroundRuns.get('job').state.cursor,3)
  assert.equal(remoteStatus,'queued')
  assert.equal($('#runBtn').textContent,'Cancel queue')
+ // Repeat through New, including a real prompt edit and both poll states.
+ field.listeners.touchstart({touches:[point]})
+ field.listeners.touchend({isTrusted:true,touches:[],changedTouches:[point]})
+ field.value='edited before New';field.listeners.input()
+ await startNew()
+ assert.equal(submitted.base.config.master.positive,'edited before New')
+ assert.equal(submitted.enqueue,true)
+ assert.equal(submitted.base.activeStep,0)
+ assert(!submitted.base.config.editDraft)
+ document.visibilityState='visible'
+ workflowRequest=async data=>({status:'running',step:0,stop:data.id===remoteId,stepWait:65,log:[],revision:0})
+ await syncRemote()
+ assert.equal($('#stateTitle').textContent,'Pausing after step · 65s')
+ workflowRequest=async data=>({status:'running',step:1,stop:false,stepWait:0,log:[],revision:0})
+ await syncRemote()
+ assert.equal($('#stateTitle').textContent,'Generating')
  clearTimeout(watchTimer);clearTimeout(saveTimer)
 })()`,ctx)
 run.then(()=>{console.log('Draft fork, gesture, isolation and tab restore passed');process.exit(0)},e=>{console.error(e);process.exit(1)})

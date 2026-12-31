@@ -33,6 +33,22 @@ class Memory(unittest.TestCase):
         backend.start()
         self.addCleanup(backend.stop)
 
+    def test_queued_sampling_reserve_is_scoped(self):
+        self.unet.load_device=self.patcher.load_device
+        self.unet.offload_device=self.patcher.offload_device
+        def reserve():
+            return api['sampling_headroom'](self.unet,NS(shape=(1,4,108,61)),True)
+        for _ in range(2):
+            with reserve():
+                self.assertEqual(self.unet.extra_preserved_memory_during_sampling,1048*MiB)
+            self.assertEqual(self.unet.extra_preserved_memory_during_sampling,100*MiB)
+        with self.assertRaises(RuntimeError),reserve():
+            raise RuntimeError('sampler failed')
+        self.assertEqual(self.unet.extra_preserved_memory_during_sampling,100*MiB)
+        self.mm.extra_reserved_memory=lambda:2048*MiB
+        with reserve():
+            self.assertEqual(self.unet.extra_preserved_memory_during_sampling,100*MiB)
+
     def test_reserve_and_cleanup(self):
         lease=api['control_residency'](self.original,self.unet,self.control)
         lease.prepare(NS(shape=(1,4,96,96)),True)

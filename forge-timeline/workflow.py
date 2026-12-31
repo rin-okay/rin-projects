@@ -343,6 +343,8 @@ class Workflow:
             result = {k:run[k] for k in ('id','status','step','stop','error')}
             if not key and run['status']!='running' and not data.get('fresh'):
                 return dict(status='missing')
+            if run['status']=='running' and 'step_since' in run:
+                result['stepWait']=int(time.monotonic()-run['step_since'])
             result['cfg']=run.get('cfg')
             result.update(log=run['log'][start:], revision=len(run['log']))
             if data.get('restore'):
@@ -432,6 +434,8 @@ class Workflow:
                     route['continuations']=[dict(route=item['route'],cfg=item['config']['cfg_scale']) for item in parts[1:]]
                 job=self.bridge(dict(action='run',config=op['config'],route=route,parent=parent,workspace=workspace))
                 start=op['local']
+                with self.lock:
+                    run['step_since']=time.monotonic()
                 sent=False
                 while True:
                     with self.lock:
@@ -455,7 +459,10 @@ class Workflow:
                     if progress.get('id')!=job['id'] or progress['state']=='error':
                         raise ValueError(progress.get('error','Forge job disappeared'))
                     with self.lock:
-                        run['step']=op['global']+max(0,progress['step']-start)
+                        step=op['global']+max(0,progress['step']-start)
+                        if step!=run.get('step'):
+                            run['step_since']=time.monotonic()
+                        run['step']=step
                         current=next((part for part in reversed(parts) if part['local']<progress['step']),op)
                         run['cfg']=current['config'].get('cfg_scale')
                     if sent:
@@ -469,6 +476,7 @@ class Workflow:
                 fields=('id','position','step','sigma','width','height','digest','format','model','grid',
                         'img_input','img_input_portable','processing_ms')
                 with self.lock:
+                    run.pop('step_since',None)
                     run['log'].extend(replay(group,count,{k:rec[k] for k in fields if k in rec}))
                     run['step']=op['global']+count
                     if count<expected:

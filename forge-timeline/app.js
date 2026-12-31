@@ -388,7 +388,7 @@ function saveCheckpoint(name,nodeId=null){
  if(tab)tab.checkpointId=cp.id
  galleryFromCheckpoint(cp,{select:true});persistSaves();renderSaves();renderGallery();return cp
 }
-function syncActiveTab(){if(!workspaceReady||!config||!stages?.length)return;const key=seedKey(config.seed);if(key!==null&&seedOrder.includes(key))seedFocus[key]=branchID;let at=workspaceTabs.findIndex(t=>t.id===branchID);let item={id:branchID,name:branchName,state:takeSnapshot(),checkpointId:workspaceTabs[at]?.checkpointId||null};if(at<0)workspaceTabs.push(item);else workspaceTabs[at]=item}
+function syncActiveTab(){if(!workspaceReady||!config||!stages?.length)return;const key=seedKey(config.seed);if(!config.editDraft&&key!==null&&seedOrder.includes(key))seedFocus[key]=branchID;let at=workspaceTabs.findIndex(t=>t.id===branchID);let item={id:branchID,name:branchName,state:takeSnapshot(),checkpointId:workspaceTabs[at]?.checkpointId||null};if(at<0)workspaceTabs.push(item);else workspaceTabs[at]=item}
 function scheduleWorkspaceSave(){if(!workspaceReady||workspaceLoading)return;if(saveTimer!==null)return;saveTimer=setTimeout(()=>{saveTimer=null;persistSaves()},750)}
 function freezeCurrent(){pauseRequested=false;if(running){running=false;paused=cursor<plan.length;if(paused)ensureCurrentPreview()}syncActiveTab()}
 function loadTabState(tab,{skipPause=false}={}){if(liveLock)return;pauseRequested=false;let next=copyState(tab.state);({config,stages,packages,raw,imported,cursor,activeStep,activeStage,overrides,liveCfg,latentKey,lastNoiseSeed}=next);previewSpec=next.previewSpec||null;doneEvents=new Set(next.doneEvents||[]);branchID=tab.id;branchName=tab.name;running=false;paused=!!next.paused;ensureMasters();if(!activeStep&&!cursor&&!config._live&&!config._pending){
@@ -427,7 +427,7 @@ function seedKey(value){
  return /^\d+$/.test(raw)&&Number(raw)<2**32?String(Number(raw)):null
 }
 function itemSeed(g){return seedKey(g.state?.config?.seed??g.spec?.seed)}
-function tabSeed(t){return seedKey(t.state?.config?.seed)}
+function tabSeed(t){return t.state?.config?.editDraft?null:seedKey(t.state?.config?.seed)}
 function seedGallery(seed=seedKey(config.seed)){
  return galleryHistoryEntries(gallery.filter(g=>itemSeed(g)===seed||itemSeed(g)===null&&!g.state))
 }
@@ -457,7 +457,7 @@ function seedBusy(seed){
 function deleteSeed(seed){
  if(!seedOrder.includes(seed))return
  if(seedBusy(seed))return failLive(Error('Pause or cancel the jobs in this tab before deleting it.'))
- const selected=seedKey(config.seed)===seed
+ const selected=!config.editDraft&&seedKey(config.seed)===seed
  if(selected){
   galleryRestoreRevision++;gallerySelected=null
   resetRun();branchID=uid();branchName='Original'
@@ -497,7 +497,7 @@ function dropSeed(seed){
  pinnedSeeds.delete(seed)
  seedOrder=seedOrder.filter(k=>k!==seed)
  gallery=gallery.filter(g=>itemSeed(g)!==seed)
- const belongs=x=>seedKey(x.state?.config?.seed)===seed
+ const belongs=x=>!x.state?.config?.editDraft&&seedKey(x.state?.config?.seed)===seed
  workspaceTabs=workspaceTabs.filter(t=>t.id===branchID||!belongs(t))
  checkpoints=checkpoints.filter(c=>!belongs(c))
  branches=branches.filter(c=>!belongs(c))
@@ -546,7 +546,7 @@ function chooseSeed(seed){
  loadTabState(tab,{skipPause:true});if(backgroundRuns.size)scheduleRemotePoll()
 }
 function seedTabMarkup(seed){
- const items=seedGallery(seed),jobs=seedJobs(seed),selected=seed===seedKey(config.seed)
+ const items=seedGallery(seed),jobs=seedJobs(seed),selected=!config.editDraft&&seed===seedKey(config.seed)
  const generating=jobs.some(j=>j.status==='running'),queued=jobs.some(j=>j.status==='queued')
  const unread=items.some(g=>g.unread)
  // Manual copies of older checkpoints must never change the cover image.
@@ -567,12 +567,16 @@ function displayedSeedOrder(){
 }
 function renderWorkspaceTabs(){
  const strip=$('#tabStrip');if(!strip||!workspaceReady||detachedReplay)return
- const html=displayedSeedOrder().map(seedTabMarkup).join(''),key=seedKey(config.seed)
+ const drafts=workspaceTabs.filter(t=>t.state.config.editDraft)
+ const key=config.editDraft?branchID:seedKey(config.seed)
+ const html=displayedSeedOrder().map(seedTabMarkup).join('')+drafts.map((t,i)=>
+  '<div class="workspace-tab seed-tab'+(t.id===branchID?' active':'')+'"><button type="button" class="tab-select" role="tab" aria-selected="'+(t.id===branchID)+'" data-draft="'+esc(t.id)+'" title="'+esc(t.name)+'"><span class="seed-wait">D'+(i+1)+'</span></button></div>').join('')
  if(html!==seedMarkup){
   seedMarkup=html;strip.innerHTML=html
+  strip.querySelectorAll('[data-draft]').forEach(b=>bindDockHold(b,()=>chooseTab(b.dataset.draft),()=>discardDraft(b.dataset.draft),'horizontal'))
   strip.querySelectorAll('[data-seed-tab]').forEach(b=>bindDockHold(b,()=>chooseSeed(b.dataset.seedTab),()=>openSeedMenu(b,b.dataset.seedTab),'horizontal'))
  }
- if(shownSeed!==key&&strip.clientWidth&&seedOrder.includes(key)){
+ if(shownSeed!==key&&strip.clientWidth&&(config.editDraft||seedOrder.includes(key))){
   shownSeed=key
   const selected=strip.querySelector('.active')
   if(selected){const r=selected.getBoundingClientRect(),v=strip.getBoundingClientRect();if(r.left<v.left)strip.scrollLeft-=v.left-r.left;else if(r.right>v.right)strip.scrollLeft+=r.right-v.right}
@@ -1096,7 +1100,7 @@ function eventOrderControls(e){
  let i=plan.findIndex(x=>x.node?.id===e.node.id),group=eventBatches(plan).find(g=>g.indices.includes(i));
  if(!group||group.indices.length<2)return null;
  let j=group.indices.indexOf(i);
- const can=k=>!running&&i>=cursor&&k>=0&&k<group.indices.length&&group.indices[k]>=cursor&&reorderableEvent(plan[group.indices[k]])&&!(e.type==='noise'&&plan[group.indices[k]].type==='noise');
+ const can=k=>(canForkRun()||!running&&i>=cursor)&&k>=0&&k<group.indices.length&&(canForkRun()||group.indices[k]>=cursor)&&reorderableEvent(plan[group.indices[k]])&&!(e.type==='noise'&&plan[group.indices[k]].type==='noise');
  return {up:can(j-1),down:can(j+1),ids:group.indices.map(k=>plan[k].node.id),key:group.key};
 }
 function moveEventOrder(e,direction){
@@ -1115,7 +1119,7 @@ function restoreTimelineCheckpoint(e){
  if(!cp)return false
  restoreSnapshot(cp,false,true);return true
 }
-function editAllowed(e){return !running&&(!activeStep&&!paused||e.global>=activeStep&&!doneEvents.has(e.node?.id)&&(e.type!=='hires'||activeStage<e.stage))}
+function editAllowed(e){return canForkRun()||!running&&(!activeStep&&!paused||e.global>=activeStep&&!doneEvents.has(e.node?.id)&&(e.type!=='hires'||activeStage<e.stage))}
 function describe(e){let n=e.node||{},p=packages.find(x=>x.id===n.pkg);switch(e.type){case'cfgmix':return ['CFG mix','Steps '+(n.at+1)+'–'+n.end+' · Reconstruction '+n.a+' · Guidance '+n.b];case'prediction':return ['Prediction strength','Steps '+(n.at+1)+'–'+n.end+' · '+n.multiplier+'×'];case'luminance':return ['Luminance',n.range?'Executed steps '+n.at+'–'+n.end:'Initial noise'];case'control':return [n.action==='on'?'Add ControlNet':'Remove ControlNet','ControlNet'];case'preview':return ['Preview','Update image preview'];case'checkpoint':return ['Checkpoint',n.name||'Save latent state'];case'pause':return ['Pause','Inspect and edit future nodes'];case'change':return ['Change settings',n.setting==='cfg'?'CFG → '+n.value:(packages.find(p=>p.id===n.package)?.name||'Package')+' → '+(n.value==='on'?'on':'off')];case'prompt':return ['Prompt '+(n.action==='off'?'off':n.action==='on'?'on':'switch'),(p?.customName?p.name+' · ':'')+(p?.text||'')+(p?.negative?' (negative)':'')];case'noise':return [e.direct?'Set sigma':e.target>e.p?'Noise skip':'Noise injection','σ '+e.from.toFixed(2)+' → '+e.to.toFixed(2)+' · '+(e.target>e.p?'skip '+(e.target-e.p):'+'+e.added+' steps')+' · '+n.mode+' · seed '+(n.noiseSeed==null||n.noiseSeed===''?'auto':n.noiseSeed)];case'render':return ['Render','Decode current latent'];case'img2img':return ['Img2img',Math.round(stages[e.stage].strength*100)+'% denoise · σ 0 → '+e.to.toFixed(2)];case'hires':return ['Hiresfix',e.width+' × '+e.height+' · '+Math.round(stages[e.stage].strength*100)+'% denoise'];default:return[e.type,'']}}
 // Compress the denoise transitions into the adjacent event plot, not a separate row.
 function graph(e,leading=[]){
@@ -1181,7 +1185,7 @@ function promptTrackStates(source){
 }
 function previewEventKey(e){return e.node?.id||e.id||null}
 function previewBeforeEnabled(e){let key=previewEventKey(e);return !!key&&Array.isArray(config.previewBefore)&&config.previewBefore.includes(key)}
-function previewToggleAllowed(e){let key=previewEventKey(e);return !running&&!!key&&plan.findIndex(x=>previewEventKey(x)===key)>=cursor}
+function previewToggleAllowed(e){let key=previewEventKey(e);return canForkRun()&&!!key||!running&&!!key&&plan.findIndex(x=>previewEventKey(x)===key)>=cursor}
 function togglePreviewBefore(e){
  if(!previewToggleAllowed(e))return false;
  let key=previewEventKey(e),selected=new Set(config.previewBefore||[]);
@@ -1189,7 +1193,7 @@ function togglePreviewBefore(e){
  config.previewBefore=[...selected];return true;
 }
 function promptTrackHtml(lanes,e){
- let active=lanes.filter(x=>x.active).map(x=>x.name),disabled=running||e.stage<activeStage||e.global<activeStep;
+ let active=lanes.filter(x=>x.active).map(x=>x.name),disabled=!canForkRun()&&(running||e.stage<activeStage||e.global<activeStep);
  let title='Add event at step '+e.global+(active.length?' · Active prompts: '+active.join(', '):'');
  return '<button type="button" class="prompttrack" data-insert="'+e.stage+','+e.local+','+Math.round(e.p)+'" '+(disabled?'disabled':'')+' style="grid-template-columns:repeat('+Math.max(1,lanes.length)+',minmax(0,1fr));'+(lanes.length>12?'gap:0;':'')+'" title="'+esc(title)+'" aria-label="'+esc(title)+'">'+lanes.map(l=>'<span class="promptlane '+(l.active?'active ':'')+(l.active&&l.switched?'switched':'')+'" style="--lane-color:'+l.color+'" title="'+esc(l.name+(l.active?' · active':' · inactive'))+'"></span>').join('')+'</button>';
 }
@@ -1387,24 +1391,25 @@ function renderPackages(keepBlankDraft=false){
  field.setAttribute('aria-label',masterLabel(key)+' prompt')
  // A read-only textarea can still take focus, without opening the keyboard.
  // Don't carry that focus into the next editable session (or vice versa).
- if(field.readOnly!==running){releasePromptFocus();field.readOnly=running}
+ const lockedPrompt=running&&!canForkRun()
+ if(field.readOnly!==lockedPrompt){releasePromptFocus();field.readOnly=lockedPrompt}
  updatePromptLabel()
  $('#cloneRegular').hidden=!isHiresKey(key)
  $('#negativeMode').setAttribute('aria-pressed',String(isNegativeKey(key)));$('#hiresMode').setAttribute('aria-pressed',String(isHiresKey(key)));
- let disabled=running?'disabled':'',list=packages.filter(p=>p.key===key);
+ let disabled=lockedPrompt?'disabled':'',list=packages.filter(p=>p.key===key);
  $('#scheduleButtons').innerHTML=list.map(p=>'<button class="schedulechip '+p.mode+(p.enabled===false?' commented':'')+'" style="--schedule-color:'+promptScheduleColor(p)+'" title="'+esc(p.text)+'" data-pkg="'+p.id+'" '+disabled+'>'+esc(p.name)+'</button>').join('');
  document.querySelectorAll('[data-pkg]').forEach(b=>b.onclick=()=>pkgDialog(b.dataset.pkg));
  let loras=loraItems(value,key);$('#loraCount').textContent=[list.length+' prompts',loras.length+' LoRAs'].join(' · ');
  $('#promptSliderList').innerHTML=list.map((item,i)=>{
   let p=sourcePromptPackage(item),si=isHiresKey(key)?1:0;
-  let firstLocked=si&&hrRangeLocked(p);let first=timingRow(p,si,item.name,running||firstLocked,true,{bounds:firstLocked?{start:0,end:0,switch:p.mode==='switch'}:undefined});
+  let firstLocked=si&&hrRangeLocked(p);let first=timingRow(p,si,item.name,lockedPrompt||firstLocked,true,{bounds:firstLocked?{start:0,end:0,switch:p.mode==='switch'}:undefined});
   let locked=hrRangeLocked(p),bounds=locked?{start:0,end:0,switch:p.mode==='switch'}:undefined;
-  let second=!si?timingRow(p,1,'Hiresfix',running||locked,false,{bounds}):'';
+  let second=!si?timingRow(p,1,'Hiresfix',lockedPrompt||locked,false,{bounds}):'';
   return '<div class="prompt-timing-group" data-prompt-timing="'+i+'">'+first+second+'</div>';
  }).join('')||'<span class="tiny muted">No scheduled prompts in '+masterLabel(key).toLowerCase()+'</span>';
  $('#promptSliderList').querySelectorAll('.prompt-timing-group').forEach((group,i)=>{
   let item=list[i],p=sourcePromptPackage(item);
-  let toggle=group.querySelector('.prompt-toggle');toggle.disabled=running;toggle.onclick=()=>togglePromptPackage(p);
+  let toggle=group.querySelector('.prompt-toggle');toggle.disabled=lockedPrompt;toggle.onclick=()=>togglePromptPackage(p);
   group.querySelectorAll('.timingrow').forEach(row=>bindTimingRow(row,null,(a,b)=>{
    if(running)return;
    let si=Number(row.dataset.timingPass),q=adjustedPromptInterval(p,si,a,b);
@@ -1484,8 +1489,8 @@ function updateUpscalers(names){
   el.value=selected
  }
 }
-function canToggleHires(){return !liveLock&&!running&&activeStage===0}
-function canEditHires(){return !liveLock&&!running&&!decodingNow&&(activeStage===0||config._live?.sigma===0)}
+function canToggleHires(){return canForkRun()||!liveLock&&!running&&activeStage===0}
+function canEditHires(){return canForkRun()||!liveLock&&!running&&!decodingNow&&(activeStage===0||config._live?.sigma===0)}
 const expiredLatents=new Set()
 function expiredSelection(){return expiredLatents.has(config._live?.id)}
 function canHiresNow(){return !expiredSelection()&&!liveLock&&!running&&!decodingNow&&config._live?.sigma===0}
@@ -1500,7 +1505,7 @@ function repeatedHiresDraft(){
  return config.nextHires
 }
 function hiresDraft(){
- if(activeStage>0)return stages[activeStage+1]||repeatedHiresDraft();
+ if(activeStage>0&&!canForkRun())return stages[activeStage+1]||repeatedHiresDraft();
  if(stages.length>1)return stages[1];
  if(!config.disabledHires?.length){let hs=stage('Hiresfix',24,5,.25,1.5);hs.upscaler='Latent';config.disabledHires=[hs]}
  return config.disabledHires[0];
@@ -1844,7 +1849,7 @@ function showPanel(key){
  picker.innerHTML=choices.map(([k,label])=>'<option value="'+esc(k)+'">'+esc(label)+'</option>').join('')
  picker.value=key
  $('#nativePanel').hidden=!['control','lumex'].includes(key)
- $('#nativePanel').disabled=running||liveLock
+ $('#nativePanel').disabled=!canForkRun()&&(running||liveLock)
  if(key==='control')renderControl()
  if(key==='lumex')renderLumex()
  $('#panelModel').hidden=key!=='model'
@@ -1871,7 +1876,7 @@ function renderExtension(panel){
  }
  $('#panelEnabled').onchange=()=>{commit();renderExtension(panel)}
  panelInputs(root,panel.fields,values,!saved,commit)
- root.disabled=running||liveLock
+ root.disabled=!canForkRun()&&(running||liveLock)
 }
 function panelInputs(root,fields,values,disabled,commit){
  fields.forEach((f,i)=>{
@@ -2057,7 +2062,7 @@ function normalizeImg2img(){
 }
 function canEditImg2img(){return !running&&!paused&&cursor===0&&activeStep===0}
 function syncImg2imgLocks(){
- let editable=canEditImg2img(),enabled=!!stages[0].img2img;
+ let editable=canForkRun()||canEditImg2img(),enabled=!!stages[0].img2img;
  for(let id of ['img2imgPanelEnabled']){let input=$('#'+id);input.checked=enabled;input.disabled=!editable}
  $('#appParams').classList.toggle('enabled',enabled);
  for(let id of ['imgStrength','imgResize','imgWidth','imgHeight','imgSourceFile'])$('#'+id).disabled=!editable;
@@ -2124,10 +2129,10 @@ function renderHiresSettings(){
  const enabled=stages.length>1,st=hiresDraft(),locked=!canEditHires(),checkbox=$('#hiresEnabled')
  // Any unattached template (first or repeated hires) edits only the next
  // pass. Never mutate the completed stage, even if restored from a gallery.
- const draft=!stages.includes(st),next=activeStage>0||canHiresNow(),passIndex=draft?stages.length:stages.indexOf(st)
+ const draft=!stages.includes(st),next=!canForkRun()&&(activeStage>0||canHiresNow()),passIndex=draft?stages.length:stages.indexOf(st)
  const limit=nextHiresScaleLimit()
  checkbox.checked=enabled;checkbox.disabled=!canToggleHires()
- $('.hirescheck').hidden=activeStage>0
+ $('.hirescheck').hidden=activeStage>0&&!canForkRun()
  $('#hiresSettingsTitle').textContent=next?'Next Hiresfix':'Hires fix'
  const updateSummary=()=>{$('#hiresSummary').textContent=(next?'Pass '+passIndex+' · ':'')+st.scale+'× · '+st.steps+' steps'+(!enabled&&!next?' · Off':'')}
  updateSummary()
@@ -2235,9 +2240,9 @@ function newGenerationSeed(c){
 }
 function configUI(){
  renderImg2imgSettings();renderHiresSettings();$('#configSummary').textContent=config.width+'×'+config.height+' · '+config.sampler;
- let locked=!!(running||paused||activeStep),options=[['steps','Base steps','range',1,300,1],['cfg','CFG','range',0,30,.1],['sampler','Sampler','text'],['scheduler','Scheduler','text'],['width','Width','range',64,resolutionRange(config.width),8],['height','Height','range',64,resolutionRange(config.height),8],['seed','Seed','text'],['model','Model','text']];
+ let locked=!canForkRun()&&!!(running||paused||activeStep),options=[['steps','Base steps','range',1,300,1],['cfg','CFG','range',0,30,.1],['sampler','Sampler','text'],['scheduler','Scheduler','text'],['width','Width','range',64,resolutionRange(config.width),8],['height','Height','range',64,resolutionRange(config.height),8],['seed','Seed','text'],['model','Model','text']];
  const choices=samplingChoices
- $('#configFields').innerHTML=options.map(([key,label,type,min,max,step])=>key==='width'?'<div class="wide resolution-controls">'+sliderMarkup('config','width','Width',config.width,64,resolutionRange(config.width),8,locked)+'<button type="button" id="swapResolution" aria-label="Swap width and height" title="Swap horizontal and vertical resolution" '+(locked?'disabled':'')+'>⇄</button>'+sliderMarkup('config','height','Height',config.height,64,resolutionRange(config.height),8,locked)+'</div>':key==='height'?'':key==='seed'?'<div class="wide seed-controls"><label>Seed<input inputmode="numeric" data-config="seed" type="text" value="'+esc(config.randomNextSeed?'-1':config.seed)+'" '+(locked?'disabled':'')+'></label><button type="button" id="seedLock" aria-pressed="'+!!config.seedLocked+'" title="Keep this seed when starting New" '+(liveLock||running||decodingNow?'disabled':'')+'>'+(config.seedLocked?'Locked':'Lock')+'</button><button type="button" id="seedReset" title="Unlock and select a random seed for the next generation" '+(liveLock||running||decodingNow?'disabled':'')+'>−1</button></div>':choices[key]?'<label>'+label+'<select '+(locked?'disabled':'')+' data-config="'+key+'">'+[...new Set([config[key],...choices[key]])].map(v=>'<option>'+esc(v)+'</option>').join('')+'</select></label>':type==='range'?sliderMarkup('config',key,label,config[key],min,max,step,locked):'<label>'+label+'<input '+(locked?'disabled':'')+' data-config="'+key+'" type="'+type+'" value="'+esc(config[key])+'"></label>').join('');
+ $('#configFields').innerHTML=options.map(([key,label,type,min,max,step])=>key==='width'?'<div class="wide resolution-controls">'+sliderMarkup('config','width','Width',config.width,64,resolutionRange(config.width),8,locked)+'<button type="button" id="swapResolution" aria-label="Swap width and height" title="Swap horizontal and vertical resolution" '+(locked?'disabled':'')+'>⇄</button>'+sliderMarkup('config','height','Height',config.height,64,resolutionRange(config.height),8,locked)+'</div>':key==='height'?'':key==='seed'?'<div class="wide seed-controls"><label>Seed<input inputmode="numeric" data-config="seed" type="text" value="'+esc(config.randomNextSeed?'-1':config.seed)+'" '+(locked?'disabled':'')+'></label><button type="button" id="seedLock" aria-pressed="'+!!config.seedLocked+'" title="Keep this seed when starting New" '+(!canForkRun()&&(liveLock||running||decodingNow)?'disabled':'')+'>'+(config.seedLocked?'Locked':'Lock')+'</button><button type="button" id="seedReset" title="Unlock and select a random seed for the next generation" '+(!canForkRun()&&(liveLock||running||decodingNow)?'disabled':'')+'>−1</button></div>':choices[key]?'<label>'+label+'<select '+(locked?'disabled':'')+' data-config="'+key+'">'+[...new Set([config[key],...choices[key]])].map(v=>'<option>'+esc(v)+'</option>').join('')+'</select></label>':type==='range'?sliderMarkup('config',key,label,config[key],min,max,step,locked):'<label>'+label+'<input '+(locked?'disabled':'')+' data-config="'+key+'" type="'+type+'" value="'+esc(config[key])+'"></label>').join('');
  $('#swapResolution').onclick=swapResolution
  $('#seedLock').onclick=toggleSeedLock
  $('#seedReset').onclick=resetSeed
@@ -2254,12 +2259,12 @@ function stateAt(){
 function canResumeMany(){return many?.status==='paused'&&many.generation===config.generationId}
 function uiState({save=true}={}){
  if(appView==='settings'){
-  $('#nativePanel').disabled=running||liveLock
-  $('#panelExtension').disabled=running||liveLock||panelsBusy
+  $('#nativePanel').disabled=!canForkRun()&&(running||liveLock)
+  $('#panelExtension').disabled=!canForkRun()&&(running||liveLock)||panelsBusy
   $('#panelModel').disabled=running||liveLock||backgroundRuns.size>0||panelsBusy||!panelData
   if(!running&&!liveLock&&(panelBranch!==branchID||panelMode!==panelModeKey()))loadPanels()
  }
- syncImg2imgLocks();syncViewerLocks();let e=stateAt();$('#stepMetric').textContent=activeStep+' / '+total;$('#sigmaMetric').textContent=(running?e.to:(config._live?.sigma??e.to)).toFixed(2);$('#cfgMetric').textContent=(running?reportedCfg:null)??liveCfg??cfgEvents(stages[activeStage],plan.filter(x=>x.type==='step'&&x.stage===activeStage).length)[0]?.value??stages[activeStage].cfg;$('#progressBar').style.width=(total?activeStep/total*100:0)+'%';let finished=cursor>=plan.length&&plan.length,batchPaused=canResumeMany();$('#stateTitle').textContent=pauseRequested?'Pausing':running?(remoteStatus==='queued'?'Queued':'Generating'):paused||batchPaused?'Paused':finished?'Complete':'Ready';for(let b of [$('#runBtn'),$('#collapsedRunBtn')]){b.textContent=remoteSubmitting?'Sending…':pauseRequested?'Pausing…':running?(remoteStatus==='queued'?'Cancel queue':'Pause'):'Resume';b.disabled=remoteSubmitting||pauseRequested||decodingNow||(!running&&!!finished&&!batchPaused);b.classList.toggle('is-running',running);b.classList.toggle('is-pending',pauseRequested);b.title=running?'Pause after the current step completes.':paused||batchPaused?'Resume from the current step.':'Start the generation.';}$('#addBtn').disabled=running;
+ syncImg2imgLocks();syncViewerLocks();let e=stateAt();$('#stepMetric').textContent=activeStep+' / '+total;$('#sigmaMetric').textContent=(running?e.to:(config._live?.sigma??e.to)).toFixed(2);$('#cfgMetric').textContent=(running?reportedCfg:null)??liveCfg??cfgEvents(stages[activeStage],plan.filter(x=>x.type==='step'&&x.stage===activeStage).length)[0]?.value??stages[activeStage].cfg;$('#progressBar').style.width=(total?activeStep/total*100:0)+'%';let finished=cursor>=plan.length&&plan.length,batchPaused=canResumeMany();$('#stateTitle').textContent=pauseRequested?'Pausing':running?(remoteStatus==='queued'?'Queued':'Generating'):paused||batchPaused?'Paused':finished?'Complete':'Ready';for(let b of [$('#runBtn'),$('#collapsedRunBtn')]){b.textContent=remoteSubmitting?'Sending…':pauseRequested?'Pausing…':running?(remoteStatus==='queued'?'Cancel queue':'Pause'):config.editDraft?(backgroundRuns.size?'Queue':'Start'):'Resume';b.disabled=remoteSubmitting||pauseRequested||decodingNow||(!running&&!!finished&&!batchPaused);b.classList.toggle('is-running',running);b.classList.toggle('is-pending',pauseRequested);b.title=running?'Pause after the current step completes.':paused||batchPaused?'Resume from the current step.':'Start the generation.';}$('#addBtn').disabled=running&&!canForkRun();
  if(!running&&expiredSelection()){
   $('#stateTitle').textContent='Image only'
   $('#runBtn').disabled=$('#collapsedRunBtn').disabled=true
@@ -2268,7 +2273,7 @@ function uiState({save=true}={}){
  $('#extendBtn').disabled=expiredSelection()||running||decodingNow||config._live?.sigma!==0||!finished
  $('#hiresNow').disabled=!canHiresNow()
  $('#seedDisplay').textContent=config.seed
- $('#hiresEnabled').disabled=!canToggleHires();$('#hiresFields').querySelectorAll('input,select').forEach(el=>el.disabled=!canEditHires());$('#renderBtn').disabled=expiredSelection()||running||decodingNow||backgroundRuns.size>0||!config._live;$('#resetBtn').disabled=running||decodingNow;$('#importBtn').disabled=running;$('#checkpointBtn').disabled=!canSaveDockCheckpoint();updateActiveTabLabel();updateDockControls();if(save)scheduleWorkspaceSave()}
+ $('#hiresEnabled').disabled=!canToggleHires();$('#hiresFields').querySelectorAll('input,select').forEach(el=>el.disabled=!canEditHires());$('#renderBtn').disabled=expiredSelection()||running||decodingNow||backgroundRuns.size>0||!config._live;$('#resetBtn').disabled=running||decodingNow;$('#importBtn').disabled=running&&!canForkRun();$('#checkpointBtn').disabled=!canSaveDockCheckpoint();updateActiveTabLabel();updateDockControls();if(save)scheduleWorkspaceSave()}
 function draw(){syncHiresTags();compile();renderTimeline();renderPackages();configUI();uiState();renderSaves();if(workspaceReady){syncActiveTab();renderWorkspaceTabs();scheduleWorkspaceSave()}}
 let paintRevision=0,paintedPreviewBranch=null,paintedPreviewSpec=null;
 function ensureCurrentPreview(){
@@ -2481,6 +2486,50 @@ function leaveEditor(){
  else freezeCurrent()
  return true
 }
+function canForkRun(){
+ return running&&liveLock&&!!remoteId&&remoteReady&&!remoteSubmitting&&!decodingNow&&!detachedReplay
+}
+function discardDraft(id){
+ const tab=workspaceTabs.find(t=>t.id===id&&t.state.config.editDraft)
+ if(!tab||!confirm('Discard '+tab.name+'?'))return
+ if(id===branchID){
+  const other=workspaceTabs.find(t=>t.id!==id)
+  if(!other)return
+  chooseTab(other.id)
+  if(branchID===id)return
+ }
+ workspaceTabs=workspaceTabs.filter(t=>t.id!==id)
+ persistSaves();renderWorkspaceTabs();renderSaves()
+}
+function forkRunForEdit(){
+ if(!canForkRun()||!leaveEditor())return false
+ // leaveEditor snapshots both the workspace and the job. Keep the original
+ // objects in the editor so existing slider and node handlers stay bound.
+ branchID=uid();branchName=workspaceTabs.some(t=>t.name==='Draft 1')?nextTabName('Draft'):'Draft 1'
+ resetRun()
+ config.editDraft=true
+ config.generationId=uid()+uid()
+ delete config.waitForPreview
+ promptDisplayedBranch=branchID
+ compile()
+ syncActiveTab();uiState();renderSaves();renderGallery();repaint()
+ scheduleRemotePoll()
+ return true
+}
+const recipeControls='#masterPrompt,#configFields,#hiresFields,#hiresEnabled,#promptGroups,#promptExtras,#stylePicker,#promptSliderList,#loraList,#img2imgView,#addBtn,#timeline,#importBtn,#nativePanel,#panelExtension'
+function captureRecipeEdit(event){
+ if(!canForkRun())return
+ const control=event.target.closest?.('input,textarea,select,button')
+ if(!control||!control.closest(recipeControls)||control.matches(':disabled,[data-config="model"],[data-edit^="img2img-"]'))return
+ if(event.type==='focusin'&&!control.matches('textarea,input[type=text],input[type=number]'))return
+ if(!forkRunForEdit()){event.preventDefault();event.stopImmediatePropagation();return}
+ // Leave the actual input mounted throughout the native focus/drag gesture.
+ if(!control.closest('#timeline'))renderTimeline()
+ if(!control.closest('#hiresFields'))renderHiresSettings()
+}
+for(const type of ['focusin','beforeinput','input','change','click'])
+ document.addEventListener(type,captureRecipeEdit,true)
+
 function attachBranchRun(id){
  const j=[...backgroundRuns.values()].find(x=>x.branchID===id)
  if(!j)return
@@ -2641,6 +2690,7 @@ async function buildWorkflow(forceHires=false){
  const windows=experimentalWindows(counts,uiSettings.experimentalNodes)
  const oversized=counts.findIndex(n=>n>MAX_PASS_STEPS)
  if(oversized>=0)throw Error('Pass '+(oversized+1)+' exceeds 2500 sampling steps. Reduce steps or sigma resets.')
+ delete base.config.editDraft
  base.workspace=workspaceKey
  base.protect=protectedRecords()
  base.segmented=!!uiSettings.segmented
@@ -3027,9 +3077,10 @@ async function run(forceHires=false,sourceBranch=null,count=0){
   config.generationId??=uid()+uid()
  if(stages[0].img2img&&!config.img2imgImage&&!config._live&&activeStage===0)return failLive(Error('Choose an img2img source image first.'))
  if(String(config.seed).trim()==='-1'||!String(config.seed).trim())config.seed=String(crypto.getRandomValues(new Uint32Array(1))[0])
+ const wasDraft=config.editDraft
  const rolledSeeds=rollPendingSeeds()
  compile()
- const slot=startingSlot({branchID,config})
+ let slot=startingSlot({branchID,config})
  if(slot){
   gallerySelected=slot.id
   if(!config._live&&!cursor){slot.state=takeSnapshot();slot.spec.seed=config.seed;storeGallery()}
@@ -3047,6 +3098,9 @@ async function run(forceHires=false,sourceBranch=null,count=0){
   if(seedCapacityFull(key))throw Error(seedCapacityMessage)
   if(!gallery.some(g=>g.id===gallerySelected&&itemSeed(g)===key))gallerySelected=null
   remoteId=uid()+uid()+uid();remoteOffset=0;remoteReady=true;paused=false;remoteAnchor=gallerySelected;remoteStatus=backgroundRuns.size?'queued':'running'
+  delete config.editDraft
+  if(wasDraft&&!slot){slot=addStartingSlot();remoteAnchor=slot.id}
+  if(slot)delete slot.state.config.editDraft
   rememberRun(remoteId);saveRunLinks();persistSaves()
   if(count){
    if(rolledSeeds.length)payload.base.rolledSeeds=rolledSeeds
@@ -3067,6 +3121,7 @@ async function run(forceHires=false,sourceBranch=null,count=0){
    // A rejected start never acquired a PC job. Return to the source without
    // acknowledging an unaccepted ID or keeping an orphaned workspace.
    rememberRun(null);remoteId=null
+   if(wasDraft)config.editDraft=true
    endRemote()
    if(sourceBranch&&backgroundRuns.size){
     const rejectedBranch=branchID
@@ -3083,7 +3138,7 @@ async function run(forceHires=false,sourceBranch=null,count=0){
   }
   // Lost acknowledgement: query this exact ID. Never resubmit generation.
  }
- remoteSubmitting=false;uiState()
+ remoteSubmitting=false;renderPackages();configUI();renderTimeline();uiState()
  if(many)scheduleMany(0)
  if(pauseRequested)await pauseLive()
  if(duplicateAfterSubmit){
@@ -3756,7 +3811,7 @@ function bindPromptKeyboard(field){
  field.addEventListener('compositionend',()=>{composing=false})
  function beginTap(point){
   tap=null;hadContact=true
-  if(!point||composing||!editablePrompt(field))return
+  if(!point||composing||(!canForkRun()&&!editablePrompt(field)))return
   const time=performance.now()
   tap={time,x:point.clientX,y:point.clientY,retry:document.activeElement===field&&time-focusedAt>650&&!promptKeyboardVisible()}
  }
@@ -3773,7 +3828,9 @@ function bindPromptKeyboard(field){
  field.addEventListener('pointercancel',()=>{tap=null})
  field.addEventListener('touchcancel',()=>{tap=null})
  function focusForTap(start){
-  if(composing||!editablePrompt(field)||performance.now()-start.time>500)return
+  if(composing||performance.now()-start.time>500)return
+  if(canForkRun()&&forkRunForEdit()){renderTimeline();renderHiresSettings()}
+  if(!editablePrompt(field))return
   if(document.activeElement!==field){field.focus({preventScroll:true});return}
   if(!start.retry||focusedAt>start.time||promptKeyboardVisible()||field.selectionStart!==field.selectionEnd)return
   retryPromptFocus(field)
@@ -4479,7 +4536,7 @@ async function selectGallery(id,{keepViewer=false}={}){
 let latestGalleryId=null,renderedGallery=''
 function renderGallery(){
  updateNewCheckpoint();renderWorkspaceTabs()
- const items=seedGallery(),root=$('#galleryList'),latest=items[0]?.id??null,scroll=root.scrollLeft,atEnd=root.scrollWidth-root.clientWidth-scroll<8
+ const items=config.editDraft?[]:seedGallery(),root=$('#galleryList'),latest=items[0]?.id??null,scroll=root.scrollLeft,atEnd=root.scrollWidth-root.clientWidth-scroll<8
  const html=items.length?items.slice().reverse().map(g=>{
   const thumb=g.pending?g.thumbnail:null
   const src=g.imageMissing?null:thumb?imagePath(thumb.record,false,thumb.format):g.src
@@ -4799,7 +4856,7 @@ async function startTimeline(){
   else remoteId=localStorage.getItem(RUN_KEY)
  }catch{}
  migrateSeedTabs();persistSaves();renderGallery()
- if(remoteId){liveLock=running=true;renderPackages();uiState()}
+ if(remoteId){liveLock=running=true;renderPackages();configUI();renderTimeline();uiState()}
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)scheduleMany(0)})
  window.addEventListener('online',()=>scheduleMany(0))
  scheduleMany(0)

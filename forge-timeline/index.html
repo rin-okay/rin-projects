@@ -99,6 +99,8 @@
  <div class="img2img-head"><h2>Settings</h2></div>
  <div class="pad generation-tools"><button id="renderBtn">Render current</button><button id="extendBtn">Add steps</button></div>
  <div class="pad"><div id="compareLive">Final latent SHA-256</div><small id="digestLive" style="overflow-wrap:anywhere"></small></div><details class="pad"><summary id="memoryCount">Forge memory</summary><div id="memoryList"></div></details><div class="settings-options"><label><span>Use segmented sampler for comparison</span><input id="segmentedOption" type="checkbox"></label>
+  <label><span>Enable experimental nodes</span><input id="experimentalNodesOption" type="checkbox"></label>
+  <small>Enable CFG mix and denoise prediction strength for new or resumed runs. Turning off preserves existing nodes but disables their effects.</small>
   <label><span>Confirm checkpoint deletion</span><input type="checkbox" id="confirmCheckpointOption"></label>
   <small>Deleting a seed tab always asks for confirmation.</small>
   <label><span>Always pause before hiresfix</span><input type="checkbox" id="pauseBeforeHiresOption"></label>

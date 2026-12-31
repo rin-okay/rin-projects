@@ -237,6 +237,16 @@ def mix_args(extra_args, cfg, part):
         args['model_options'] = dict(args.get('model_options') or {},
                                      disable_cfg1_optimization=True,
                                      sampler_cfg_function=residual)
+    strength = (part or {}).get('predictionStrength')
+    if strength is not None and strength != 1:
+        def prediction_scale(pred):
+            x = pred['input']
+            # Scale the full guided clean prediction around the actual input.
+            return x + strength * (pred['denoised'] - x)
+
+        options = dict(args.get('model_options') or {})
+        options['sampler_post_cfg_function'] = [*options.get('sampler_post_cfg_function', []), prediction_scale]
+        args['model_options'] = options
     return args
 
 
@@ -285,6 +295,9 @@ def route_options(d, c, parent):
     if recipe is not None and 'fields' in recipe and (not isinstance(recipe['fields'],dict) or
             any(not native_recipe_field(k) or not isinstance(v,str) or len(v)>(48000 if k in ('Timeline ControlNet','ControlNet Timeline') else 16000) for k,v in recipe['fields'].items())):
         raise ValueError('Invalid native recipe fields')
+    strength_multiplier=route.get('predictionStrength')
+    if strength_multiplier is not None and (type(strength_multiplier) not in (int,float) or not -10 <= strength_multiplier <= 10):
+        raise ValueError('Invalid prediction strength')
     mix=route.get('cfgMix')
     if mix is not None and (not isinstance(mix,dict) or any(
             type(mix.get(k)) not in (int,float) or not -30 <= mix[k] <= 30 for k in ('a','b'))):
@@ -314,7 +327,7 @@ def route_options(d, c, parent):
                 if spec.end>total:raise ValueError('Luminance range exceeds executed pass')
             except (KeyError,ValueError) as exc:
                 raise ValueError('Invalid luminance range: '+str(exc)) from exc
-    return dict(cfgMix=mix,control=route.get('control'),lumex=route.get('lumex'),lumRanges=ranges,panels=route.get('panels'),total=total,recipe=recipe,autoSeed=bool(route.get('autoSeed')),nextReset=upcoming,sigmaAnchor=anchor,reseed=reseed,afterSeed=after,points=points,strength=strength,seed=seed,image=image,mode=route.get('mode','exact'),
+    return dict(predictionStrength=strength_multiplier,cfgMix=mix,control=route.get('control'),lumex=route.get('lumex'),lumRanges=ranges,panels=route.get('panels'),total=total,recipe=recipe,autoSeed=bool(route.get('autoSeed')),nextReset=upcoming,sigmaAnchor=anchor,reseed=reseed,afterSeed=after,points=points,strength=strength,seed=seed,image=image,mode=route.get('mode','exact'),
                 reset=bool(route.get('reset')),resize=route.get('resize','crop'),upscaler=route.get('upscaler',''))
 
 
@@ -1647,7 +1660,7 @@ class Sessions:
     def status(self):
         with self.lock:
             return dict(protocol=2,output_error=self.output_error,grouped=True,retention=True,
-                        progress_record=True,cfg_mix=True,direct_sigma=True,disk_outputs=self.outputs is not None,
+                        progress_record=True,prediction_strength=True,cfg_mix=True,direct_sigma=True,disk_outputs=self.outputs is not None,
                         upscalers=available_upscalers(),images=[dict(id=k) for k in self.images],
                         seed_nodes=True,latent_decode=True,decode_job=self.decode_job.copy(),
                         job=self.job.copy(),records=[self.public_record(r) for r in self.records.values()])

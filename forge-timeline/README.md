@@ -29,7 +29,7 @@ has expired, are image-only and cannot restore a timeline. Browser uses the whol
 
 ### CFG mix (experimental)
 
-After updating, restart Forge and the companion, then refresh Timeline. Choose **Add node → CFG mix (experimental)** on a base or hires pass. Position counts completed sampling steps in that pass, including recovery steps. Position 16 and duration 4 affect updates 17 through 20. Windows cannot overlap. The scheduled CFG resumes automatically.
+After updating, restart Forge and the companion, then refresh Timeline. Enable **Settings → Enable experimental nodes**, then choose **Add node → CFG mix (experimental)** on a base or hires pass. Position counts completed sampling steps in that pass, including recovery steps. Position 16 and duration 4 affect updates 17 through 20. Windows cannot overlap. The scheduled CFG resumes automatically.
 
 The node replaces the CFG prediction with `x + a*(u - x) + b*(c - u)`. Here `x` is the current latent, `u` the negative or unconditional prediction and `c` the positive prediction. Both weights accept −30 through 30. Guidance is an absolute weight.
 
@@ -41,6 +41,12 @@ The node replaces the CFG prediction with `x + a*(u - x) + b*(c - u)`. Here `x` 
 | −1 | −7 | Reverse both prediction terms relative to CFG 7 |
 
 Try one step with Euler from a saved checkpoint. Reversing the prediction can cause artifacts. Sigma still advances, ancestral noise still applies and multistep history carries over. The mix overrides custom CFG combiners during its window and uses the raw predictions before post-CFG hooks. Save the Timeline workspace to retain these nodes. Prompt-only metadata does not include them.
+
+### Denoise prediction strength (experimental)
+
+Enable experimental nodes in Settings and add **Denoise prediction strength** on either pass. Pick a position and duration in executed steps, with a multiplier from −10 to 10. The node replaces the guided denoised prediction D with `x + m*(D - x)`, after CFG and existing post-CFG hooks. A multiplier of 1 preserves normal prediction, 0 returns the current input latent, and −1 reverses the prediction displacement. Values above 1 amplify it. The sigma schedule and ancestral noise draws continue normally. A multistep sampler retains prior predictions, so 0 does not guarantee a frozen latent. Try Euler first.
+
+Prediction strength can overlap CFG mix, in which case it scales the result of the mix. Two windows of the same type cannot overlap. Both node types are opt-in (disabled by default); existing nodes remain visible and editable but have no effect on new/resumed submissions when disabled. Already submitted work retains its settings. Workspace saves retain the nodes; prompt-only metadata does not.
 
 ### Performance and validation
 

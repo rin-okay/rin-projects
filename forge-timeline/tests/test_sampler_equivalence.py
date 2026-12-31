@@ -71,6 +71,7 @@ class Parity(unittest.TestCase):
     def setUp(self):
         self.trace=[]
         self.mix_trace=[]
+        self.prediction_trace=[]
         stack=contextlib.ExitStack()
         self.addCleanup(stack.close)
         def sampler(name,sd):
@@ -80,6 +81,8 @@ class Parity(unittest.TestCase):
                 if hook:
                     self.assertEqual(extra_args['uncond'],[['negative']])
                     self.mix_trace.append((model.step,hook(dict(input=10.,uncond_denoised=7.,cond_denoised=9.))))
+                for post in extra_args.get('model_options',{}).get('sampler_post_cfg_function',[]):
+                    self.prediction_trace.append((model.step,post(dict(input=10.,denoised=4.))))
                 if cfg!=1:self.assertEqual(extra_args['uncond'],[['negative']])
                 self.trace.append((model.step,*pair,cfg))
                 callback(dict(i=0,denoised=x))
@@ -147,6 +150,16 @@ class Parity(unittest.TestCase):
         route['parts']=api['continuations'](raw,route,c,0)
         api['generate'](c,None,5,threading.Event(),lambda step:None,route)
         self.assertEqual(self.mix_trace,[(1,11.),(2,11.)])
+
+    def test_prediction_strength_in_group(self):
+        c=dict(C,steps=21,cfg_scale=1,sampler_name='Euler')
+        route=api['route_options'](dict(route=dict(points=[0,1])),c,None)
+        raw=[dict(route=dict(points=[1,2,3],predictionStrength=0),cfg=1),
+             dict(route=dict(points=[3,4],predictionStrength=-1),cfg=1),
+             dict(route=dict(points=[4,5]),cfg=1)]
+        route['parts']=api['continuations'](raw,route,c,0)
+        api['generate'](c,None,5,threading.Event(),lambda step:None,route)
+        self.assertEqual(self.prediction_trace,[(1,10.),(2,10.),(3,16.)])
 
     def test_all_splits(self):
         for mode in ('Euler','Euler a','DPM++ 2M'):

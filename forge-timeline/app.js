@@ -348,15 +348,24 @@ function persistSaves(){
  notice.textContent='Saving to PC…'
  try{
   syncActiveTab()
-  const saves={pendingAcks:[...pendingAcks],archive,workspaceKey,seedOrder,seedFocus,pinnedSeeds:[...pinnedSeeds],checkpoints,branches,tabs:workspaceTabs,activeTab:branchID}
+  const browserAdd=[...pendingBrowser.values()]
+  const saves={browserAdd,pendingAcks:[...pendingAcks],archive,workspaceKey,seedOrder,seedFocus,pinnedSeeds:[...pinnedSeeds],checkpoints,branches,tabs:workspaceTabs,activeTab:branchID}
   const text=JSON.stringify({schema:1,gallery,saves})
   const cleanup=retentionDue
   const protect=cleanup||saves.pendingAcks.length?protectedRecords():null
   const saved=workspaceStorage.save(text)
   saved.then(()=>{
+   for(const item of browserAdd)pendingBrowser.delete(browserKey(item))
    if(sequence!==saveSequence)return
    notice.textContent='Saved on PC. Exact resume requires the active Forge session.'
    workspaceError=false
+   $('#browserIndexWarning').hidden=true
+   if(legacyBrowserText&&workspaceStorage.browserSaved&&!pendingBrowser.size){
+    try{
+     if(localStorage.getItem('timeline-browser-v2')===legacyBrowserText)localStorage.removeItem('timeline-browser-v2')
+     legacyBrowserText=null
+    }catch{}
+   }
    if(cleanup||saves.pendingAcks.length)finishSavedRuns(sequence,protect,saves.pendingAcks)
   }).catch(failed)
  }catch(error){failed(error)}
@@ -364,6 +373,7 @@ function persistSaves(){
   if(sequence!==saveSequence)return
   notice.textContent=error.conflict||error.tooLarge?error.message:'PC save failed. Keep this page open. Retrying…'
   if(!workspaceError||error.conflict||error.tooLarge)failLive(Error(notice.textContent))
+  if(pendingBrowser.size)$('#browserIndexWarning').hidden=false
   workspaceError=true
   if(!error.conflict&&!error.tooLarge)saveRetry=setTimeout(persistSaves,5000)
  }
@@ -2433,23 +2443,51 @@ async function paintLive(render=false,saved=null,record=false,decoded=false){
  refreshDockLightbox()
 }
 function repaint(...args){return paintLive(...args).catch(failLive)}
-function saveBrowserIndex(){
- const warning=$('#browserIndexWarning')
- try{
-  localStorage.setItem('timeline-browser-v2',JSON.stringify(viewerSamples.filter(x=>x.file.length===32)))
-  warning.hidden=true
- }catch{
-  warning.hidden=false
- }
+const pendingBrowser=new Map(),browserKeys=new Set(),missingBrowser=new Set()
+let legacyBrowserText=null
+function browserKey(item){return item.file+':'+item.folder+':'+!!item.decoded}
+function rememberBrowserItem(item,stored=false){
+ if(!item||!/^[a-f0-9]{32}$/.test(item.file)||!['txt2img','img2img','saved'].includes(item.folder)||
+    !item.fields||typeof item.fields!=='object'||Array.isArray(item.fields)||typeof item.name!=='string')return false
+ const key=browserKey(item)
+ if(browserKeys.has(key))return true
+ item.decoded=!!item.decoded
+ browserKeys.add(key)
+ viewerSamples.push(item)
+ if(!stored)pendingBrowser.set(key,item)
+ return true
 }
-function addToBrowser(id,folder,decoded=false,snapshot=null){
- if(!id||viewerSamples.some(x=>x.file===id&&x.folder===folder&&!!x.decoded===decoded))return
+function restoreBrowser(state){
+ for(const item of state.browser||[])rememberBrowserItem(item,true)
+ // Older snapshots and a retry after an interrupted migration may overlap.
+ for(const item of state.saves.browserAdd||[])rememberBrowserItem(item)
+ try{
+  const old=localStorage.getItem('timeline-browser-v2')
+  if(old){
+   const items=JSON.parse(old)
+   if(Array.isArray(items)&&items.map(item=>rememberBrowserItem(item)).every(Boolean))legacyBrowserText=old
+  }
+ }catch{} // PC history is usable even when device storage is unavailable.
+ const recover=(spec,source)=>{
+  if(!spec?.render||!spec.metadata||!/^[a-f0-9]{32}$/.test(spec.record))return
+  const folder=spec.folder||(source?.stages?.[0]?.img2img?'img2img':'txt2img')
+  try{addToBrowser(spec.record,folder,!!spec.decoded,spec,source?.config||{})}catch{} // Skip incomplete legacy recipes.
+ }
+ for(const g of [...gallery].reverse())if(!g.pending)recover(g.spec,g.state)
+ for(const t of [...workspaceTabs,...checkpoints,...archive,...branches])recover(t.state?.previewSpec,t.state)
+}
+function addToBrowser(id,folder,decoded=false,snapshot=null,source=config){
+ if(!id||browserKeys.has(browserKey({file:id,folder,decoded})))return
  const existing=viewerSamples.find(x=>x.file===id&&!!x.decoded===decoded)
  const spec=snapshot||(previewSpec?.record===id?previewSpec:null)
  const m=metadata(spec?.metadata||currentMetadata())
- const item=existing?{...existing,folder}:{file:id,decoded,format:imageFormat(spec?.format),name:(spec?.branch||branchName)+' · '+(spec?.step??activeStep)+' · '+id.slice(0,6)+(decoded?' · latent':''),folder,fields:m.fields,prompt:m.pos,negative:m.negative,width:spec?.width||config.width,height:spec?.height||config.height,strength:config.img2imgStrength||.5}
- viewerSamples.push(item)
- saveBrowserIndex()
+ const item=existing?{...existing,folder}:{file:id,decoded,format:imageFormat(spec?.format),name:(spec?.branch||branchName)+' · '+(spec?.step??activeStep)+' · '+id.slice(0,6)+(decoded?' · latent':''),folder,fields:m.fields,prompt:m.pos,negative:m.negative,width:spec?.width||source.width,height:spec?.height||source.height,strength:source.img2imgStrength||.5}
+ // Non-disk preview handles can be viewed for this session only.
+ if(!/^[a-f0-9]{32}$/.test(id)){viewerSamples.push(item);browserKeys.add(browserKey(item));return}
+ if(!rememberBrowserItem(item))return
+ galleryRevision++
+ scheduleWorkspaceSave()
+ if(!workspaceLoading&&appView==='viewer')renderViewer()
 }
 function resetRun({keepDisplay=false}={}){if(config)$('#liveMessage').hidden=true;
  if(liveLock)return
@@ -4068,12 +4106,12 @@ window.addEventListener('resize',closeDockMenu);
 
 const viewerSamples=[];
 let viewerFolder='all',viewerItem=null,browserItems=[],browserColumns=1,browserRowHeight=110,browserRendered='',browserFrame=0,browserScrollByFolder={};
-try{for(let item of JSON.parse(localStorage.getItem('timeline-browser-v2')||'[]'))if(/^[a-f0-9]{32}$/.test(item.file))viewerSamples.push(item)}catch{}
+
 function viewerSelected(){return viewerItem||null}
 function viewerSrc(item,original=false){return item.file.startsWith('data:')?item.file:imagePath(item.file,!!item.decoded,item.format,original)}
 function browserName(item){return item.filename||item.name+'.'+imageFormat(item.format)}
 function browserCatalog(){
- return viewerSamples.map((item,order)=>({...item,id:item.file+'-'+item.folder+(item.decoded?'-latent':''),filename:item.name+'.'+imageFormat(item.format),order}))
+ return viewerSamples.filter(item=>!missingBrowser.has(browserKey(item))).map((item,order)=>({...item,id:item.file+'-'+item.folder+(item.decoded?'-latent':''),filename:item.name+'.'+imageFormat(item.format),order}))
 }
 let dockFollower=null
 let lightboxMode='browser',lightboxGallery=[],lightboxIndex=0;
@@ -4467,6 +4505,7 @@ $('#gallerySave').onclick=async()=>{
   const result=await apiLive({action:'saveFavorite',id,decoded})
   if(!result?.filename)throw Error('Save was not confirmed. Restart Forge to load the updated bridge.')
   addToBrowser(id,'saved',decoded,{...spec,format:result.format})
+  persistSaves()
   void b.offsetWidth;b.classList.add('is-saved');label.textContent='Saved';status.textContent='Saved to Favorites: '+result.filename
   gallerySaveTimer=setTimeout(()=>{b.classList.remove('is-saved');label.textContent='Save';status.textContent='';b.disabled=false},1100)
  }catch(e){label.textContent='Save';status.textContent='Save failed.';b.disabled=false;failLive(e)}
@@ -4800,11 +4839,9 @@ function reconcileImages(records,images=[]){
  const ids=new Set([...latents,...images.filter(r=>r.decoded===undefined).map(r=>r.id)])
  const saved=new Set(images.map(r=>r.id+':'+!!r.decoded))
  const exists=(id,decoded)=>ids.has(id)||saved.has(id+':'+!!decoded)
- const previousSize=viewerSamples.length
- for(let i=viewerSamples.length-1;i>=0;i--){
-  const id=viewerSamples[i].file
-  if(id.length===32&&!exists(id,viewerSamples[i].decoded))viewerSamples.splice(i,1)
- }
+ // A transiently unavailable output folder must never erase the durable catalog.
+ missingBrowser.clear()
+ for(const item of viewerSamples)if(!exists(item.file,item.decoded))missingBrowser.add(browserKey(item))
  // A missing image is not permission to erase its saved recipe.
  for(const item of gallery){
   if(item.pending&&item.thumbnail&&!exists(item.thumbnail.record,false))delete item.thumbnail
@@ -4817,7 +4854,7 @@ function reconcileImages(records,images=[]){
  if(!gallery.some(g=>g.id===gallerySelected))gallerySelected=null
  storeGallery()
  renderGallery()
- if(viewerSamples.length!==previousSize)saveBrowserIndex()
+ if(appView==='viewer')renderViewer()
 }
 $('#parsePrompt').onclick=()=>$('#importBtn').click()
 async function startTimeline(){
@@ -4830,6 +4867,7 @@ async function startTimeline(){
   const state=await workspaceStorage.load()
   gallery=state.gallery
   savedTabId=loadSaves(state.saves)
+  restoreBrowser(state)
   importMeta(blankMetadata);repaint();workspaceReady=true
   if(workspaceTabs.length)loadTabState(workspaceTabs.find(t=>t.id===savedTabId)||workspaceTabs[0])
   else syncActiveTab()

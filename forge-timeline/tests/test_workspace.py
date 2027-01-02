@@ -32,6 +32,25 @@ class WorkspaceTests(unittest.TestCase):
     def command(self, data):
         return workspace_store.command(data, self.path)
 
+    def test_browser_history_is_atomic_and_private(self):
+        item = dict(file='d'*32, folder='txt2img', fields={}, name='render', decoded=False)
+        doc = json.loads(self.doc)
+        doc['saves']['browserAdd'] = [item, item]
+        write = dict(self.write, text=json.dumps(doc))
+        self.assertTrue(self.command(write)['browserSaved'])
+        self.command(write)
+        other = 'b'*32
+        self.command(dict(self.write, key=other))
+        self.assertEqual(self.command(dict(self.load, key=other))['browser'], [])
+        doc['saves']['browserAdd'] = [dict(item, file='e'*32)]
+        with self.assertRaises(workspace_store.Conflict):
+            self.command(dict(write, text=json.dumps(doc), revision='2'*32))
+        doc['saves']['browserAdd'].append(dict(item, file='invalid'))
+        with self.assertRaises(ValueError):
+            self.command(dict(write, text=json.dumps(doc), revision='2'*32, base=write['revision']))
+        self.assertEqual(self.command(self.load)['browser'], [item])
+        self.assertEqual(self.command(self.load)['revision'], write['revision'])
+
     def serve(self):
         server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         server.workspace_path = self.path

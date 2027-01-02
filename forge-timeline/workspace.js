@@ -98,6 +98,8 @@
    if(pc.revision!==null){
     if(rescue)throw Error('A PC workspace already exists. Leave the original page open to avoid replacing newer changes.')
     const state=parse(pc.text)
+    if(Array.isArray(pc.browser))this.browserSaved=true
+    if(pc.browser?.length)state.browser=pc.browser
     this.last=pc.text;this.committed=pc.revision
     return state
    }
@@ -155,6 +157,7 @@
     if(!write){this.committed=record.head;return}
     const reply=await this.send({action:'save',key:this.key,base:record.head,...write})
     if(reply.revision!==write.revision)throw Error('PC did not confirm the workspace save')
+    if(reply.browserSaved)this.browserSaved=true
     await this.journal(r=>{
      if(r.head===write.revision)return
      if(r.pending[0]?.revision!==write.revision)throw conflict()

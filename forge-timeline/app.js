@@ -4105,6 +4105,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')closeDockMenu(true)}
 window.addEventListener('resize',closeDockMenu);
 
 const viewerSamples=[];
+let indexingFolders=false
 let viewerFolder='all',viewerItem=null,browserItems=[],browserColumns=1,browserRowHeight=110,browserRendered='',browserFrame=0,browserScrollByFolder={};
 
 function viewerSelected(){return viewerItem||null}
@@ -4143,7 +4144,7 @@ function paintLightbox({preserveZoom=false}={}){
  const dims=isBrowser?item:item.spec;lightboxZoom.setImageSize(dims?.width,dims?.height,preserveZoom);
  if(isBrowser){
   let f=item.fields;img.alt=item.name;$('#viewerName').textContent=browserName(item);
-  $('#viewerSummary').textContent=f.Steps+' steps · '+f.Sampler+' / '+f['Schedule type']+' · CFG '+f['CFG scale']+' · '+item.width+'×'+item.height;
+  $('#viewerSummary').textContent=!f.Steps?'Generation metadata unavailable':f.Steps+' steps · '+f.Sampler+' / '+f['Schedule type']+' · CFG '+f['CFG scale']+' · '+item.width+'×'+item.height;
   $('#viewerMetadata').textContent=viewerMetadataText(item);
  }else{
   let f=item.spec;img.alt=item.transient?'Current preview at step '+f.step:item.branch+' render at step '+f.step;
@@ -4165,7 +4166,7 @@ function paintLightbox({preserveZoom=false}={}){
  const pngLink=$('#viewerOpenPNG'),src=isBrowser?viewerSrc(item,true):imageId?imagePath(imageId,decoded,fmt,true):item.src;pngLink.href=src;pngLink.textContent=src.startsWith('data:')?'Image':imageFormat(fmt).toUpperCase();
  // Browsers block top-level navigation to data URLs; download local inputs instead.
  if(src.startsWith('data:'))pngLink.download='timeline-source.'+(src.startsWith('data:image/jpeg')?'jpg':src.startsWith('data:image/webp')?'webp':'png');else pngLink.removeAttribute('download');
- $('#viewerImports').hidden=!isBrowser;syncViewerLocks();browserRendered='';scheduleBrowserWindow();
+ $('#viewerImports').hidden=!isBrowser||!!item.imageOnly;syncViewerLocks();browserRendered='';scheduleBrowserWindow();
 }
 function selectBrowserItem(item){if(!item)return;let index=browserItems.findIndex(i=>i.id===item.id);if(index>=0)openLightbox('browser',index)}
 function openGalleryImage(id){lightboxGallery=seedGallery().filter(g=>g.src).reverse();let index=lightboxGallery.findIndex(g=>g.id===id);if(index>=0)openLightbox('gallery',index)}
@@ -4394,6 +4395,10 @@ function attachImageZoom(surface,img,{swipe=false,onTap=null}={}){
 const lightboxZoom=attachImageZoom($('#lightboxStage'),$('#viewerImage'),{swipe:true,onTap:browserCloseDetail})
 const dockZoom=attachImageZoom($('#dockPreviewOpen'),$('#dockImage'))
 function buildBrowserItems(reset=false){
+ const settings=viewerFolder==='settings'
+ $('#viewerView').classList.toggle('index-settings',settings)
+ $('#browserSettings').hidden=!settings
+ $('#browserSettingsTab').setAttribute('aria-pressed',String(settings))
  let catalog=browserCatalog(),query=$('#browserSearch').value.trim().toLowerCase(),sort=$('#browserSort').value;
  browserItems=catalog.filter(i=>(viewerFolder==='all'||i.folder===viewerFolder)&&(!query||(browserName(i)+' '+i.name+' '+i.prompt+' '+Object.values(i.fields).join(' ')).toLowerCase().includes(query)));
  browserItems.sort((a,b)=>sort==='name'?browserName(a).localeCompare(browserName(b),undefined,{numeric:true}):sort==='oldest'?a.order-b.order:b.order-a.order);
@@ -4489,7 +4494,73 @@ async function importGalleryRecipe(id){
  }catch(e){failLive(e)}
  finally{viewerImportBusy=false;syncViewerLocks()}
 }
-document.querySelectorAll('[data-viewer-folder]').forEach(b=>b.onclick=()=>{browserScrollByFolder[viewerFolder]=$('#browserScroll').scrollTop;viewerFolder=b.dataset.viewerFolder;browserCloseDetail();buildBrowserItems(true);$('#browserScroll').scrollTop=browserScrollByFolder[viewerFolder]||0;scheduleBrowserWindow()});
+function openBrowserFolder(folder){
+ browserScrollByFolder[viewerFolder]=$('#browserScroll').scrollTop
+ viewerFolder=folder
+ browserCloseDetail()
+ buildBrowserItems(true)
+ $('#browserScroll').scrollTop=browserScrollByFolder[folder]||0
+ scheduleBrowserWindow()
+}
+document.querySelectorAll('[data-viewer-folder]').forEach(b=>b.onclick=()=>openBrowserFolder(b.dataset.viewerFolder))
+$('#browserSettingsTab').onclick=()=>openBrowserFolder('settings')
+document.querySelectorAll('[data-index-folder]').forEach(b=>b.onclick=()=>indexBrowserFolders(b.dataset.indexFolder))
+async function indexBrowserFolders(target){
+ if(indexingFolders)return
+ const status=$('#browserIndexStatus'),buttons=document.querySelectorAll('[data-index-folder]')
+ const results=[]
+ indexingFolders=true
+ buttons.forEach(b=>b.disabled=true)
+ try{
+  for(const folder of target==='all'?['txt2img','img2img','saved']:[target]){
+   let added=0,restored=0,skipped=0
+   const progress=message=>status.textContent=[...results,folder+' · '+message].join('\n')
+   try{
+    if(!workspaceReady||workspaceLoading)throw Error('Wait for the PC workspace to load.')
+    progress('Scanning…')
+    const request={action:'indexFolder',folder}
+    const {files}=await apiLive(request)
+    if(!Array.isArray(files))throw Error('Update and restart Forge to enable indexing.')
+    const fresh=[]
+    for(const ref of files){
+     const key=browserKey({...ref,folder})
+     if(!browserKeys.has(key))fresh.push(ref)
+     else if(missingBrowser.delete(key))restored++
+    }
+    galleryRevision++
+    for(let start=0;start<fresh.length;start+=24){
+     const items=fresh.slice(start,start+24)
+     progress('Reading '+(start+1)+' of '+fresh.length+'…')
+     const {entries}=await apiLive({...request,items})
+     skipped+=items.length-entries.length
+     for(const {metadata:text,...image} of entries){
+      if(browserKeys.has(browserKey(image)))continue
+      let m
+      try{m=metadata(text)}catch{} // Images without recipes remain viewable.
+      const fields=m?.fields||{}
+      if(rememberBrowserItem({...image,fields,prompt:m?.pos||'',negative:m?.negative||'',
+          imageOnly:!m,strength:Number(fields['Img2img denoising strength']??fields['Denoising strength']??.5)}))added++
+      else skipped++
+     }
+     galleryRevision++
+     scheduleWorkspaceSave()
+    }
+    if(pendingBrowser.size){
+     progress('Saving to PC…')
+     persistSaves()
+     await workspaceStorage.lastSave
+     if(pendingBrowser.size&&[...pendingBrowser.values()].some(i=>i.folder===folder))throw Error('Save pending. Keep this page open and retry.')
+    }
+    results.push(folder+' · '+files.length+' found, '+added+' added, '+restored+' restored, '+skipped+' skipped')
+   }catch(error){results.push(folder+' · '+error.message)}
+   if(appView==='viewer')buildBrowserItems()
+  }
+ }finally{
+  status.textContent=results.join('\n')
+  buttons.forEach(b=>b.disabled=false)
+  indexingFolders=false
+ }
+}
 $('#viewerToTxt').onclick=()=>importViewerImage('recipe');
 $('#viewerToImg').onclick=()=>importViewerImage('img2img');
 $('#viewerRemoveGallery').onclick=()=>removeGalleryImage(lightboxGallery[lightboxIndex]?.id)

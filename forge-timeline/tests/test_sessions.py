@@ -12,6 +12,46 @@ C=dict(prompt='glass',negative_prompt='',steps=30,width=864,height=488,cfg_scale
 
 
 class Tests(unittest.TestCase):
+    def test_browser_index_reopens_outputs_and_favorites(self):
+        import tempfile
+        from unittest.mock import patch
+        from PIL import Image, PngImagePlugin
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(api['copy_favorite'].__globals__, favorite_directory=lambda: Path(tmp)/'favorites'):
+            root = Path(tmp)
+            favorites = root/'favorites'
+            favorites.mkdir()
+            disk = api['TimelineOutputs'](root)
+            sessions = api['Sessions'](outputs=disk)
+            uid = 'a'*32
+            info = PngImagePlugin.PngInfo()
+            info.add_text('parameters', 'forest\nSteps: 20, Seed: 300')
+            original = root/'txt2img'/('tl-'+uid+'.png')
+            Image.new('RGB', (32,24)).save(original, pnginfo=info)
+            data = original.read_bytes()
+            (favorites/('tl-'+uid+'-2.png')).write_bytes(data)
+            (favorites/'unrelated.png').write_bytes(data)
+            (original.parent/('tl-'+uid+'-display.png')).write_bytes(data)
+            (root/'img2img'/('tl-'+uid+'-latent.png')).write_bytes(data)
+            (root/'img2img'/('tl-'+'b'*32+'.png')).write_bytes(b'corrupt')
+            for folder in ('txt2img','img2img','saved'):
+                request = dict(action='indexFolder', folder=folder)
+                refs = sessions.command(request)['files']
+                self.assertEqual(len(refs), 2 if folder == 'img2img' else 1)
+                entries = sessions.command(dict(request, items=refs))['entries']
+                self.assertEqual(len(entries), 1)
+                self.assertEqual(entries[0]['width'], 32)
+                self.assertEqual(entries[0]['decoded'], folder=='img2img')
+                self.assertIn('Seed: 300', entries[0]['metadata'])
+            with self.assertRaises(ValueError):
+                sessions.command(dict(request, folder='../'))
+            with self.assertRaises(ValueError):
+                sessions.command(dict(request, items=refs*25))
+            original.unlink()
+            reboot = api['TimelineOutputs'](root)
+            self.assertEqual(reboot.lookup(uid), (data, 'png'))
+            self.assertEqual(len(reboot.available([uid])), 2)
+
+
     def test_favorites_save_original_bytes_and_unique_names_while_sampling(self):
         import tempfile, io
         from unittest.mock import patch

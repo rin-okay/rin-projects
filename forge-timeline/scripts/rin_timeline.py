@@ -1577,6 +1577,7 @@ class TimelineOutputs:
     def __init__(self, root):
         self.root = Path(root)
         self.paths = {}
+        self.favorites = {}
         self.temporary = {}
         self.lock = threading.RLock()
         for name in ('txt2img', 'img2img', 'checkpoints', 'display'):
@@ -1590,6 +1591,77 @@ class TimelineOutputs:
                 self.paths[uid, bool(match[2]), bool(match[3])] = path
                 if name == 'checkpoints':
                     self.temporary[uid] = path.parent.name
+
+        # Favorites can survive deletion of the original output.
+        try:
+            self.scan_folder('saved')
+        except (ImportError, AttributeError, ValueError, OSError):
+            pass  # Forge settings may not be available yet.
+
+    def scan_folder(self, folder):
+        if folder not in ('txt2img', 'img2img', 'saved'):
+            raise ValueError('Unknown Timeline folder')
+        directory = favorite_directory() if folder == 'saved' else self.root/folder
+        found = {}
+        for path in directory.glob('tl-*'):
+            match = re.fullmatch(r'tl-([a-f0-9]{32})(-latent)?(?:-([0-9]+))?[.]([a-z]+)', path.name)
+            if not match or match[4] not in IMAGE_TYPES or (match[3] and folder != 'saved'):
+                continue
+            try:
+                if path.is_symlink() or not path.is_file():
+                    continue
+                modified = path.stat().st_mtime_ns
+            except OSError:
+                continue
+            key = (match[1], bool(match[2]), False)
+            # The highest numbered copy follows a filename collision in Favorites.
+            rank = (int(match[3] or 1), modified)
+            if key not in found or rank > found[key][0]:
+                found[key] = (rank, path)
+        with self.lock:
+            paths = {key: pair[1] for key, pair in found.items()}
+            if folder == 'saved':
+                self.favorites = paths
+            else:
+                self.paths.update(paths)
+        return [dict(file=k[0], decoded=k[1]) for k in sorted(found, key=lambda k: found[k][0][1])]
+
+    def index_folder(self, request):
+        from PIL import Image
+        folder = request.get('folder')
+        if folder not in ('txt2img', 'img2img', 'saved'):
+            raise ValueError('Unknown Timeline folder')
+        if 'items' not in request:
+            return dict(files=self.scan_folder(folder))
+        items = request['items']
+        if not isinstance(items, list) or len(items) > 24:
+            raise ValueError('Invalid index batch')
+        entries = []
+        for ref in items:
+            if (not isinstance(ref, dict) or not isinstance(ref.get('file'), str)
+                    or not re.fullmatch('[a-f0-9]{32}', ref['file']) or type(ref.get('decoded')) is not bool):
+                raise ValueError('Invalid index reference')
+            key = (ref['file'], ref['decoded'], False)
+            with self.lock:
+                path = (self.favorites if folder == 'saved' else self.paths).get(key)
+            if not path or (folder != 'saved' and path.parent != self.root/folder) or path.is_symlink():
+                continue
+            try:
+                with Image.open(path) as image:
+                    width, height = image.size
+                    info = image.info.get('parameters')
+                    if not info:
+                        try:
+                            from modules.images import read_info_from_image
+                            info, _ = read_info_from_image(image)
+                        except Exception:
+                            info = None
+            except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+                continue
+            entries.append(dict(file=key[0], decoded=key[1], folder=folder, name=path.stem,
+                                format=path.suffix[1:], width=width, height=height,
+                                metadata=info if isinstance(info, str) and len(info)<=512*1024 else ''))
+        return dict(entries=entries)
 
     def save(self, uid, record, owner, decoded=False):
         permanent = decoded or record.get('sigma') == 0
@@ -1626,7 +1698,10 @@ class TimelineOutputs:
     def lookup(self, uid, decoded=False, display=False):
         with self.lock:
             path = self.paths.get((uid, decoded, display)) or self.paths.get((uid, decoded, False))
-        if path:
+            favorite = self.favorites.get((uid, decoded, False))
+        for path in (path, favorite):
+            if not path or path.is_symlink():
+                continue
             try:
                 return path.read_bytes(), path.suffix[1:]
             except FileNotFoundError:
@@ -1636,7 +1711,8 @@ class TimelineOutputs:
     def available(self, ids):
         with self.lock:
             return [dict(id=uid, decoded=decoded) for uid in set(ids) for decoded in (False, True)
-                    if (path := self.paths.get((uid, decoded, False))) and path.is_file()]
+                    if any(path and not path.is_symlink() and path.is_file()
+                               for path in (self.paths.get((uid, decoded, False)), self.favorites.get((uid, decoded, False))))]
 
     def discard(self, uid):
         with self.lock:
@@ -1708,6 +1784,10 @@ class Sessions:
         return copy_favorite(data, fmt, uid, decoded)
 
     def command(self, d):
+        if d.get('action') == 'indexFolder':
+            if not self.outputs:
+                raise ValueError('Timeline disk storage is unavailable')
+            return self.outputs.index_folder(d)
         if d.get('action') == 'saveFavorite':
             return self.save_favorite(d)
         with self.lock:
@@ -1944,9 +2024,9 @@ def mount(demo, app):
                     if payload.get('action') == 'schedulerGrid':
                         from starlette.concurrency import run_in_threadpool
                         return await run_in_threadpool(scheduler_grid, payload)
-                    if payload.get('action') == 'saveFavorite':
+                    if payload.get('action') in ('saveFavorite', 'indexFolder'):
                         from starlette.concurrency import run_in_threadpool
-                        return await run_in_threadpool(sessions.save_favorite,payload)
+                        return await run_in_threadpool(sessions.command,payload)
                     return sessions.command(payload)
             except (ValueError,TypeError) as exc:
                 raise HTTPException(400,str(exc))

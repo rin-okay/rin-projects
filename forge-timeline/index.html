@@ -54,7 +54,17 @@
    <button type="button" data-viewer-folder="txt2img" aria-pressed="false"><span class="folder-icon" aria-hidden="true"></span>txt2img <span class="folder-count"></span></button>
    <button type="button" data-viewer-folder="img2img" aria-pressed="false"><span class="folder-icon" aria-hidden="true"></span>img2img <span class="folder-count"></span></button>
    <button type="button" data-viewer-folder="saved" aria-pressed="false"><span class="folder-icon" aria-hidden="true"></span>saved <span class="folder-count"></span></button>
+   <button type="button" id="browserSettingsTab" aria-pressed="false" aria-controls="browserSettings">Settings</button>
   </nav>
+  <section id="browserSettings" hidden aria-label="Browser settings">
+   <h3>Index folders</h3>
+   <p>Find Timeline images on this PC and add missing entries to this workspace. Includes images from other workspaces using these folders. Original files stay unchanged.</p>
+   <button type="button" data-index-folder="all">Index all folders</button>
+   <div><span>txt2img</span><button type="button" data-index-folder="txt2img">Index txt2img</button></div>
+   <div><span>img2img</span><button type="button" data-index-folder="img2img">Index img2img</button></div>
+   <div><span>saved · Forge Favorites</span><button type="button" data-index-folder="saved">Index saved</button></div>
+   <output id="browserIndexStatus" role="status" aria-live="polite"></output>
+  </section>
   <div class="browser-main">
    <small id="browserIndexWarning" role="status" hidden>Could not save the image list to the PC. Keep this page open and check the workspace status.</small>
    <div class="browser-path"><b id="browserPath">Images</b><span id="browserCount"></span></div>

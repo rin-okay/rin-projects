@@ -784,3 +784,18 @@ html{scrollbar-color:#5d3b62 var(--bg-soft)}
 .row:has(>.roll-seed)>input{flex:1;min-width:0}
 
 #extra [hidden]{display:none!important}
+
+#viewerView.index-settings .browser-toolbar,#viewerView.index-settings .browser-main,#browserSettings[hidden]{display:none}
+#browserSettings{flex:1;min-width:0;overflow:auto;padding:14px;overscroll-behavior:contain}
+#browserSettings>*{max-width:540px}
+#browserSettings h3{margin:0 0 8px;font-size:16px}
+#browserSettings p,#browserIndexStatus{font-size:13px;line-height:1.5;margin:8px 0 14px;display:block}
+#browserSettings div{display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid var(--line);padding:10px 0;font-size:13px}
+#browserSettings button{min-height:38px;padding:6px 12px;white-space:nowrap}
+#browserSettings>button{width:100%;background:var(--plum);color:var(--accent);border-color:var(--focus)}
+#browserIndexStatus{white-space:pre-line;overflow-wrap:anywhere}
+@media(max-width:540px){
+ .viewer-folders .folder-icon{display:none}
+ .viewer-folders button{justify-content:center;flex-direction:column;gap:1px;height:42px;line-height:1.15}
+ .viewer-folders .folder-count{margin:0}
+}

@@ -12,6 +12,28 @@ C=dict(prompt='glass',negative_prompt='',steps=30,width=864,height=488,cfg_scale
 
 
 class Tests(unittest.TestCase):
+    def test_thumbnail_cache(self):
+        import tempfile, io
+        from PIL import Image
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            disk = api['TimelineOutputs'](root)
+            uid='7'*32
+            path=root/'txt2img'/('tl-'+uid+'.png')
+            Image.new('RGB',(1024,512),'blue').save(path)
+            disk.scan_folder('txt2img')
+            jpg=disk.thumbnail(uid,False)
+            with Image.open(io.BytesIO(jpg)) as image:
+                self.assertEqual(image.size,(320,160))
+                self.assertEqual(image.format,'JPEG')
+            with patch.object(Image,'open',side_effect=AssertionError('unnecessary decode')):
+                self.assertEqual(api['TimelineOutputs'](root).thumbnail(uid,False),jpg)
+            Image.new('RGB',(320,512),'red').save(path)
+            self.assertNotEqual(disk.thumbnail(uid,False),jpg)
+            path.unlink()
+            self.assertIsNone(disk.thumbnail(uid,False))
+
     def test_browser_index_reopens_outputs_and_favorites(self):
         import tempfile
         from unittest.mock import patch

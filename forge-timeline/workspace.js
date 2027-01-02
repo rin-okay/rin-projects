@@ -93,7 +93,9 @@
    const local=await this.journal()
    this.key=local.key;this.tail=latest(local)
    if(local.pending.length)await this.flush()
-   const pc=await this.send({action:'load',key:this.key})
+   const pc=await this.send({action:'load',key:this.key,paged:true})
+   this.paged=!!pc.paged
+   if(this.paged)this.browserSaved=true
    if(pc.revision!==this.tail)throw Error('PC workspace missing or changed. Check the companion and reload. No data was overwritten.')
    if(pc.revision!==null){
     if(rescue)throw Error('A PC workspace already exists. Leave the original page open to avoid replacing newer changes.')
@@ -109,7 +111,7 @@
    const text=JSON.stringify(state)
    parse(text)
    await this.save(text,true)
-   const verified=await this.send({action:'load',key:this.key})
+   const verified=await this.send({action:'load',key:this.key,paged:true})
    if(verified.revision!==this.tail||verified.text!==text)throw Error('PC migration verification failed. Browser copies retained.')
    return state
   }

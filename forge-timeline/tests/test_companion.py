@@ -18,6 +18,12 @@ class Backend(BaseHTTPRequestHandler):
         # Consume command uploads before closing the socket to avoid a TCP reset.
         if self.path=='/command' and self.command=='POST':
             self.rfile.read(int(self.headers['Content-Length']))
+        if self.path.startswith('/thumb-'):
+            self.send_response(200)
+            self.send_header('Content-Type','image/jpeg')
+            self.end_headers()
+            self.wfile.write(b'cached-jpeg')
+            return
         if self.path=='/metadata':
             assert self.headers.get_content_type()=='application/octet-stream'
             body=self.rfile.read(int(self.headers['Content-Length']))
@@ -50,6 +56,14 @@ class TestCompanion(unittest.TestCase):
             self.addCleanup(server.shutdown)
             threading.Thread(target=server.serve_forever,daemon=True).start()
         self.url=f'http://127.0.0.1:{self.web.server_port}'
+
+    def test_thumbnail_proxy(self):
+        with urlopen(self.url+'/thumb-'+'a'*32+'-latent') as r:
+            self.assertEqual(r.read(),b'cached-jpeg')
+            self.assertEqual(r.headers['Cache-Control'],'private, max-age=86400')
+            self.assertEqual(r.headers['Content-Type'],'image/jpeg')
+        with self.assertRaises(HTTPError):
+            urlopen(self.url+'/thumb-invalid')
 
     def test_metadata_upload(self):
         import json

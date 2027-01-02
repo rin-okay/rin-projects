@@ -1,5 +1,6 @@
 """Run alongside Forge with Python 3.10+. No pip packages required."""
 import argparse
+import threading
 import workflow
 import workspace_store
 import gzip
@@ -24,6 +25,41 @@ def node_scripts():
             if re.fullmatch('[a-z][a-z0-9_]*', name) and script.is_file():
                 scripts.setdefault('/nodes/'+name+'/node.js', script)
     return scripts
+
+
+_index_lock = threading.Lock()
+_indexes = {}
+
+
+def browser_index(server, payload):
+    key = workspace_store.token(payload.get('key'))
+    folder = payload.get('folder')
+    if folder not in workspace_store.FOLDERS:
+        raise ValueError('Invalid folder')
+    slot = key, folder
+    with _index_lock:
+        job = _indexes.get(slot)
+        if payload.get('action') == 'browserStatus':
+            if not job:
+                raise ValueError('Unknown index')
+            return job.copy()
+        if job and not job['done']:
+            return job.copy()
+        if any(not j['done'] for j in _indexes.values()):
+            return dict(done=True,error='Another folder is being indexed. Try again shortly.')
+        _indexes.clear()
+        job = _indexes[slot] = dict(done=False,found=0,added=0,skipped=0,remaining=0)
+
+        def run():
+            try:
+                workspace_store.scan_browser(key,getattr(server,'workspace_path',None),folder,
+                                             server.workflow.bridge,job)
+            except Exception as exc:
+                job['error'] = str(exc)
+            finally:
+                job['done'] = True
+        threading.Thread(target=run,daemon=True).start()
+        return job.copy()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -56,7 +92,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Encoding','gzip')
             self.send_header('Vary','Accept-Encoding')
         self.send_header('Content-Length',str(len(data)))
-        self.send_header('Cache-Control','private, max-age=60' if filename else 'no-store')
+        cache = 'private, max-age=60' if filename else 'no-store'
+        if self.path.startswith('/thumb-') and code==200 and mime=='image/jpeg':
+            cache = 'private, max-age=86400'
+        self.send_header('Cache-Control',cache)
         if filename:
             self.send_header('Content-Disposition',f'inline; filename="{filename}"')
             self.send_header('Accept-Ranges','bytes')
@@ -137,7 +176,10 @@ class Handler(BaseHTTPRequestHandler):
                 except (ValueError,RecursionError,OSError,EOFError,zlib.error):
                     return self.reply(400,b'{"detail":"Invalid workspace upload"}')
                 try:
-                    result=workspace_store.command(payload,getattr(self.server,'workspace_path',None))
+                    if isinstance(payload,dict) and payload.get('action') in ('browserIndex','browserStatus'):
+                        result=browser_index(self.server,payload)
+                    else:
+                        result=workspace_store.command(payload,getattr(self.server,'workspace_path',None))
                     return self.reply(200,json.dumps(result,ensure_ascii=False).encode())
                 except workspace_store.Conflict:
                     return self.reply(409,b'{"detail":"Workspace changed in another page. Reload before editing."}')
@@ -151,7 +193,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200,json.dumps(result).encode())
                 except (ValueError,TypeError,KeyError,AttributeError) as exc:
                     return self.reply(409,json.dumps(dict(detail=str(exc))).encode())
-        elif self.command not in ('GET','HEAD') or not re.fullmatch(r'/(state|[0-9a-f]{32}(?:-latent)?(?:-display)?(?:\.(?:png|jpg|jpeg|webp|avif|jxl|heif))?)',self.path):
+        elif self.command not in ('GET','HEAD') or not re.fullmatch(r'/(state|thumb-[0-9a-f]{32}(?:-latent)?|[0-9a-f]{32}(?:-latent)?(?:-display)?(?:\.(?:png|jpg|jpeg|webp|avif|jxl|heif))?)',self.path):
             return self.reply(404,b'{}')
         backend_path=re.sub(r'\.(png|jpg|jpeg|webp|avif|jxl|heif)$','',self.path)
         req=request.Request(self.server.target+backend_path,body,headers={

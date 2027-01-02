@@ -356,6 +356,11 @@ function persistSaves(){
   const saved=workspaceStorage.save(text)
   saved.then(()=>{
    for(const item of browserAdd)pendingBrowser.delete(browserKey(item))
+   if(browserAdd.length&&workspaceStorage.paged){
+    viewerSamples.length=0;browserKeys.clear();missingBrowser.clear()
+    for(const [key,item] of pendingBrowser){browserKeys.add(key);viewerSamples.push(item)}
+    invalidateBrowser()
+   }
    if(sequence!==saveSequence)return
    notice.textContent='Saved on PC. Exact resume requires the active Forge session.'
    workspaceError=false
@@ -2460,7 +2465,7 @@ function rememberBrowserItem(item,stored=false){
 function restoreBrowser(state){
  for(const item of state.browser||[])rememberBrowserItem(item,true)
  // Older snapshots and a retry after an interrupted migration may overlap.
- for(const item of state.saves.browserAdd||[])rememberBrowserItem(item)
+ if(!workspaceStorage.paged)for(const item of state.saves.browserAdd||[])rememberBrowserItem(item)
  try{
   const old=localStorage.getItem('timeline-browser-v2')
   if(old){
@@ -2487,7 +2492,7 @@ function addToBrowser(id,folder,decoded=false,snapshot=null,source=config){
  if(!rememberBrowserItem(item))return
  galleryRevision++
  scheduleWorkspaceSave()
- if(!workspaceLoading&&appView==='viewer')renderViewer()
+ if(!workspaceStorage?.paged&&!workspaceLoading&&appView==='viewer')renderViewer()
 }
 function resetRun({keepDisplay=false}={}){if(config)$('#liveMessage').hidden=true;
  if(liveLock)return
@@ -4114,16 +4119,158 @@ function browserName(item){return item.filename||item.name+'.'+imageFormat(item.
 function browserCatalog(){
  return viewerSamples.filter(item=>!missingBrowser.has(browserKey(item))).map((item,order)=>({...item,id:item.file+'-'+item.folder+(item.decoded?'-latent':''),filename:item.name+'.'+imageFormat(item.format),order}))
 }
+// Each view holds only a few pages, even when the scrollbar spans the whole library.
+const browserViews=new Map(),browserDetails=new Map(),pageSize=64
+let browserView=null,browserNavigation=0,browserSearchTimer,browserPrefetch,browserDirty=false
+function boundedPut(cache,key,value,limit){
+ cache.delete(key);cache.set(key,value)
+ if(cache.size>limit)cache.delete(cache.keys().next().value)
+ return value
+}
+function browserRequest(data){
+ return workspaceStorage.send({...data,key:workspaceStorage.key})
+}
+function browserError(error){
+ $('#browserCount').textContent='Could not load images'
+ $('#browserEmpty').textContent='Select the folder again to retry.'
+ failLive(error)
+}
+function invalidateBrowser(){
+ browserViews.clear()
+ browserDirty=true
+ if(appView!=='viewer'||!browserView)return
+ if(browserView.items.length&&($('#browserScroll').scrollTop>0||!$('#browserDetail').hidden)){
+  $('#browserRefresh').hidden=false
+  return
+ }
+ buildBrowserItems()
+}
+$('#browserRefresh').onclick=()=>buildBrowserItems(true)
+function showBrowserPage(view){
+ if(view!==browserView)return
+ browserItems=view.items
+ document.querySelectorAll('[data-viewer-folder]').forEach(b=>{
+  b.querySelector('.folder-count').textContent=(view.counts[b.dataset.viewerFolder]||0).toLocaleString()
+ })
+ $('#browserCount').textContent=view.items.length.toLocaleString()+' images'
+ $('#browserEmpty').textContent='No matching images'
+ layoutBrowser()
+ if(view.restore!==null){
+  $('#browserScroll').scrollTop=view.restore;view.restore=null
+  scheduleBrowserWindow()
+ }
+}
+function getBrowserPage(view,page){
+ if(page<0||view.version!=null&&page*pageSize>=view.items.length)return Promise.resolve()
+ if(view.pages.has(page)){
+  const existing=view.pages.get(page)
+  view.pages.delete(page);view.pages.set(page,existing)
+  return Promise.resolve()
+ }
+ if(view.inflight.has(page))return view.inflight.get(page)
+ const offset=page*pageSize
+ const promise=browserRequest({action:'browserPage',...view.params,version:view.version,offset}).then(reply=>{
+  const initial=view.version==null
+  if(initial){
+   view.version=reply.version;view.items.length=reply.total;view.counts=reply.counts
+  }
+  reply.items.forEach((item,i)=>{
+   view.items[offset+i]={...item,index:offset+i,id:browserKey(item)}
+  })
+  view.pages.set(page,true)
+  if(view.pages.size>(view.capacity||6)){
+   const oldest=view.pages.keys().next().value
+   view.pages.delete(oldest)
+   for(let i=oldest*pageSize;i<(oldest+1)*pageSize;i++)delete view.items[i]
+  }
+  if(view!==browserView)return
+  if(initial)showBrowserPage(view)
+  else{browserRendered='';scheduleBrowserWindow()}
+ }).finally(()=>view.inflight.delete(page))
+ view.inflight.set(page,promise)
+ return promise
+}
+function switchBrowserQuery(reset){
+ const params={folder:viewerFolder,sort:$('#browserSort').value||'newest',query:$('#browserSearch').value.trim()}
+ const key=JSON.stringify(params)
+ let view=browserViews.get(key)
+ if(!view)view={params,items:{length:0},pages:new Map(),inflight:new Map()}
+ boundedPut(browserViews,key,view,5)
+ if(browserView!==view)browserNavigation++
+ browserView=view;browserDirty=false;$('#browserRefresh').hidden=true
+ view.restore=reset?0:$('#browserScroll').scrollTop
+ $('#browserPath').textContent='Images'+(viewerFolder==='all'?'':' / '+viewerFolder)
+ if(view.version!=null){showBrowserPage(view);return}
+ browserItems=view.items
+ $('#browserEmpty').textContent='Loading images…'
+ $('#browserCount').textContent=''
+ layoutBrowser()
+ return getBrowserPage(view,0).catch(e=>{if(view===browserView)browserError(e)})
+}
+function loadBrowserRows(start,end){
+ const view=browserView
+ if(!view||view.version==null||end<=start)return
+ const first=Math.floor(start/pageSize),last=Math.floor((end-1)/pageSize)
+ view.capacity=Math.max(6,last-first+4)
+ const report=e=>{if(view===browserView)browserError(e)}
+ for(let page=first;page<=last;page++){
+  if(view.inflight.size>=3&&!view.pages.has(page))break
+  getBrowserPage(view,page).catch(report)
+ }
+ clearTimeout(browserPrefetch)
+ browserPrefetch=setTimeout(()=>{
+  if(view!==browserView||appView!=='viewer'||view.inflight.size)return
+  const next=end%pageSize>pageSize/2||end%pageSize===0?last+1:first-1
+  getBrowserPage(view,next).catch(()=>{})
+ },100)
+}
+async function browserDetail(view,index){
+ const page=Math.floor(index/pageSize)
+ await getBrowserPage(view,page)
+ const summary=view.items[index]
+ if(!summary)throw Error('Image unavailable. Reopen this folder.')
+ const key=summary.position
+ if(browserDetails.has(key))return browserDetails.get(key)
+ const {item}=await browserRequest({action:'browserDetail',position:key})
+ if('metadata' in item){
+  let m
+  try{m=metadata(item.metadata)}catch{}
+  item.fields=m?.fields||{};item.prompt=m?.pos||'';item.negative=m?.negative||''
+  item.imageOnly=!m
+  item.strength=Number(item.fields['Img2img denoising strength']??item.fields['Denoising strength']??.5)
+  delete item.metadata
+ }
+ return boundedPut(browserDetails,key,{...summary,...item},12)
+}
+async function openBrowserImage(index,moving=false){
+ const view=browserView,token=++browserNavigation
+ try{
+  const item=await browserDetail(view,index)
+  if(token!==browserNavigation||view!==browserView||appView!=='viewer')return
+  const summary=view.items[index]
+  view.items[index]=item
+  try{
+   if(moving){lightboxIndex=index;paintLightbox({preserveZoom:true})}
+   else openLightbox('browser',index)
+  }finally{view.items[index]=summary}
+  // Prime both neighbors without downloading full-size images.
+  for(const neighbor of [index+1,index-1])if(neighbor>=0&&neighbor<view.items.length){
+   browserDetail(view,neighbor).catch(()=>{})
+  }
+ }catch(e){if(token===browserNavigation)browserError(e)}
+}
 let dockFollower=null
 let lightboxMode='browser',lightboxGallery=[],lightboxIndex=0;
 function browserCloseDetail(){
+ browserNavigation++
  let detail=$('#browserDetail');if(detail.hidden)return;
  dockFollower=null;detail.hidden=true;lightboxZoom.reset();
  if(lightboxMode==='browser'&&viewerItem&&appView==='viewer'){
-  let index=browserItems.findIndex(i=>i.id===viewerItem.id),box=$('#browserScroll'),top=Math.floor(index/browserColumns)*browserRowHeight;
+  let index=viewerItem.index??browserItems.findIndex(i=>i.id===viewerItem.id),box=$('#browserScroll'),top=Math.floor(index/browserColumns)*browserRowHeight;
   if(index>=0&&(top<box.scrollTop||top+browserRowHeight>box.scrollTop+box.clientHeight))box.scrollTop=Math.max(0,top-browserRowHeight);
  }
  viewerItem=null;browserRendered='';scheduleBrowserWindow();
+ if(browserDirty&&appView==='viewer'&&$('#browserRefresh').hidden)buildBrowserItems()
  endPopout(detail,appView==='viewer'?$('#browserScroll'):$('#dockPreviewOpen'));
 }
 function lightboxItems(){return lightboxMode==='browser'?browserItems:lightboxGallery}
@@ -4168,7 +4315,7 @@ function paintLightbox({preserveZoom=false}={}){
  if(src.startsWith('data:'))pngLink.download='timeline-source.'+(src.startsWith('data:image/jpeg')?'jpg':src.startsWith('data:image/webp')?'webp':'png');else pngLink.removeAttribute('download');
  $('#viewerImports').hidden=!isBrowser||!!item.imageOnly;syncViewerLocks();browserRendered='';scheduleBrowserWindow();
 }
-function selectBrowserItem(item){if(!item)return;let index=browserItems.findIndex(i=>i.id===item.id);if(index>=0)openLightbox('browser',index)}
+function selectBrowserItem(item){if(!item)return;if(browserView)return openBrowserImage(item.index);let index=browserItems.findIndex(i=>i.id===item.id);if(index>=0)openLightbox('browser',index)}
 function openGalleryImage(id){lightboxGallery=seedGallery().filter(g=>g.src).reverse();let index=lightboxGallery.findIndex(g=>g.id===id);if(index>=0)openLightbox('gallery',index)}
 let galleryRestoreRevision=0
 async function restoreGalleryImage(id,{keepViewer=false,transient=null}={}){
@@ -4259,6 +4406,7 @@ $('#dockPreviewOpen').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key==
 function moveLightbox(delta){
  if($('#browserDetail').hidden)return;
  let index=lightboxIndex+delta;if(index<0||index>=lightboxItems().length)return
+ if(lightboxMode==='browser'&&browserView)return openBrowserImage(index,true)
  dockFollower=null;lightboxIndex=index;paintLightbox({preserveZoom:true});
  if(lightboxMode!=='gallery')return
  // A swipe or arrow is a checkpoint selection, not merely an image change.
@@ -4399,6 +4547,13 @@ function buildBrowserItems(reset=false){
  $('#viewerView').classList.toggle('index-settings',settings)
  $('#browserSettings').hidden=!settings
  $('#browserSettingsTab').setAttribute('aria-pressed',String(settings))
+ document.querySelectorAll('[data-viewer-folder]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.viewerFolder===viewerFolder)))
+ if(settings){browserView=null;browserNavigation++;return}
+ if(workspaceStorage?.paged){
+  if(!$('#browserDetail').hidden&&lightboxMode==='browser')return
+  if(!reset&&browserDirty&&!$('#browserRefresh').hidden&&browserView?.params.folder===viewerFolder)return
+  return switchBrowserQuery(reset)
+ }
  let catalog=browserCatalog(),query=$('#browserSearch').value.trim().toLowerCase(),sort=$('#browserSort').value;
  browserItems=catalog.filter(i=>(viewerFolder==='all'||i.folder===viewerFolder)&&(!query||(browserName(i)+' '+i.name+' '+i.prompt+' '+Object.values(i.fields).join(' ')).toLowerCase().includes(query)));
  browserItems.sort((a,b)=>sort==='name'?browserName(a).localeCompare(browserName(b),undefined,{numeric:true}):sort==='oldest'?a.order-b.order:b.order-a.order);
@@ -4409,7 +4564,7 @@ function buildBrowserItems(reset=false){
  browserRendered='';layoutBrowser();
 }
 function layoutBrowser(){
- if(appView!=='viewer')return;
+ if(appView!=='viewer'||viewerFolder==='settings')return;
  let box=$('#browserScroll'),width=box.clientWidth;
  if(!width)return;
  browserColumns=Math.max(1,Math.floor((width-10+4)/(Number($('#browserDensity').value)+4)));
@@ -4423,12 +4578,40 @@ function layoutBrowser(){
 }
 function scheduleBrowserWindow(){if(!browserFrame)browserFrame=requestAnimationFrame(()=>{browserFrame=0;drawBrowserWindow()})}
 function drawBrowserWindow(){
- if(appView!=='viewer')return;
+ if(appView!=='viewer'||viewerFolder==='settings')return;
  let box=$('#browserScroll'),windowEl=$('#browserWindow'),n=browserItems.length,rows=Math.ceil(n/browserColumns);
  let first=Math.max(0,Math.floor(box.scrollTop/browserRowHeight)-3),last=Math.min(rows,Math.ceil((box.scrollTop+box.clientHeight)/browserRowHeight)+3);
  let start=first*browserColumns,end=Math.min(n,last*browserColumns),key=[start,end,browserColumns,viewerItem?.id].join(':');
  if(browserRendered!==key){browserRendered=key;windowEl.style.top=(first*browserRowHeight+3)+'px';
- windowEl.innerHTML=browserItems.slice(start,end).map((item,i)=>'<button type="button" class="browser-thumb" data-browser-index="'+(start+i)+'" aria-label="'+esc(browserName(item))+'" aria-selected="'+String(viewerItem?.id===item.id)+'"><img src="'+esc(viewerSrc(item))+'" decoding="async" alt=""><span>'+esc(browserName(item))+'</span></button>').join('')}
+ if(browserView)loadBrowserRows(start,end)
+ const old=new Map(Array.from(windowEl.children,b=>[b.dataset.browserIndex,b]))
+ const nodes=[]
+ for(let i=start;i<end;i++){
+  const item=browserItems[i],existing=old.get(String(i))
+  if(item&&existing?.dataset.image===item.id&&!existing.classList.contains('thumb-missing')){nodes.push(existing);continue}
+  const b=document.createElement('button')
+  b.type='button';b.className='browser-thumb';b.dataset.browserIndex=i
+  if(!item){b.disabled=true;b.setAttribute('aria-label','Loading image')}
+  else{
+   b.dataset.image=item.id
+   b.setAttribute('aria-label',browserName(item))
+   const img=document.createElement('img'),label=document.createElement('span')
+   img.alt='';img.decoding='async'
+   const row=Math.floor(i/browserColumns)
+   img.fetchPriority=row>=Math.floor(box.scrollTop/browserRowHeight)&&row<Math.ceil((box.scrollTop+box.clientHeight)/browserRowHeight)?'high':'low'
+   img.src=browserView?'/thumb-'+item.file+(item.decoded?'-latent':''):viewerSrc(item)
+   img.onerror=()=>{b.classList.add('thumb-missing');label.textContent='Preview unavailable'}
+   label.textContent=browserName(item);b.append(img,label)
+  }
+  nodes.push(b)
+ }
+ const wanted=new Set(nodes)
+ for(const b of old.values())if(!wanted.has(b))b.remove()
+ nodes.forEach((b,i)=>{
+  b.setAttribute('aria-selected',String(!!viewerItem&&b.dataset.image===viewerItem.id))
+  if(windowEl.children[i]!==b)windowEl.insertBefore(b,windowEl.children[i]||null)
+ })
+ }
  let max=Math.max(0,box.scrollHeight-box.clientHeight),jump=$('#browserJump');jump.max=max;jump.value=box.scrollTop;jump.disabled=max===0;
  let visibleFirst=n?Math.min(n,Math.floor(box.scrollTop/browserRowHeight)*browserColumns+1):0;
  let visibleLast=Math.min(n,Math.ceil((box.scrollTop+box.clientHeight)/browserRowHeight)*browserColumns);
@@ -4439,7 +4622,7 @@ $('#browserJump').oninput=e=>{$('#browserScroll').scrollTop=Number(e.target.valu
 $('#browserWindow').onclick=e=>{let b=e.target.closest('[data-browser-index]');if(b)selectBrowserItem(browserItems[Number(b.dataset.browserIndex)])};
 $('#browserClose').onclick=browserCloseDetail;
 bindPopoutBackdrop($('#browserDetail'),browserCloseDetail);
-$('#browserSearch').oninput=()=>{browserCloseDetail();buildBrowserItems(true)};
+$('#browserSearch').oninput=()=>{browserCloseDetail();clearTimeout(browserSearchTimer);browserSearchTimer=setTimeout(()=>buildBrowserItems(true),200)};
 $('#browserSort').onchange=()=>buildBrowserItems(true);
 $('#browserDensity').onchange=()=>{let box=$('#browserScroll'),index=Math.floor(box.scrollTop/browserRowHeight)*browserColumns;layoutBrowser();box.scrollTop=Math.floor(index/browserColumns)*browserRowHeight;scheduleBrowserWindow()};
 if(typeof ResizeObserver!=='undefined')new ResizeObserver(()=>{if(appView==='viewer')layoutBrowser()}).observe($('#browserScroll'));
@@ -4498,8 +4681,10 @@ function openBrowserFolder(folder){
  browserScrollByFolder[viewerFolder]=$('#browserScroll').scrollTop
  viewerFolder=folder
  browserCloseDetail()
+ clearTimeout(browserSearchTimer)
  buildBrowserItems(true)
- $('#browserScroll').scrollTop=browserScrollByFolder[folder]||0
+ if(browserView&&browserView.version==null)browserView.restore=browserScrollByFolder[folder]||0
+ else $('#browserScroll').scrollTop=browserScrollByFolder[folder]||0
  scheduleBrowserWindow()
 }
 document.querySelectorAll('[data-viewer-folder]').forEach(b=>b.onclick=()=>openBrowserFolder(b.dataset.viewerFolder))
@@ -4513,47 +4698,19 @@ async function indexBrowserFolders(target){
  buttons.forEach(b=>b.disabled=true)
  try{
   for(const folder of target==='all'?['txt2img','img2img','saved']:[target]){
-   let added=0,restored=0,skipped=0
    const progress=message=>status.textContent=[...results,folder+' · '+message].join('\n')
    try{
-    if(!workspaceReady||workspaceLoading)throw Error('Wait for the PC workspace to load.')
-    progress('Scanning…')
-    const request={action:'indexFolder',folder}
-    const {files}=await apiLive(request)
-    if(!Array.isArray(files))throw Error('Update and restart Forge to enable indexing.')
-    const fresh=[]
-    for(const ref of files){
-     const key=browserKey({...ref,folder})
-     if(!browserKeys.has(key))fresh.push(ref)
-     else if(missingBrowser.delete(key))restored++
+    progress('Scanning on PC…')
+    let job=await browserRequest({action:'browserIndex',folder})
+    while(!job.done){
+     progress(job.found?job.remaining+' left · '+job.added+' added':'Scanning on PC…')
+     await new Promise(resolve=>setTimeout(resolve,700))
+     job=await browserRequest({action:'browserStatus',folder})
     }
-    galleryRevision++
-    for(let start=0;start<fresh.length;start+=24){
-     const items=fresh.slice(start,start+24)
-     progress('Reading '+(start+1)+' of '+fresh.length+'…')
-     const {entries}=await apiLive({...request,items})
-     skipped+=items.length-entries.length
-     for(const {metadata:text,...image} of entries){
-      if(browserKeys.has(browserKey(image)))continue
-      let m
-      try{m=metadata(text)}catch{} // Images without recipes remain viewable.
-      const fields=m?.fields||{}
-      if(rememberBrowserItem({...image,fields,prompt:m?.pos||'',negative:m?.negative||'',
-          imageOnly:!m,strength:Number(fields['Img2img denoising strength']??fields['Denoising strength']??.5)}))added++
-      else skipped++
-     }
-     galleryRevision++
-     scheduleWorkspaceSave()
-    }
-    if(pendingBrowser.size){
-     progress('Saving to PC…')
-     persistSaves()
-     await workspaceStorage.lastSave
-     if(pendingBrowser.size&&[...pendingBrowser.values()].some(i=>i.folder===folder))throw Error('Save pending. Keep this page open and retry.')
-    }
-    results.push(folder+' · '+files.length+' found, '+added+' added, '+restored+' restored, '+skipped+' skipped')
+    if(job.error)throw Error(job.error)
+    results.push(folder+' · '+job.found+' found, '+job.added+' added, '+job.skipped+' skipped')
    }catch(error){results.push(folder+' · '+error.message)}
-   if(appView==='viewer')buildBrowserItems()
+   invalidateBrowser()
   }
  }finally{
   status.textContent=results.join('\n')

@@ -799,3 +799,7 @@ html{scrollbar-color:#5d3b62 var(--bg-soft)}
  .viewer-folders button{justify-content:center;flex-direction:column;gap:1px;height:42px;line-height:1.15}
  .viewer-folders .folder-count{margin:0}
 }
+.browser-thumb:disabled{background:var(--panel2);opacity:.6}
+.browser-thumb.thumb-missing img{visibility:hidden}
+.browser-thumb.thumb-missing span{color:var(--muted)}
+#browserRefresh{font-size:11px;min-height:24px;padding:2px 6px;color:var(--accent);background:var(--plum);border-color:var(--focus)}

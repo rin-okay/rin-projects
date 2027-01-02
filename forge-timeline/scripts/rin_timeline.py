@@ -1578,6 +1578,7 @@ class TimelineOutputs:
         self.root = Path(root)
         self.paths = {}
         self.favorites = {}
+        self.thumb_workers = threading.BoundedSemaphore(2)
         self.temporary = {}
         self.lock = threading.RLock()
         for name in ('txt2img', 'img2img', 'checkpoints', 'display'):
@@ -1592,11 +1593,35 @@ class TimelineOutputs:
                 if name == 'checkpoints':
                     self.temporary[uid] = path.parent.name
 
-        # Favorites can survive deletion of the original output.
+    def favorite_path(self, uid, decoded):
+        # Opening Forge should never require walking the user's Favorites directory.
+        if not isinstance(uid, str) or not re.fullmatch('[0-9a-f]{32}', uid):
+            return None
+        key = uid, decoded, False
+        with self.lock:
+            cached = self.favorites.get(key)
+        if cached and cached.is_file() and not cached.is_symlink():
+            return cached
         try:
-            self.scan_folder('saved')
+            directory = favorite_directory()
         except (ImportError, AttributeError, ValueError, OSError):
-            pass  # Forge settings may not be available yet.
+            return None
+        stem = 'tl-'+uid+('-latent' if decoded else '')
+        for fmt in IMAGE_TYPES:
+            path = directory/(stem+'.'+fmt)
+            second = directory/(stem+'-2.'+fmt)
+            if second.is_file():
+                path = second
+                for n in range(3,1001):
+                    candidate = directory/(stem+'-'+str(n)+'.'+fmt)
+                    if not candidate.is_file():
+                        break
+                    path = candidate
+            if path.is_file() and not path.is_symlink():
+                with self.lock:
+                    self.favorites[key] = path
+                return path
+        return None
 
     def scan_folder(self, folder):
         if folder not in ('txt2img', 'img2img', 'saved'):
@@ -1695,13 +1720,52 @@ class TimelineOutputs:
                 if not permanent:
                     self.temporary[uid] = owner
 
+    def thumbnail(self, uid, decoded):
+        from PIL import Image, ImageOps
+        import sqlite3
+        with self.lock:
+            paths = [self.paths.get((uid,decoded,True)), self.paths.get((uid,decoded,False)),
+                     self.favorites.get((uid,decoded,False))]
+        path = next((p for p in paths if p and not p.is_symlink() and p.is_file()), None)
+        if not path:
+            path = self.favorite_path(uid, decoded)
+        if not path:
+            return None
+        with self.thumb_workers:
+            try:
+                stat = path.stat()
+                stamp = f'{path}:{stat.st_size}:{stat.st_mtime_ns}'
+                cache = self.root/'thumbnails.sqlite3'
+                try:
+                    with closing(sqlite3.connect(cache, timeout=2)) as db:
+                        db.execute('CREATE TABLE IF NOT EXISTS thumbs (id INTEGER PRIMARY KEY, stamp TEXT UNIQUE, jpg BLOB)')
+                        hit = db.execute('SELECT jpg FROM thumbs WHERE stamp=?',(stamp,)).fetchone()
+                        if hit:
+                            return hit[0]
+                except sqlite3.Error:
+                    pass
+                with Image.open(path) as image:
+                    image.thumbnail((320,320), Image.Resampling.LANCZOS, reducing_gap=2.0)
+                    out = io.BytesIO()
+                    ImageOps.exif_transpose(image).convert('RGB').save(out,'JPEG',quality=78)
+                    data = out.getvalue()
+                try:
+                    with closing(sqlite3.connect(cache, timeout=2)) as db, db:
+                        row = db.execute('INSERT OR IGNORE INTO thumbs(stamp,jpg) VALUES(?,?)',(stamp,data))
+                        if row.rowcount and row.lastrowid % 128 == 0:
+                            db.execute('DELETE FROM thumbs WHERE id<=?',(row.lastrowid-12000,))
+                except sqlite3.Error:
+                    pass  # A cache failure must not prevent viewing the image.
+                return data
+            except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+                return None
+
     def lookup(self, uid, decoded=False, display=False):
         with self.lock:
             path = self.paths.get((uid, decoded, display)) or self.paths.get((uid, decoded, False))
-            favorite = self.favorites.get((uid, decoded, False))
-        for path in (path, favorite):
-            if not path or path.is_symlink():
-                continue
+        if not path or path.is_symlink() or not path.is_file():
+            path = self.favorite_path(uid, decoded)
+        if path and not path.is_symlink():
             try:
                 return path.read_bytes(), path.suffix[1:]
             except FileNotFoundError:
@@ -1781,7 +1845,11 @@ class Sessions:
             data, fmt = self.outputs.lookup(uid, decoded)
         if data is None:
             raise ValueError('Image expired. Generate or select another image.')
-        return copy_favorite(data, fmt, uid, decoded)
+        result = copy_favorite(data, fmt, uid, decoded)
+        if self.outputs:
+            with self.outputs.lock:
+                self.outputs.favorites[uid,decoded,False] = favorite_directory()/result['filename']
+        return result
 
     def command(self, d):
         if d.get('action') == 'indexFolder':
@@ -1988,6 +2056,13 @@ def mount(demo, app):
         if request.method=='GET':
             if op=='state':
                 return sessions.status()
+            thumb = re.fullmatch(r'thumb-([a-f0-9]{32})(-latent)?',op)
+            if thumb and sessions.outputs:
+                from starlette.concurrency import run_in_threadpool
+                data = await run_in_threadpool(sessions.outputs.thumbnail, thumb[1], bool(thumb[2]))
+                if not data:
+                    raise HTTPException(404,'Thumbnail unavailable')
+                return Response(data,media_type='image/jpeg')
             display=op.endswith('-display')
             key=op.removesuffix('-display')
             decoded=key.endswith('-latent')

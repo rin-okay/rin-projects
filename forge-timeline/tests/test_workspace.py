@@ -51,9 +51,45 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.command(self.load)['browser'], [item])
         self.assertEqual(self.command(self.load)['revision'], write['revision'])
 
+    def test_grid_pages_search_and_snapshot(self):
+        self.command(self.write)
+        with sqlite3.connect(self.path) as db:
+            workspace_store.add_images(db,self.key,[
+                dict(file=f'{i:032x}',folder='saved',name=f'Image {i:04}',prompt='Été' if i%2 else 'day',
+                     negative='rain',fields={'Seed':str(i)}) for i in range(1000)])
+        self.assertNotIn('browser',self.command(dict(self.load,paged=True)))
+        page=dict(action='browserPage',key=self.key,folder='all',query='',sort='newest',offset=0)
+        result=self.command(page)
+        self.assertEqual(result['total'],1000)
+        self.assertEqual(len(result['items']),64)
+        self.assertNotIn('prompt',result['items'][0])
+        with sqlite3.connect(self.path) as db:
+            workspace_store.add_images(db,self.key,[dict(file='e'*32,folder='txt2img',name='latest')])
+        second=self.command(dict(page,version=result['version'],offset=64))
+        self.assertEqual(second['items'][0]['name'],'Image 0935')
+        self.assertEqual(self.command(page)['counts']['txt2img'],1)
+        hit=self.command(dict(page,query='ÉTÉ',sort='name',offset=499))
+        self.assertEqual(hit['total'],500)
+        self.assertEqual(hit['items'][0]['name'],'Image 0999')
+        detail=dict(action='browserDetail',key=self.key,position=hit['items'][0]['position'])
+        self.assertEqual(self.command(detail)['item']['prompt'],'Été')
+        with self.assertRaises(ValueError):
+            self.command(dict(detail,key='b'*32))
+        self.assertEqual(self.command(dict(page,key='b'*32))['items'],[])
+        self.assertEqual(self.command(dict(page,query='absent'))['items'],[])
+
     def serve(self):
         server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         server.workspace_path = self.path
+        def bridge(request):
+            folder=request['folder']
+            if 'items' not in request:
+                return dict(files=[dict(file='9'*32,decoded=False)])
+            return dict(entries=[dict(**ref,folder=folder,name='indexed',format='png',width=64,height=64,
+                                     metadata='' if folder=='saved' else 'trees\nSteps: 10, Seed: 73')
+                                 for ref in request['items']])
+        from types import SimpleNamespace
+        server.workflow=SimpleNamespace(bridge=bridge)
         host = f'127.0.0.1:{server.server_port}'
         server.allowed_hosts = {host}
         threading.Thread(target=server.serve_forever, daemon=True).start()
